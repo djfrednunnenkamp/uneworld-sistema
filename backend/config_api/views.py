@@ -971,9 +971,22 @@ class FlightSegmentViewSet(viewsets.ModelViewSet):
 
 
 class FlightClassSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(max_length=80)   # sem UniqueValidator herdado
+
     class Meta:
         model = ConfigFlightClass
-        fields = ['id', 'name']
+        fields = ['id', 'name', 'itinerary']
+        validators = []   # unicidade por escopo (itinerary, name) — ver abaixo
+
+    def validate(self, attrs):
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+        itin = attrs.get('itinerary', getattr(self.instance, 'itinerary', None))
+        qs = ConfigFlightClass.objects.filter(name=name, itinerary=itin)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError({'name': 'Já existe uma classe com esse nome aqui.'})
+        return attrs
 
 
 class FlightClassViewSet(viewsets.ModelViewSet):
@@ -984,7 +997,9 @@ class FlightClassViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = ConfigFlightClass.objects.all()
         q = self.request.query_params.get('q', '').strip()
-        return qs.filter(name__icontains=q) if q else qs
+        if q:
+            qs = qs.filter(name__icontains=q)
+        return _scoped_config_qs(qs, self)
 
 
 class InclusionSerializer(serializers.ModelSerializer):
@@ -1772,30 +1787,83 @@ class StateViewSet(viewsets.ModelViewSet):
 
 # ── Tipos de Acomodação ────────────────────────────────────────────────────
 
+# Filtro de escopo (por-roteiro) na LISTAGEM de tipos de acomodação/cabine:
+#   ?itinerary=<id> → SÓ os tipos exclusivos daquele roteiro (pop-up de gestão);
+#   ?for=<id>       → tipos RESOLVIDOS do roteiro: os próprios se existirem, senão
+#                     os globais (usado pelos seletores do roteiro — regra "substituir");
+#   sem parâmetro   → só os GLOBAIS (Settings/vouchers).
+# Só afeta a listagem — detalhe/edição/exclusão acessam qualquer linha por id.
+def _scoped_config_qs(qs, view):
+    if view.action != 'list':
+        return qs
+    it = view.request.query_params.get('itinerary')
+    if it:
+        return qs.filter(itinerary_id=it)
+    forr = view.request.query_params.get('for')
+    if forr:
+        scoped = qs.filter(itinerary_id=forr)
+        return scoped if scoped.exists() else qs.filter(itinerary__isnull=True)
+    return qs.filter(itinerary__isnull=True)
+
+
 class AccommodationSerializer(serializers.ModelSerializer):
+    # `name` declarado explícito p/ NÃO herdar o UniqueValidator que o DRF gera do
+    # UniqueConstraint de campo único (ele ignora a condição `itinerary IS NULL` e
+    # barraria criar um tipo do roteiro com nome que já existe no global).
+    name = serializers.CharField(max_length=200)
+
     class Meta:
         model = ConfigAccommodation
-        fields = ['id', 'name', 'capacity', 'is_couple']
+        fields = ['id', 'name', 'capacity', 'is_couple', 'itinerary']
+        validators = []   # unicidade por ESCOPO validada manualmente (validate)
+
+    def validate(self, attrs):
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+        itin = attrs.get('itinerary', getattr(self.instance, 'itinerary', None))
+        qs = ConfigAccommodation.objects.filter(name=name, itinerary=itin)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError({'name': 'Já existe um tipo com esse nome aqui.'})
+        return attrs
 
 
 class AccommodationViewSet(viewsets.ModelViewSet):
-    queryset         = ConfigAccommodation.objects.all()
     serializer_class = AccommodationSerializer
     get_permissions  = _settings_perm('settings_accommodations')
+
+    def get_queryset(self):
+        return _scoped_config_qs(ConfigAccommodation.objects.all(), self)
 
 
 # ── Tipos de Cabine (navio) ────────────────────────────────────────────────
 
 class ShipCabinSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(max_length=200)   # sem UniqueValidator herdado
+
     class Meta:
         model = ConfigShipCabin
-        fields = ['id', 'category', 'name', 'capacity', 'is_couple']
+        fields = ['id', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
+        validators = []   # unicidade por escopo (itinerary, category, name) — ver abaixo
+
+    def validate(self, attrs):
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+        cat  = attrs.get('category', getattr(self.instance, 'category', ''))
+        itin = attrs.get('itinerary', getattr(self.instance, 'itinerary', None))
+        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError({'name': 'Já existe uma cabine com esse nome nesta categoria aqui.'})
+        return attrs
 
 
 class ShipCabinViewSet(viewsets.ModelViewSet):
-    queryset         = ConfigShipCabin.objects.all()
     serializer_class = ShipCabinSerializer
     get_permissions  = _settings_perm('settings_ship_cabins')
+
+    def get_queryset(self):
+        return _scoped_config_qs(ConfigShipCabin.objects.all(), self)
 
 
 # ── Cláusulas de contrato ───────────────────────────────────────────────────
