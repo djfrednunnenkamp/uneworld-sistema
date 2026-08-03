@@ -166,6 +166,17 @@ class Contract(models.Model):
     autentique_data        = models.JSONField('Dados da Autentique', null=True, blank=True)
 
     status     = models.CharField('Status', max_length=20, choices=STATUS_CHOICES, default='ativo')
+    # Contrato de ADENDO: quando preenchido, este contrato é um adendo (aditivo) de
+    # outro contrato — nasce herdando o cabeçalho e as pessoas do original, mas com
+    # valores/pagamentos próprios (ex.: upgrade). É independente (assinatura e
+    # pagamento próprios); o original fica intacto. null = contrato normal.
+    parent_contract = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                        related_name='addenda', verbose_name='Contrato de origem (adendo)')
+    # Reserva de origem: quando o contrato nasce de uma reserva do hub de Reservas.
+    # Uma reserva pode gerar VÁRIOS contratos (consumo parcial dos passageiros).
+    source_reservation = models.ForeignKey('reservations.Reservation', null=True, blank=True,
+                                           on_delete=models.SET_NULL, related_name='contracts_from',
+                                           verbose_name='Reserva de origem')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
                                    related_name='contracts_created')
     # Vendedor da OPERADORA (interno). Por padrão é o próprio criador; só pode ser
@@ -201,6 +212,10 @@ class ContractAccommodationLine(models.Model):
                                              null=True, blank=True, related_name='+')
     accommodation_label  = models.CharField('Rótulo da acomodação', max_length=200, blank=True, default='')
     capacity             = models.PositiveIntegerField('Capacidade', null=True, blank=True)
+    # Moeda de EXIBIÇÃO/edição desta linha: '' = moeda base do contrato; 'BRL' = a
+    # linha foi digitada em reais. Os valores abaixo continuam SEMPRE na moeda base
+    # (canônico p/ o total); 'BRL' só faz o front mostrar/editar convertido (× câmbio).
+    currency             = models.CharField('Moeda da linha', max_length=3, blank=True, default='')
     value_per_person_usd = models.DecimalField('Valor por pessoa (USD)', max_digits=10, decimal_places=2, default=0)
     taxes_usd            = models.DecimalField('Taxas (USD)', max_digits=10, decimal_places=2, default=0)
     quantity              = models.PositiveIntegerField('Quantidade', default=1)

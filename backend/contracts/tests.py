@@ -432,3 +432,126 @@ class UploadSignedOverrideTest(_APITestCase):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.data.get('code'), 'other_contract')
         self.assertFalse(r.data.get('can_override'))
+
+
+class OccupiedAccommodationPermissionTest(DjTestCase):
+    """Acomodação marcada como OCUPADA/oculta no roteiro (contract_accommodations com
+    hidden=True) só pode ser reservada por quem tem contracts_book_occupied — rede de
+    segurança no serializer contra chamada direta à API."""
+    def _mk(self):
+        from itineraries.models import Itinerary, ItineraryPricingConfig
+        from config_api.models import ConfigAccommodation
+        itin = Itinerary.objects.create(name='R', visibility='public')
+        acc = ConfigAccommodation.objects.create(name='Single', capacity=1)
+        ItineraryPricingConfig.objects.create(
+            itinerary=itin,
+            contract_accommodations=[{'type': acc.id, 'capacity': 1, 'label': 'Single',
+                                      'source_capacity': 1, 'hidden': True}])
+        return itin, acc
+
+    def _payload(self, itin, acc):
+        return {'itinerary': itin.id, 'status': 'rascunho',
+                'accommodation_lines': [{'accommodation_type': acc.id, 'value_per_person_usd': '100',
+                                         'taxes_usd': '0', 'quantity': 1, 'order': 0}]}
+
+    def _req(self, user):
+        from rest_framework.test import APIRequestFactory
+        r = APIRequestFactory().post('/api/contracts/')
+        r.user = user
+        return r
+
+    def test_agency_user_without_permission_is_blocked(self):
+        from contracts.serializers import ContractSerializer
+        itin, acc = self._mk()
+        ag = Agency.objects.create(name='Ag', person_type='juridica')
+        user = _mkuser('agocc', contracts_edit=True)   # não-staff, escopado; sem book_occupied
+        AgencyMember.objects.create(agency=ag, user=user)
+        s = ContractSerializer(data=self._payload(itin, acc), context={'request': self._req(user)})
+        self.assertFalse(s.is_valid())
+        self.assertIn('accommodation_lines', s.errors)
+
+    def test_user_with_permission_can_book_occupied(self):
+        from contracts.serializers import ContractSerializer
+        itin, acc = self._mk()
+        user = _mkuser('occperm', contracts_edit=True, contracts_book_occupied=True)
+        s = ContractSerializer(data=self._payload(itin, acc), context={'request': self._req(user)})
+        s.is_valid()
+        self.assertNotIn('accommodation_lines', s.errors)
+
+    def test_superuser_can_book_occupied(self):
+        from contracts.serializers import ContractSerializer
+        itin, acc = self._mk()
+        user = _mkuser('rootocc', superuser=True)
+        s = ContractSerializer(data=self._payload(itin, acc), context={'request': self._req(user)})
+        s.is_valid()
+        self.assertNotIn('accommodation_lines', s.errors)
+
+
+class AddendumTest(_APITestCase):
+    """Contrato de adendo: nasce como rascunho vinculado ao original, herdando o
+    cabeçalho e as pessoas, mas SEM valores/pagamentos."""
+    def setUp(self):
+        from passengers.models import Passenger
+        from contracts.models import ContractGuest
+        self.admin = _mkuser('addadmin', superuser=True)
+        self.ag = Agency.objects.create(name='AgAdd', person_type='juridica')
+        self.pax = Passenger.objects.create(full_name='Fulano de Tal')
+        self.parent = Contract.objects.create(agency=self.ag, status='ativo', stage='em_pagamento',
+                                              package_name='Pacote X', base_currency='EUR',
+                                              exchange_rate=Decimal('6'), total_brl=Decimal('1000'),
+                                              reservation_number='000042')
+        ContractGuest.objects.create(contract=self.parent, passenger=self.pax, order=0, room_group=1)
+        from config_api.models import ContractClause
+        self.clause = ContractClause.objects.create(name='Cláusula 1', content='<p>texto</p>')
+        self.parent.clauses.set([self.clause])
+        self.parent.custom_clauses = [{'name': 'Extra', 'content': '<p>x</p>'}]
+        self.parent.save(update_fields=['custom_clauses'])
+        self.client.force_authenticate(self.admin)
+
+    def test_create_addendum(self):
+        r = self.client.post(f'/api/contracts/{self.parent.id}/create-addendum/', {}, format='json')
+        self.assertEqual(r.status_code, 201)
+        d = r.json()
+        self.assertNotEqual(d['id'], self.parent.id)
+        self.assertEqual(d['parent_contract'], self.parent.id)
+        self.assertEqual(d['parent_reservation'], '000042')
+        self.assertEqual(d['agency'], self.ag.id)
+        self.assertEqual(d['package_name'], 'Pacote X')
+        self.assertEqual(d['base_currency'], 'EUR')
+        self.assertEqual(d['status'], 'rascunho')
+        self.assertEqual(d['stage'], 'em_edicao')
+        self.assertEqual(len(d['guests']), 1)                 # pessoas copiadas
+        self.assertEqual(d['accommodation_lines'], [])        # valores vazios
+        self.assertEqual(d['installments'], [])               # pagamentos vazios
+        self.assertIn(self.clause.id, d['clauses'])           # cláusulas herdadas do original
+        self.assertEqual(d['custom_clauses'], [{'name': 'Extra', 'content': '<p>x</p>'}])
+        # As pessoas vêm SEM quarto/acomodação — senão o modal geraria linhas de
+        # Valores com os preços do pacote original (que é o que NÃO queremos).
+        from contracts.models import ContractGuest as _CG
+        g = _CG.objects.get(contract_id=d['id'])
+        self.assertIsNone(g.accommodation_type_id)
+        self.assertIsNone(g.ship_cabin_id)
+        self.assertIsNone(g.room_group)
+
+    def test_addendum_appears_in_list_with_parent(self):
+        cid = self.client.post(f'/api/contracts/{self.parent.id}/create-addendum/', {}, format='json').json()['id']
+        # o rascunho aparece na listagem de rascunhos com o vínculo
+        row = next(c for c in self.client.get('/api/contracts/?status=rascunho').json()['results'] if c['id'] == cid)
+        self.assertEqual(row['parent_contract'], self.parent.id)
+        self.assertEqual(row['parent_reservation'], '000042')
+
+    def test_blocked_when_trip_already_started(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        self.parent.departure_date = timezone.localdate() - timedelta(days=1)   # viagem começou ontem
+        self.parent.save(update_fields=['departure_date'])
+        r = self.client.post(f'/api/contracts/{self.parent.id}/create-addendum/', {}, format='json')
+        self.assertEqual(r.status_code, 400)
+        # começando HOJE também bloqueia (do dia de início em diante)
+        self.parent.departure_date = timezone.localdate()
+        self.parent.save(update_fields=['departure_date'])
+        self.assertEqual(self.client.post(f'/api/contracts/{self.parent.id}/create-addendum/', {}, format='json').status_code, 400)
+        # viagem no futuro: permite
+        self.parent.departure_date = timezone.localdate() + timedelta(days=5)
+        self.parent.save(update_fields=['departure_date'])
+        self.assertEqual(self.client.post(f'/api/contracts/{self.parent.id}/create-addendum/', {}, format='json').status_code, 201)

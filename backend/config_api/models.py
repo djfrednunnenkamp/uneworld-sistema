@@ -29,6 +29,20 @@ class ConfigProfession(models.Model):
         return self.name
 
 
+class ConfigJobRole(models.Model):
+    """Cargo/função da pessoa na operadora (ex.: CEO, Gerência, Vendas). Cadastrado
+    nas Configurações e escolhido no perfil de cada usuário."""
+    name = models.CharField('Nome', max_length=100, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Cargo'
+        verbose_name_plural = 'Cargos'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigSpecialNeed(models.Model):
     """Catálogo de necessidades especiais dos passageiros (ex.: Cadeirante, Cego,
     Autista). O passageiro referencia N destes (M2M)."""
@@ -591,12 +605,21 @@ class OperatingCompany(models.Model):
     email          = models.EmailField('E-mail', blank=True)
     website        = models.CharField('Site', max_length=300, blank=True)
     address        = models.CharField('Endereço', max_length=300, blank=True)
+    # Convite automático ao criar agência: quando LIGADO, o usuário admin criado
+    # junto com a agência recebe o e-mail de convite para definir a própria senha.
+    # DESLIGADO (padrão), a conta é criada sem enviar e-mail — o convite pode ser
+    # enviado depois manualmente pela tela de Usuários. Ver agencies/provisioning.py.
+    agency_invite_email = models.BooleanField('Enviar convite por e-mail ao criar agência', default=False)
     # PIX da UneWorld — usado no contrato quando a agência marca "usar PIX da UneWorld".
     pix_key_type   = models.CharField('Tipo de chave PIX', max_length=20, blank=True)
     pix_key        = models.CharField('Chave PIX', max_length=200, blank=True)
     SIGNATURE_CHOICES = [('fisica', 'Física (imprimir e assinar)'), ('digital', 'Digital')]
     default_signature_type = models.CharField('Assinatura padrão dos contratos', max_length=10,
                                               choices=SIGNATURE_CHOICES, default='fisica')
+    # Autenticação por SMS antes de assinar (2FA na Autentique): quando ligado,
+    # todo contrato digital exige que o cliente/agência validem um código enviado
+    # por SMS antes de conseguir assinar. Não se aplica ao CEO (assina via token).
+    sms_verification = models.BooleanField('Exigir verificação por SMS ao assinar', default=False)
     # Assinatura digital automática do CEO: ele entra como signatário oficial e o
     # sistema assina por ele via API da Autentique (signDocument com o token dele).
     ceo_name              = models.CharField('CEO — nome', max_length=200, blank=True)
@@ -657,6 +680,15 @@ class SystemSettings(models.Model):
     a_vista_discount_value = models.DecimalField('Desconto à vista (valor ou %)', max_digits=12, decimal_places=2, default=0)
     a_vista_payment_method = models.CharField('Forma de pagamento à vista', max_length=100, blank=True)
 
+    # Ordem do SITE (vitrine pública) — regras automáticas da lista de roteiros.
+    # A ordem é COMPUTADA (não fixa): próprios primeiro (opcional) → data de início.
+    # Roteiros com pinned_position fixam a posição e sobrepõem a regra.
+    site_order_own_first = models.BooleanField('Produtos próprios primeiro', default=True)
+    SITE_ORDER_BY_CHOICES = [('start_date', 'Data de início'), ('name', 'Nome'), ('created_at', 'Cadastro')]
+    site_order_by = models.CharField('Ordenar por', max_length=12, choices=SITE_ORDER_BY_CHOICES, default='start_date')
+    SITE_ORDER_DIR_CHOICES = [('asc', 'Crescente'), ('desc', 'Decrescente')]
+    site_order_dir = models.CharField('Direção', max_length=4, choices=SITE_ORDER_DIR_CHOICES, default='asc')
+
     # Logos configuráveis por lugar (branding). Vazio = usa o /logo.png padrão.
     logo_system   = models.ImageField('Logo do tema (sistema)', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)  # legado
     logo_sidebar  = models.ImageField('Logo da sidebar', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
@@ -696,6 +728,31 @@ class SystemSettings(models.Model):
 
     def __str__(self):
         return 'Configurações do sistema'
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+class ReservationSettings(models.Model):
+    """Singleton de configurações de reserva.
+
+    Guarda os percentuais usados ao criar uma reserva. São três tipos, cada um
+    com o seu percentual: reserva online, pagamento imediato e a reserva
+    exclusiva — este último só a operadora pode marcar."""
+    reserva_online_percent      = models.DecimalField('Reserva online (%)',      max_digits=6, decimal_places=2, default=0)
+    pagamento_imediato_percent  = models.DecimalField('Pagamento imediato (%)',  max_digits=6, decimal_places=2, default=0)
+    reserva_operadora_percent   = models.DecimalField('Reserva exclusiva da operadora (%)', max_digits=6, decimal_places=2, default=0)
+    # Prazo (em horas) até uma reserva SEM pagamento imediato expirar ("cair").
+    deadline_hours              = models.PositiveIntegerField('Prazo da reserva sem pagamento (horas)', default=48)
+
+    class Meta:
+        verbose_name = 'Configurações de reserva'
+        verbose_name_plural = 'Configurações de reserva'
+
+    def __str__(self):
+        return 'Configurações de reserva'
 
     @classmethod
     def get(cls):
@@ -880,22 +937,6 @@ class ConfigCurrency(models.Model):
         return f'{self.code} — {self.name}'
 
 
-class OperatingCompanyContact(models.Model):
-    """Pessoa/contato da operadora (equipe): nome, função, e-mail e telefone/WhatsApp.
-    Lista simples exibida na aba 'Contatos' da Operadora nas Configurações."""
-    name  = models.CharField('Nome', max_length=200)
-    role  = models.CharField('Função', max_length=200, blank=True)
-    email = models.EmailField('E-mail', blank=True)
-    phone = models.CharField('Telefone/WhatsApp', max_length=30, blank=True)
-    order = models.PositiveIntegerField('Ordem', default=0)
-
-    class Meta:
-        ordering = ['order', 'name']
-        verbose_name = 'Contato da operadora'
-        verbose_name_plural = 'Contatos da operadora'
-
-    def __str__(self):
-        return self.name
 
 
 class ConfigHotelCategory(models.Model):
@@ -953,6 +994,9 @@ class ConfigHotelMedia(models.Model):
     kind        = models.CharField('Tipo', max_length=10, default=IMAGE)
     order       = models.PositiveIntegerField('Ordem', default=0)
     uploaded_at = models.DateTimeField('Enviado em', auto_now_add=True)
+    # Soft-delete: "excluir" só marca — o arquivo/registro ficam, e o roteiro pode
+    # RESTAURAR (preservando o id) ao reverter as "Alterações pendentes".
+    is_deleted  = models.BooleanField('Excluída', default=False, db_index=True)
 
     class Meta:
         ordering = ['order', 'id']
@@ -989,6 +1033,9 @@ class ConfigBoatMedia(models.Model):
     kind        = models.CharField('Tipo', max_length=10, default=IMAGE)
     order       = models.PositiveIntegerField('Ordem', default=0)
     uploaded_at = models.DateTimeField('Enviado em', auto_now_add=True)
+    # Soft-delete: igual ao hotel — excluir só marca, e o roteiro pode RESTAURAR
+    # pelo id ao reverter (o diff limpa de verdade).
+    is_deleted  = models.BooleanField('Excluída', default=False, db_index=True)
 
     class Meta:
         ordering = ['order', 'id']
@@ -1012,3 +1059,39 @@ class ConfigTerrestreCompany(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class DocumentTemplateConfig(models.Model):
+    """Calibração/configuração de um gabarito de documento gerado pelo sistema
+    (central "Modelos de documentos"). Uma linha por (document_type, model_code).
+
+    Guarda RASCUNHO e PUBLICADO separados: o rascunho só é visto na tela admin e não
+    afeta os PDFs de produção; ao PUBLICAR, o rascunho vira publicado, a versão sobe e
+    a versão anterior entra no histórico (rollback). O JSON só contém números
+    sobrescrevíveis (margens/gaps/dimensões/padding/offset) validados por whitelist —
+    nunca código, HTML, caminho ou URL. Padrão de código = published vazio ({})."""
+    from django.contrib.auth.models import User as _User
+
+    document_type = models.CharField('Tipo de documento', max_length=40, default='label')
+    model_code    = models.CharField('Modelo', max_length=80)   # ex.: 'pimaco-a4356'
+
+    draft_json     = models.JSONField('Rascunho', default=dict, blank=True)
+    published_json = models.JSONField('Publicado', default=dict, blank=True)
+    version        = models.PositiveIntegerField('Versão publicada', default=0)
+    # Histórico imutável (append-only): [{version, config, published_by, published_at, note}]
+    history        = models.JSONField('Histórico', default=list, blank=True)
+
+    updated_by   = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    published_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at   = models.DateTimeField(auto_now=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['document_type', 'model_code'], name='uniq_doc_template'),
+        ]
+        verbose_name = 'Configuração de modelo de documento'
+        verbose_name_plural = 'Configurações de modelos de documento'
+
+    def __str__(self):
+        return f'{self.document_type}:{self.model_code} v{self.version}'

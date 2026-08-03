@@ -32,6 +32,7 @@ router.register('maritime-companies',   views.MaritimeCompanyViewSet,    basenam
 router.register('currencies',           views.CurrencyViewSet,           basename='currency')
 router.register('keywords',              views.KeywordViewSet,            basename='keyword')
 router.register('cost-categories',       views.CostCategoryViewSet,       basename='cost-category')
+router.register('job-roles',             views.JobRoleViewSet,            basename='job-role')
 router.register('flight-segments',       views.FlightSegmentViewSet,      basename='flight-segment')
 router.register('flight-classes',        views.FlightClassViewSet,        basename='flight-class')
 router.register('inclusions',            views.InclusionViewSet,          basename='inclusion')
@@ -44,7 +45,6 @@ router.register('hotel-media',           views.HotelMediaViewSet,         basena
 router.register('boats',                 views.BoatViewSet,               basename='config-boat')
 router.register('boat-media',            views.BoatMediaViewSet,          basename='boat-media')
 router.register('terrestre-companies',   views.TerrestreCompanyViewSet,   basename='terrestre-company')
-router.register('operating-company-contacts', views.OperatingCompanyContactViewSet, basename='operating-company-contact')
 
 urlpatterns = [
     path('', include(router.urls)),
@@ -53,6 +53,7 @@ urlpatterns = [
     path('geo/analyze/',      views.geo_analyze,        name='geo-analyze'),
     path('geo/action/',       views.geo_import_action,  name='geo-action'),
     path('system-settings/',  views.system_settings,    name='system-settings'),
+    path('reservation-settings/', views.reservation_settings, name='reservation-settings'),
     path('branding/',            views.branding_logos,      name='branding-logos'),
     path('branding-title/',      views.branding_title_set,  name='branding-title-set'),
     path('branding-colors/',     views.branding_colors_set, name='branding-colors-set'),
@@ -60,4 +61,12 @@ urlpatterns = [
     path('terms/',            views.terms_and_conditions, name='terms'),
     path('operating-company/', views.operating_company,  name='operating-company'),
     path('operating-company/ceo-signature/', views.operating_company_ceo_signature, name='operating-company-ceo-signature'),
+    # Modelos de documentos (calibração de gabaritos)
+    path('doc-models/',                     views.doc_models_list,        name='doc-models-list'),
+    path('doc-models/published/',           views.doc_models_published,   name='doc-models-published'),
+    path('doc-models/<str:model_code>/draft/',    views.doc_model_draft,           name='doc-model-draft'),
+    path('doc-models/<str:model_code>/publish/',  views.doc_model_publish,         name='doc-model-publish'),
+    path('doc-models/<str:model_code>/discard/',  views.doc_model_discard,         name='doc-model-discard'),
+    path('doc-models/<str:model_code>/restore/',  views.doc_model_restore_default, name='doc-model-restore'),
+    path('doc-models/<str:model_code>/rollback/', views.doc_model_rollback,        name='doc-model-rollback'),
 ]

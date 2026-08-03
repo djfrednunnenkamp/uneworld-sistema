@@ -52,12 +52,25 @@ class UserPermissions(models.Model):
     # Marca se o usuário é VENDEDOR (aparece como tag na lista e pode ser usado
     # como vendedor de contratos). Definido por quem gerencia usuários.
     is_seller  = models.BooleanField('Vendedor', default=False)
+    is_promoter = models.BooleanField('Promotor(a)', default=False)
+    # Comissão do vendedor em % (aplicável quando is_seller). Null = sem comissão definida.
+    seller_commission_percent = models.DecimalField('Comissão do vendedor (%)', max_digits=6, decimal_places=2, null=True, blank=True)
+    # Cargo/função na operadora (CEO, Gerência, Vendas…) — catálogo em Configurações › Cargos.
+    job_role = models.ForeignKey('config_api.ConfigJobRole', on_delete=models.SET_NULL,
+                                 null=True, blank=True, related_name='users', verbose_name='Cargo')
+    # Exibir esta pessoa na página pública "equipe" do site (flag; o resto vem depois).
+    show_on_site = models.BooleanField('Mostrar no site', default=False)
     # Foto de perfil. Sempre revalidada e re-encodada como JPEG no upload (seguro).
     # `avatar` = recorte exibido; `avatar_original` = imagem completa enviada;
     # `avatar_crop` = enquadramento (u,v,du,dv,fw,fh) → dá para reabrir e desfazer.
     avatar          = models.ImageField('Foto de perfil', upload_to=avatar_upload_path, storage=public_media_storage, null=True, blank=True)
     avatar_original = models.ImageField('Foto de perfil (original)', upload_to=avatar_upload_path, storage=public_media_storage, null=True, blank=True)
     avatar_crop     = models.JSONField('Recorte da foto', default=dict, blank=True)
+    # Travas de edição do PRÓPRIO usuário (definidas pelo admin). Ligadas, o usuário
+    # não pode mudar a própria foto (lock_photo) / o próprio perfil (lock_profile).
+    # O admin (com permissão) continua podendo alterar.
+    lock_photo   = models.BooleanField('Travar foto do usuário', default=False)
+    lock_profile = models.BooleanField('Travar perfil do usuário', default=False)
 
     # Visão Geral (Dashboard)
     dashboard_view_passengers  = models.BooleanField(default=False)
@@ -103,6 +116,16 @@ class UserPermissions(models.Model):
     agencies_delete    = models.BooleanField(default=False)
     agencies_view_logs = models.BooleanField(default=False)
 
+    # Fornecedores
+    fornecedores_view      = models.BooleanField(default=False)
+    fornecedores_create    = models.BooleanField(default=False)
+    fornecedores_edit      = models.BooleanField(default=False)
+    fornecedores_status    = models.BooleanField(default=False)   # ativar/inativar
+    fornecedores_delete    = models.BooleanField(default=False)
+    fornecedores_import    = models.BooleanField(default=False)
+    fornecedores_export    = models.BooleanField(default=False)
+    fornecedores_view_logs = models.BooleanField(default=False)
+
     # Contratos
     contracts_view   = models.BooleanField(default=False)
     contracts_edit   = models.BooleanField(default=False)
@@ -115,6 +138,34 @@ class UserPermissions(models.Model):
     contracts_review = models.BooleanField(default=False)         # revisar (aprovar/reprovar) contratos assinados — operadora
     contracts_invoice_view = models.BooleanField(default=False)   # ver as abas "A faturar" e "Faturado"
     contracts_invoice = models.BooleanField(default=False)        # faturar (mover A faturar → Faturado)
+    contracts_book_occupied = models.BooleanField(default=False)  # reservar acomodação marcada como ocupada/oculta no roteiro
+    contratos_sign = models.BooleanField(default=False)           # enviar contrato para assinatura (agência não tem)
+
+    # Reservas
+    reservas_view       = models.BooleanField(default=False)      # ver as reservas (da própria agência)
+    reservas_create     = models.BooleanField(default=False)      # criar reserva
+    reservas_create_agency = models.BooleanField(default=False)   # criar reserva EM NOME de uma agência (operadora)
+    reservas_cancel     = models.BooleanField(default=False)      # cancelar reserva
+    reservas_view_all   = models.BooleanField(default=False)      # ver as reservas de TODAS as agências (operadora)
+    reservas_overbook   = models.BooleanField(default=False)      # reservar ACIMA da capacidade/vagas do tipo
+    reservas_delete     = models.BooleanField(default=False)      # remover/excluir uma reserva
+    reservas_over_reserved = models.BooleanField(default=False)   # contrato com mais pessoas que o reservado
+    reservas_over_capacity = models.BooleanField(default=False)   # seguir ao atingir o limite total do roteiro
+    reservas_view_availability = models.BooleanField(default=True) # ver as colunas de disponibilidade (Disponível/Reservas online/Pagamento imediato)
+
+    # Comissões dos vendedores (análise de vendas a partir dos contratos)
+    commissions_view = models.BooleanField(default=False)         # acessar o módulo (por padrão vê só as PRÓPRIAS vendas)
+    commissions_view_all = models.BooleanField(default=False)     # ver as vendas de TODOS os vendedores (ranking/equipe)
+    commissions_export = models.BooleanField(default=False)       # exportar o relatório de comissões
+    panels_view = models.BooleanField(default=False)             # ver os Painéis de Visualização (cards/gráficos de vendas)
+    panels_view_values = models.BooleanField(default=False)      # ver os VALORES em R$ nos painéis (sem isso, só percentual)
+
+    # Financeiro (previsto): entradas de contratos + contas a pagar dos custos + fluxo de caixa
+    financeiro_view        = models.BooleanField(default=False)  # acessar o módulo Financeiro (pré-requisito)
+    financeiro_receivables = models.BooleanField(default=False)  # aba "Entradas previstas" (exige view)
+    financeiro_payables    = models.BooleanField(default=False)  # aba "Contas a pagar" (custos internos; exige view)
+    financeiro_cashflow    = models.BooleanField(default=False)  # aba "Fluxo de caixa" (exige view)
+    financeiro_past        = models.BooleanField(default=False)  # ver datas passadas (vencidos/histórico); senão só de hoje em diante
 
     # Roteiros — Ver a lista → Abrir (só leitura) → Editar → Criar
     roteiros_view      = models.BooleanField(default=False)   # ver a LISTA de roteiros
@@ -252,6 +303,10 @@ class UserPermissions(models.Model):
     settings_payment_methods_edit    = models.BooleanField(default=False)
     settings_payment_methods_delete  = models.BooleanField(default=False)
     settings_payment_methods_bulk_import = models.BooleanField(default=False)
+    # Modelos de documentos (calibração de gabaritos de etiqueta/PDF)
+    settings_doc_models_view    = models.BooleanField(default=False)
+    settings_doc_models_edit    = models.BooleanField(default=False)   # editar/salvar rascunho
+    settings_doc_models_publish = models.BooleanField(default=False)   # publicar (afeta PDFs reais)
     settings_exchange_rates_view     = models.BooleanField(default=False)
     settings_exchange_rates_edit     = models.BooleanField(default=False)
     settings_exchange_rates_delete   = models.BooleanField(default=False)
@@ -283,6 +338,9 @@ class UserPermissions(models.Model):
     settings_user_profiles_edit      = models.BooleanField(default=False)
     settings_user_profiles_delete    = models.BooleanField(default=False)
     settings_user_profiles_bulk_import = models.BooleanField(default=False)
+    settings_job_roles_view          = models.BooleanField(default=False)
+    settings_job_roles_edit          = models.BooleanField(default=False)
+    settings_job_roles_delete        = models.BooleanField(default=False)
     settings_list_additionals_view         = models.BooleanField(default=False)
     settings_list_additionals_edit         = models.BooleanField(default=False)
     settings_list_additionals_delete       = models.BooleanField(default=False)
@@ -402,8 +460,6 @@ class UserPermissions(models.Model):
     # ── Operadora: permissão por aba (ver/editar) ──
     settings_operating_company_dados_view        = models.BooleanField(default=False)
     settings_operating_company_dados_edit        = models.BooleanField(default=False)
-    settings_operating_company_contatos_view     = models.BooleanField(default=False)
-    settings_operating_company_contatos_edit     = models.BooleanField(default=False)
     settings_operating_company_pix_view          = models.BooleanField(default=False)
     settings_operating_company_pix_edit          = models.BooleanField(default=False)
     settings_operating_company_assinatura_view   = models.BooleanField(default=False)

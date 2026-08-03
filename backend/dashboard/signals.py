@@ -41,6 +41,15 @@ def on_contract(sender, **kwargs):
     _broadcast('contracts')
 
 
+# ── Reservas ──────────────────────────────────────────────────────────────────
+# Qualquer alteração numa reserva (criada, paga, convertida em contrato, expirada
+# ou removida) avisa quem está no hub de Reservas pra recarregar sozinho.
+
+@receiver([post_save, post_delete], sender='reservations.Reservation')
+def on_reservation(sender, **kwargs):
+    _broadcast('reservas')
+
+
 @receiver(post_save, sender='agenda.EmailLog')
 def on_email_log(sender, **kwargs):
     _broadcast('emails')
@@ -189,6 +198,30 @@ def broadcast_drive():
     """Aviso manual de mudança no Drive (caminhos que não disparam signal, ex.:
     o bulk_update do soft-delete/lixeira)."""
     _broadcast('drive')
+
+
+# ── Financeiro ────────────────────────────────────────────────────────────────
+# A página Financeiro (entradas previstas / contas a pagar / fluxo de caixa) é
+# 100% derivada: recebíveis das parcelas dos contratos, contas a pagar do
+# cronograma dos custos dos roteiros e a conversão em BRL pela cotação atual.
+# Qualquer uma dessas fontes muda → todo mundo com a página aberta recarrega
+# sozinho (scope 'financeiro'). O save do Contract já avisa em 'contracts', que a
+# página também escuta (muda o estágio faturado = recebido).
+
+@receiver([post_save, post_delete], sender='config_api.ConfigExchangeRate')
+def on_exchange_rate(sender, **kwargs):
+    # Mexeu na taxa do euro/dólar → o valor em BRL das contas a pagar muda na hora.
+    _broadcast('financeiro')
+
+
+@receiver([post_save, post_delete], sender='contracts.ContractInstallment')
+def on_contract_installment(sender, **kwargs):
+    _broadcast('financeiro')
+
+
+@receiver([post_save, post_delete], sender='itineraries.ItineraryCostItem')
+def on_itinerary_cost_item(sender, **kwargs):
+    _broadcast('financeiro')
 
 
 # ── Vouchers ──────────────────────────────────────────────────────────────────

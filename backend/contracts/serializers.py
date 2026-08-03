@@ -51,11 +51,19 @@ def avista_discount_usd(payment_type, base_total_usd, exchange_rate, itinerary=N
     return max(Decimal('0'), min(Decimal(base_total_usd), disc))
 
 
+def passenger_phone(p):
+    """Telefone de CONTATO do passageiro (contrato/assinatura): o "Telefone"
+    principal (phone1, campo obrigatório do cadastro) tem prioridade; cai no
+    celular/2º telefone se vazio. Antes lia-se só `mobile` (Celular, opcional),
+    que costuma estar vazio — daí "Sem telefone" mesmo com o Telefone preenchido."""
+    return ((p.phone1 or '').strip() or (p.mobile or '').strip() or (p.phone2 or '').strip())
+
+
 def _passenger_brief(p):
     return {
         'id': p.id, 'full_name': p.full_name, 'gender': p.gender,
         'birth_date': p.birth_date, 'passport': p.passport, 'cpf': p.cpf,
-        'mobile': p.mobile, 'email': p.email,
+        'mobile': passenger_phone(p), 'email': p.email,
     }
 
 
@@ -114,7 +122,7 @@ class ContractAccommodationLineSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ContractAccommodationLine
         fields = ['id', 'accommodation_type', 'accommodation_type_name',
-                  'ship_cabin', 'accommodation_label', 'capacity',
+                  'ship_cabin', 'accommodation_label', 'capacity', 'currency',
                   'value_per_person_usd', 'taxes_usd', 'quantity', 'order', 'total_usd']
 
     def get_accommodation_type_name(self, obj):
@@ -183,10 +191,15 @@ class ContractListSerializer(serializers.ModelSerializer):
         fields = ['id', 'reservation_number', 'contract_date', 'agency', 'agency_name',
                   'contratante', 'contratante_name', 'guest_names', 'package_name', 'departure_date',
                   'total_brl', 'total_usd', 'status', 'signature_type', 'stage', 'signed_file', 'signed_verification',
-                  'autentique_document_id',
+                  'autentique_document_id', 'parent_contract', 'parent_reservation',
                   'created_at', 'updated_at', 'sent_at', 'signed_at', 'reviewed_at', 'review_note',
                   'invoice_number', 'invoice_date', 'invoiced_at', 'last_due_date',
                   'is_deleted', 'deleted_at']
+
+    parent_reservation = serializers.SerializerMethodField()
+
+    def get_parent_reservation(self, obj):
+        return (obj.parent_contract.reservation_number or f'#{obj.parent_contract_id}') if obj.parent_contract_id else None
 
     def get_last_due_date(self, obj):
         dates = [i.due_date for i in obj.installments.all() if i.due_date]
@@ -263,10 +276,16 @@ class ContractSerializer(serializers.ModelSerializer):
                   'reviewed_at', 'review_note', 'invoice_number', 'invoice_date', 'invoiced_at',
                   'autentique_document_id', 'autentique_data',
                   'accommodation_lines', 'guests', 'installments', 'adjustments', 'clauses', 'clauses_data', 'custom_clauses',
+                  'parent_contract', 'parent_reservation',
                   'status', 'created_at', 'updated_at', 'is_deleted', 'deleted_at']
         read_only_fields = ['autentique_document_id', 'autentique_data', 'reviewed_at', 'review_note',
-                            'invoice_number', 'invoice_date', 'invoiced_at',
+                            'invoice_number', 'invoice_date', 'invoiced_at', 'parent_contract', 'parent_reservation',
                             'a_vista_discount_usd', 'a_vista_discount_mode', 'a_vista_discount_value']
+
+    parent_reservation = serializers.SerializerMethodField()
+
+    def get_parent_reservation(self, obj):
+        return (obj.parent_contract.reservation_number or f'#{obj.parent_contract_id}') if obj.parent_contract_id else None
 
     def validate_custom_clauses(self, value):
         # Sanitiza o HTML das cláusulas personalizadas antes de salvar (A-12).
@@ -295,6 +314,24 @@ class ContractSerializer(serializers.ModelSerializer):
                 if not ok:
                     raise serializers.ValidationError(
                         {'itinerary': 'Este roteiro não está disponível para a sua agência.'})
+            # Segurança: acomodações marcadas como OCUPADAS/ocultas no roteiro só podem
+            # ser reservadas por quem tem a permissão contracts_book_occupied (a UI já
+            # bloqueia; aqui é a rede de segurança contra chamada direta à API).
+            lines = attrs.get('accommodation_lines')
+            if lines:
+                from users_api.permissions import has_any_perm
+                cfg = getattr(itinerary, 'pricing', None)
+                sel = (getattr(cfg, 'contract_accommodations', None) or []) if cfg else []
+                hidden_ids = {int(e['type']) for e in sel
+                              if isinstance(e, dict) and e.get('hidden') and e.get('type') is not None}
+                if hidden_ids and not (req and has_any_perm(req.user, 'contracts_book_occupied')):
+                    for line in lines:
+                        at = line.get('accommodation_type')
+                        at_id = getattr(at, 'id', at)
+                        if at_id is not None and int(at_id) in hidden_ids:
+                            raise serializers.ValidationError({'accommodation_lines':
+                                'Uma das acomodações selecionadas está marcada como ocupada e '
+                                'você não tem permissão para reservá-la.'})
         # Só exige obrigatórios quando o contrato é EXPLICITAMENTE finalizado
         # (status='ativo' vindo no payload). Autosave/rascunho/prévia — que não
         # mandam status='ativo' — podem ser salvos incompletos.
@@ -436,12 +473,12 @@ class ContractSerializer(serializers.ModelSerializer):
                 for i, row in enumerate(installments)
             ])
 
-        # As cláusulas marcadas como "padrão" (favoritas) sempre entram no
-        # contrato, independente do que foi enviado — o usuário só escolhe as
-        # adicionais.
-        default_ids = set(ContractClause.objects.filter(is_default=True).values_list('id', flat=True))
-        chosen_ids  = set(c.id for c in clauses) if clauses is not None else set()
-        contract.clauses.set(default_ids | chosen_ids)
+        # Cláusulas do contrato: exatamente o que foi enviado. As "padrão"
+        # (is_default) já vêm PRÉ-MARCADAS no formulário/roteiro, mas podem ser
+        # DESMARCADAS por contrato/roteiro — então respeitamos a escolha e NÃO
+        # forçamos as padrão de volta (senão desmarcar não teria efeito).
+        if clauses is not None:
+            contract.clauses.set([c.id for c in clauses])
 
     # ── Auditoria: os filhos do contrato são salvos com bulk_create (não disparam
     # signal), então mudanças em hóspedes/parcelas/ajustes/acomodações (inclusive
@@ -503,8 +540,10 @@ class ContractSerializer(serializers.ModelSerializer):
                 continue
             amount = a.amount_usd(accom_total, exchange_rate)
             adj_total += amount if a.kind == 'acrescimo' else -amount
-        # Comissão da agência: % cadastrado na agência, incide só sobre o
-        # valor/pessoa (não sobre as taxas) e fica embutida no total.
+        # Comissão da agência: % cadastrado na agência sobre o valor/pessoa (sem
+        # taxas). NÃO é somada ao total — ela JÁ está embutida no nosso markup (sai
+        # da NOSSA margem, não é cobrada por cima do cliente). É calculada aqui só
+        # como referência (informativa) e como TETO do "abater comissão" abaixo.
         commission = Decimal('0')
         if contract.agency_id and contract.agency.commission_rate:
             value_subtotal = sum(
@@ -512,8 +551,8 @@ class ContractSerializer(serializers.ModelSerializer):
                 for line in contract.accommodation_lines.all()
             )
             commission = Decimal(value_subtotal) * (contract.agency.commission_rate / Decimal('100'))
-        # Desconto de comissão: abate da comissão, NUNCA maior que ela. O % é
-        # sobre a comissão (100% = comissão inteira); R$/US$ limitados à comissão.
+        # "Abater comissão": desconto no total do cliente, limitado ao valor da
+        # comissão (100% = valor cheio da comissão; R$/US$ limitados a ela).
         comm_disc = Decimal('0')
         ca = next((a for a in adjustments if a.kind == 'comissao'), None)
         if ca and commission:
@@ -524,7 +563,9 @@ class ContractSerializer(serializers.ModelSerializer):
             else:
                 d = ca.value_usd
             comm_disc = max(Decimal('0'), min(Decimal(d), commission))
-        total_usd = accom_total + adj_total + commission - comm_disc
+        # Total do cliente = acomodações (venda + taxas) + ajustes − abatimento.
+        # SEM somar a comissão da agência (embutida no markup).
+        total_usd = accom_total + adj_total - comm_disc
         # Desconto à vista (global) abate do total quando o pagamento é à vista.
         # Guarda um snapshot (valor + modo + %) para exibir a linha no PDF e na tela.
         avista_disc = avista_discount_usd(contract.payment_type, total_usd, exchange_rate, contract.itinerary)

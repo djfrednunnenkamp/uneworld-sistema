@@ -98,7 +98,10 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         if self.action in ('guides', 'guide_trips'):
             return [RequirePermission('guides_view')()]
         if self.action in ('list', 'retrieve', 'agencies'):
-            return [RequirePermission(*VIEW_PERMS)()]
+            # Quem faz contratos também precisa LER/buscar passageiros (seletor de
+            # hóspedes do contrato). Sem passengers_view_full os campos sensíveis
+            # (CPF, RG, nascimento…) continuam mascarados pelo SensitiveFieldsMixin.
+            return [RequirePermission(*VIEW_PERMS, 'contracts_view', 'contracts_edit')()]
         return super().get_permissions()
 
     @action(detail=True, methods=['get'], url_path='guide-trips')
@@ -528,7 +531,10 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         from audit.models import AuditLog
         from audit.middleware import get_current_user, get_current_ip
         from audit.tracking import user_display
+        from audit.files import meta_from_fieldfile
         user = get_current_user()
+        _m = meta_from_fieldfile(doc.file, original_name=getattr(doc, 'original_name', None) or None,
+                                 mime=getattr(doc, 'mime_type', None) or '', size=getattr(doc, 'file_size', None) or None)
         AuditLog.objects.create(
             user=user,
             user_display=user_display(user),
@@ -537,6 +543,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             model_label='Documento',
             object_id=str(doc.pk),
             object_repr=str(doc)[:500],
+            changes=({'_file': _m} if _m else {}),
             ip_address=get_current_ip(),
         )
         return response

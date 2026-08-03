@@ -29,6 +29,15 @@ PERMISSION_FIELDS = [
     'agencies_edit',
     'agencies_delete',
     'agencies_view_logs',
+    # Fornecedores
+    'fornecedores_view',
+    'fornecedores_create',
+    'fornecedores_edit',
+    'fornecedores_status',
+    'fornecedores_delete',
+    'fornecedores_import',
+    'fornecedores_export',
+    'fornecedores_view_logs',
     # Contratos
     'contracts_view',
     'contracts_edit',
@@ -41,6 +50,31 @@ PERMISSION_FIELDS = [
     'contracts_review',
     'contracts_invoice_view',
     'contracts_invoice',
+    'contracts_book_occupied',
+    'contratos_sign',
+    # Reservas
+    'reservas_view',
+    'reservas_create',
+    'reservas_create_agency',
+    'reservas_cancel',
+    'reservas_view_all',
+    'reservas_overbook',
+    'reservas_delete',
+    'reservas_over_reserved',
+    'reservas_over_capacity',
+    'reservas_view_availability',
+    # Comissões dos vendedores
+    'commissions_view',
+    'commissions_view_all',
+    'commissions_export',
+    'panels_view',
+    'panels_view_values',
+    # Financeiro
+    'financeiro_view',
+    'financeiro_receivables',
+    'financeiro_payables',
+    'financeiro_cashflow',
+    'financeiro_past',
     # Roteiros
     'roteiros_view',
     'roteiros_open',
@@ -152,6 +186,7 @@ PERMISSION_FIELDS = [
     'settings_bus_maps_view', 'settings_bus_maps_edit', 'settings_bus_maps_delete', 'settings_bus_maps_bulk_import', 'settings_bus_maps_export',
     'settings_contract_clauses_view', 'settings_contract_clauses_edit', 'settings_contract_clauses_delete', 'settings_contract_clauses_bulk_import', 'settings_contract_clauses_export',
     'settings_payment_methods_view', 'settings_payment_methods_edit', 'settings_payment_methods_delete', 'settings_payment_methods_bulk_import', 'settings_payment_methods_export',
+    'settings_doc_models_view', 'settings_doc_models_edit', 'settings_doc_models_publish',
     'settings_exchange_rates_view', 'settings_exchange_rates_edit', 'settings_exchange_rates_delete', 'settings_exchange_rates_advanced', 'settings_exchange_rates_rounding', 'settings_exchange_rates_update_now', 'settings_exchange_rates_bulk_import', 'settings_exchange_rates_export',
     'settings_terms_view', 'settings_terms_edit', 'settings_terms_bulk_import', 'settings_terms_export',
     'settings_operating_company_view', 'settings_operating_company_edit', 'settings_operating_company_bulk_import', 'settings_operating_company_export',
@@ -161,6 +196,7 @@ PERMISSION_FIELDS = [
     'settings_currencies_view', 'settings_currencies_edit', 'settings_currencies_delete',
     'settings_keywords_view', 'settings_keywords_edit', 'settings_keywords_delete', 'settings_keywords_bulk_import', 'settings_keywords_export',
     'settings_cost_categories_view', 'settings_cost_categories_edit', 'settings_cost_categories_delete', 'settings_cost_categories_bulk_import', 'settings_cost_categories_export',
+    'settings_job_roles_view', 'settings_job_roles_edit', 'settings_job_roles_delete',
     'settings_flight_segments_view', 'settings_flight_segments_edit', 'settings_flight_segments_delete',
     'settings_flight_classes_view', 'settings_flight_classes_edit', 'settings_flight_classes_delete', 'settings_flight_classes_bulk_import', 'settings_flight_classes_export',
     'settings_inclusions_view', 'settings_inclusions_edit', 'settings_inclusions_delete', 'settings_inclusions_bulk_import', 'settings_inclusions_export',
@@ -171,7 +207,6 @@ PERMISSION_FIELDS = [
     'settings_terrestre_companies_view', 'settings_terrestre_companies_edit', 'settings_terrestre_companies_delete', 'settings_terrestre_companies_bulk_import', 'settings_terrestre_companies_export',
     # Operadora — por aba
     'settings_operating_company_dados_view', 'settings_operating_company_dados_edit',
-    'settings_operating_company_contatos_view', 'settings_operating_company_contatos_edit',
     'settings_operating_company_pix_view', 'settings_operating_company_pix_edit',
     'settings_operating_company_assinatura_view', 'settings_operating_company_assinatura_edit',
     'settings_operating_company_logos_view', 'settings_operating_company_logos_edit',
@@ -234,6 +269,7 @@ STAFF_PERMISSION_FIELDS = [
     'settings_bus_maps_view', 'settings_bus_maps_edit', 'settings_bus_maps_delete', 'settings_bus_maps_bulk_import', 'settings_bus_maps_export',
     'settings_contract_clauses_view', 'settings_contract_clauses_edit', 'settings_contract_clauses_delete', 'settings_contract_clauses_bulk_import', 'settings_contract_clauses_export',
     'settings_payment_methods_view', 'settings_payment_methods_edit', 'settings_payment_methods_delete', 'settings_payment_methods_bulk_import', 'settings_payment_methods_export',
+    'settings_doc_models_view', 'settings_doc_models_edit', 'settings_doc_models_publish',
     'settings_exchange_rates_view', 'settings_exchange_rates_edit', 'settings_exchange_rates_delete', 'settings_exchange_rates_advanced', 'settings_exchange_rates_rounding', 'settings_exchange_rates_update_now', 'settings_exchange_rates_bulk_import', 'settings_exchange_rates_export',
     'settings_terms_view', 'settings_terms_edit', 'settings_terms_bulk_import', 'settings_terms_export',
     'settings_operating_company_view', 'settings_operating_company_edit', 'settings_operating_company_bulk_import', 'settings_operating_company_export',
@@ -243,6 +279,7 @@ STAFF_PERMISSION_FIELDS = [
     'settings_currencies_view', 'settings_currencies_edit', 'settings_currencies_delete',
     'settings_keywords_view', 'settings_keywords_edit', 'settings_keywords_delete', 'settings_keywords_bulk_import', 'settings_keywords_export',
     'settings_cost_categories_view', 'settings_cost_categories_edit', 'settings_cost_categories_delete', 'settings_cost_categories_bulk_import', 'settings_cost_categories_export',
+    'settings_job_roles_view', 'settings_job_roles_edit', 'settings_job_roles_delete',
     'settings_flight_segments_view', 'settings_flight_segments_edit', 'settings_flight_segments_delete',
     'settings_flight_classes_view', 'settings_flight_classes_edit', 'settings_flight_classes_delete', 'settings_flight_classes_bulk_import', 'settings_flight_classes_export',
     'settings_inclusions_view', 'settings_inclusions_edit', 'settings_inclusions_delete', 'settings_inclusions_bulk_import', 'settings_inclusions_export',
@@ -253,7 +290,6 @@ STAFF_PERMISSION_FIELDS = [
     'settings_terrestre_companies_view', 'settings_terrestre_companies_edit', 'settings_terrestre_companies_delete', 'settings_terrestre_companies_bulk_import', 'settings_terrestre_companies_export',
     # Operadora — por aba
     'settings_operating_company_dados_view', 'settings_operating_company_dados_edit',
-    'settings_operating_company_contatos_view', 'settings_operating_company_contatos_edit',
     'settings_operating_company_pix_view', 'settings_operating_company_pix_edit',
     'settings_operating_company_assinatura_view', 'settings_operating_company_assinatura_edit',
     'settings_operating_company_logos_view', 'settings_operating_company_logos_edit',
@@ -406,7 +442,11 @@ def drop_agency_memberships_if_internal(user):
     interno continuava aparecendo como membro da agência."""
     if user and (user.is_staff or user.is_superuser):
         from django.apps import apps
-        apps.get_model('agencies', 'AgencyMember').objects.filter(user=user).delete()
+        from audit.tracking import log_bulk_delete
+        AgencyMember = apps.get_model('agencies', 'AgencyMember')
+        members = list(AgencyMember.objects.filter(user=user))
+        log_bulk_delete(members, model_name='AgencyMember', model_label='Membro de agência')
+        AgencyMember.objects.filter(pk__in=[m.pk for m in members]).delete()
 
 
 def sync_is_staff(user):

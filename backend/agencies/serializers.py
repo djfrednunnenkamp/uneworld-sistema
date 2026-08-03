@@ -6,6 +6,19 @@ class AgencySerializer(serializers.ModelSerializer):
     logo_url = serializers.SerializerMethodField()
     logo_original_url = serializers.SerializerMethodField()
     display_name = serializers.ReadOnlyField()
+    # Só informa SE o token está configurado — o segredo nunca volta pro front (nem
+    # pra operadora). O token é gravado só pelo endpoint autentique-config (agência).
+    has_autentique_token = serializers.SerializerMethodField()
+    promoter_name = serializers.SerializerMethodField()
+
+    def get_has_autentique_token(self, obj):
+        return bool((obj.autentique_token or '').strip())
+
+    def get_promoter_name(self, obj):
+        u = obj.promoter
+        if not u:
+            return None
+        return f'{u.first_name} {u.last_name}'.strip() or u.username
 
     class Meta:
         model  = Agency
@@ -17,11 +30,18 @@ class AgencySerializer(serializers.ModelSerializer):
             'municipal_registration', 'responsible', 'phone', 'mobile', 'email',
             'website', 'commission_rate', 'cep', 'street', 'number', 'complement',
             'neighborhood', 'city', 'state', 'country', 'receives_mail',
-            'pix_key_type', 'pix_key', 'use_agency_pix', 'notes', 'logo_url',
+            'pix_key_type', 'pix_key', 'use_agency_pix',
+            'auto_sign_allowed', 'auto_sign', 'autentique_email', 'has_autentique_token',
+            'promoter', 'promoter_name',
+            'notes', 'logo_url',
             'logo_original_url', 'logo_crop',
             'created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at',
         ]
-        read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at', 'logo_crop']
+        # auto_sign/e-mail/token são geridos SÓ pelo endpoint autentique-config (admin
+        # da agência) — read-only aqui pra a operadora não os alterar pelo form normal.
+        # Só auto_sign_allowed (permissão) é editável pela operadora (agencies_edit).
+        read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at', 'logo_crop',
+                            'auto_sign', 'autentique_email']
 
     def to_internal_value(self, data):
         # O site pode ser informado só com o domínio (ex.: "exemplo.com.br").
@@ -36,21 +56,49 @@ class AgencySerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
 
     def get_logo_url(self, obj):
-        return obj.logo.url if obj.logo else None
+        if not obj.logo:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.logo.url) if request else obj.logo.url
 
     def get_logo_original_url(self, obj):
-        return obj.logo_original.url if obj.logo_original else None
+        if not obj.logo_original:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.logo_original.url) if request else obj.logo_original.url
 
 
 class AgencyListSerializer(serializers.ModelSerializer):
     logo_url = serializers.SerializerMethodField()
     # Nome de exibição pronto (nunca vazio) — usado em pickers/listas.
     display_name = serializers.ReadOnlyField()
+    promoter_name = serializers.SerializerMethodField()
+    promoter_avatar = serializers.SerializerMethodField()
 
     class Meta:
         model  = Agency
         fields = ['id', 'name', 'last_name', 'company_name', 'display_name', 'email', 'cnpj', 'cpf', 'person_type',
-                  'phone', 'mobile', 'city', 'status', 'commission_rate', 'logo_url', 'is_deleted', 'deleted_at']
+                  'phone', 'mobile', 'city', 'status', 'commission_rate', 'logo_url',
+                  'promoter', 'promoter_name', 'promoter_avatar', 'is_deleted', 'deleted_at']
 
     def get_logo_url(self, obj):
-        return obj.logo.url if obj.logo else None
+        if not obj.logo:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.logo.url) if request else obj.logo.url
+
+    def get_promoter_name(self, obj):
+        u = obj.promoter
+        if not u:
+            return None
+        return f'{u.first_name} {u.last_name}'.strip() or u.username
+
+    def get_promoter_avatar(self, obj):
+        # Foto de perfil do promotor (UserPermissions.avatar) — o front carrega pela
+        # função central de mídia (media.js). None quando não há foto.
+        u = obj.promoter
+        perms = getattr(u, 'permissions', None) if u else None
+        if not perms or not perms.avatar:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(perms.avatar.url) if request else perms.avatar.url

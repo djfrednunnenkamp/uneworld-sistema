@@ -42,7 +42,7 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     def get_queryset(self):
         from django.db.models import Q
         from users_api.permissions import agency_scope_ids
-        qs = super().get_queryset()   # aplica o filtro de soft-delete (is_deleted)
+        qs = super().get_queryset().select_related('promoter', 'promoter__permissions')   # aplica o filtro de soft-delete (is_deleted)
         # Usuário de agência só enxerga a(s) própria(s) agência(s).
         scope = agency_scope_ids(self.request.user)
         if scope is not None:
@@ -76,7 +76,7 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     def get_permissions(self):
         if self.action == 'destroy':
             return [RequirePermission('agencies_delete')()]
-        if self.action in ('create', 'update', 'partial_update', 'discard', 'logo'):
+        if self.action in ('create', 'update', 'partial_update', 'discard'):
             return [RequirePermission('agencies_edit')()]
         if self.action == 'merge':
             return [RequirePermission('agencies_edit')(), RequirePermission('agencies_delete')()]
@@ -84,14 +84,127 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
             # Endpoint utilitário usado durante o fluxo de criação/edição
             return [RequirePermission(*VIEW_PERMS, 'agencies_edit')()]
         if self.action in ('list', 'retrieve'):
-            return [RequirePermission(*VIEW_PERMS)()]
+            # Quem faz contratos também precisa LER/buscar agências (o seletor de
+            # agência do contrato). O get_queryset já limita o que cada um enxerga.
+            return [RequirePermission(*VIEW_PERMS, 'contracts_view', 'contracts_edit')()]
         if self.action == 'members':
             if self.request.method == 'POST':
                 return [RequirePermission('agencies_edit')()]
             return [RequirePermission(*VIEW_PERMS)()]
         if self.action == 'attachable_users':
             return [RequirePermission('agencies_edit')()]
+        if self.action in ('by_promoter', 'transfer_promoter'):
+            return [RequirePermission('agencies_edit')()]
+        if self.action in ('autentique_config', 'self_update', 'logo'):
+            # Admin da agência OU operadora — o gate fino é feito dentro da action.
+            from rest_framework.permissions import IsAuthenticated
+            return [IsAuthenticated()]
         return super().get_permissions()
+
+    @action(detail=True, methods=['patch'], url_path='autentique-config')
+    def autentique_config(self, request, pk=None):
+        """Credenciais Autentique da agência (assinatura automática). Quem configura
+        é SÓ o ADMIN DA AGÊNCIA (AgencyMember role='admin') — a operadora NÃO mexe no
+        token (nunca precisa vê-lo). O token é write-only (entra, nunca volta). Só
+        funciona depois que a operadora permitiu (auto_sign_allowed). Superuser é
+        mantido como último recurso técnico, mas a UI não o oferece à operadora."""
+        from users_api.permissions import agency_admin_ids
+        agency = self.get_object()
+        u = request.user
+        is_admin_here = agency.id in (agency_admin_ids(u) or [])
+        if not (is_admin_here or bool(getattr(u, 'is_superuser', False))):
+            return Response({'error': 'Só o administrador da agência pode configurar a assinatura automática.'}, status=403)
+        if not agency.auto_sign_allowed:
+            return Response({'error': 'A operadora ainda não liberou a assinatura automática para esta agência.'}, status=400)
+        data = request.data
+        fields = []
+        if 'auto_sign' in data:
+            agency.auto_sign = bool(data.get('auto_sign')); fields.append('auto_sign')
+        if 'autentique_email' in data:
+            agency.autentique_email = (data.get('autentique_email') or '').strip(); fields.append('autentique_email')
+        # Token: só grava se veio um valor não-vazio (em branco = mantém o atual).
+        tok = data.get('autentique_token')
+        if tok is not None and str(tok).strip():
+            agency.autentique_token = str(tok).strip(); fields.append('autentique_token')
+        if fields:
+            agency.save(update_fields=fields)
+        return Response(AgencySerializer(agency, context={'request': request}).data)
+
+    # Campos que a PRÓPRIA agência (admin) pode editar na página "Minha Agência".
+    # NÃO inclui comissão, status, tipo de cadastro nem a permissão de auto-assinatura
+    # (auto_sign_allowed) — isso é controle da OPERADORA. Token/e-mail/auto_sign vão
+    # pelo endpoint autentique-config; logo pelo endpoint logo.
+    _SELF_EDIT_FIELDS = {
+        'person_type', 'cnpj', 'cpf', 'company_name', 'name', 'last_name',
+        'state_registration', 'municipal_registration', 'responsible',
+        'phone', 'mobile', 'email', 'website',
+        'cep', 'street', 'number', 'complement', 'neighborhood', 'city', 'state', 'country',
+        'receives_mail', 'pix_key_type', 'pix_key', 'use_agency_pix', 'notes',
+    }
+
+    @action(detail=True, methods=['patch'], url_path='self-update')
+    def self_update(self, request, pk=None):
+        """Autoedição do cadastro pelo ADMIN DA AGÊNCIA (role='admin') — página "Minha
+        Agência". Edita identidade/contatos/endereço/PIX/obs; IGNORA comissão, status,
+        tipo de cadastro e auto_sign_allowed (controle da operadora)."""
+        from users_api.permissions import agency_admin_ids
+        agency = self.get_object()
+        u = request.user
+        if not (agency.id in (agency_admin_ids(u) or []) or bool(getattr(u, 'is_superuser', False))):
+            return Response({'error': 'Só o administrador da agência pode editar os dados dela.'}, status=403)
+        data = {k: v for k, v in request.data.items() if k in self._SELF_EDIT_FIELDS}
+        ser = AgencySerializer(agency, data=data, partial=True, context={'request': request})
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        return Response(ser.data)
+
+    @action(detail=False, methods=['get'], url_path='by-promoter')
+    def by_promoter(self, request):
+        """Agências (não-rascunho) de um ou mais promotores — alimenta o pop-up de
+        transferência de agências entre promotores. Query: ?promoters=1,2,3"""
+        raw = request.query_params.get('promoters', '')
+        ids = [int(x) for x in raw.split(',') if x.strip().lstrip('-').isdigit()]
+        if not ids:
+            return Response([])
+        qs = (self.get_queryset().exclude(status='rascunho')
+              .filter(promoter_id__in=ids)
+              .order_by('state', 'city', 'name'))
+        out = [{
+            'id': a.id,
+            'name': a.name or a.company_name or '—',
+            'city': a.city or '',
+            'state': a.state or '',
+            'promoter_id': a.promoter_id,
+        } for a in qs]
+        return Response(out)
+
+    @action(detail=False, methods=['post'], url_path='transfer-promoter')
+    def transfer_promoter(self, request):
+        """Move as agências informadas para o promotor de destino. Usado quando um
+        promotor sai (repassa a carteira) ou entra (recebe agências de outros). O
+        front resolve o filtro por região/cidade e envia os IDs exatos a mover."""
+        data = request.data
+        target_id = data.get('target_id')
+        agency_ids = data.get('agency_ids') or []
+        try:
+            target = User.objects.get(pk=target_id)
+        except (User.DoesNotExist, ValueError, TypeError):
+            return Response({'error': 'Promotor de destino inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not getattr(getattr(target, 'permissions', None), 'is_promoter', False):
+            return Response({'error': 'O destino precisa ser um promotor.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(agency_ids, list) or not agency_ids:
+            return Response({'error': 'Selecione ao menos uma agência para transferir.'}, status=status.HTTP_400_BAD_REQUEST)
+        # get_queryset aplica soft-delete + escopo; exclui rascunhos. Salva 1 a 1
+        # (update_fields) para acionar a auditoria por signals de cada agência.
+        qs = self.get_queryset().exclude(status='rascunho').filter(id__in=agency_ids)
+        moved = 0
+        for a in qs:
+            if a.promoter_id == target.id:
+                continue
+            a.promoter = target
+            a.save(update_fields=['promoter', 'updated_at'])
+            moved += 1
+        return Response({'moved': moved, 'target': target.get_full_name() or target.username})
 
     @action(detail=True, methods=['post', 'delete'], parser_classes=[MultiPartParser, FormParser])
     def logo(self, request, pk=None):
@@ -99,7 +212,13 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
         imagem com Pillow e re-encoda como PNG (mantém transparência; descarta
         qualquer payload embutido). Nunca serve o arquivo enviado como veio."""
         from audit.tracking import log_event
+        from users_api.permissions import agency_admin_ids, has_any_perm
         agency = self.get_object()
+        # Operadora (agencies_edit/superuser) OU o admin DESTA agência (Minha Agência).
+        if not (has_any_perm(request.user, 'agencies_edit')
+                or bool(getattr(request.user, 'is_superuser', False))
+                or agency.id in (agency_admin_ids(request.user) or [])):
+            return Response({'error': 'Sem permissão para alterar a logo desta agência.'}, status=403)
         if request.method == 'DELETE':
             if agency.logo or agency.logo_original:
                 if agency.logo:
@@ -222,6 +341,29 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                 'is_superuser': u.is_superuser,
                 'is_agency_user': agency_scope_ids(u) is not None,
             })
+        return Response(out)
+
+    @action(detail=False, methods=['get'], url_path='promoters')
+    def promoters(self, request):
+        """Usuários marcados como PROMOTOR (UserPermissions.is_promoter) — para o
+        combobox "Promotor" no cadastro da agência (controle da operadora). Dados
+        mínimos (id/nome); liberado pela permissão do próprio viewset de agências."""
+        qs = (User.objects.filter(is_active=True, permissions__is_promoter=True)
+                          .select_related('permissions')
+                          .order_by('first_name', 'username'))
+
+        def _avatar(u):
+            perms = getattr(u, 'permissions', None)
+            if not perms or not perms.avatar:
+                return None
+            return request.build_absolute_uri(perms.avatar.url)
+
+        out = [
+            {'id': u.id,
+             'full_name': f'{u.first_name} {u.last_name}'.strip() or u.username,
+             'avatar': _avatar(u)}
+            for u in qs
+        ]
         return Response(out)
 
     @action(detail=True, methods=['get', 'post'], url_path='members')

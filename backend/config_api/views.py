@@ -18,13 +18,13 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      CustomDocType, CustomDocField, CustomDocFieldOption,
                      ConfigAccommodation, ConfigShipCabin, ConfigListCategory, Airport, Airline,
                      BusMap, BusMapRow, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
-                     OperatingCompany, OperatingCompanyContact, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
+                     OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigItineraryType, ConfigMaritimeCompany, ConfigCurrency, ConfigKeyword, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigHighlight, ConfigSpecialDate,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
-                     ConfigTerrestreCompany)
+                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings)
 from users_api.permissions import RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
 from dashboard.jobs import run_job
@@ -942,6 +942,24 @@ class CostCategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'name']
 
 
+class JobRoleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigJobRole
+        fields = ['id', 'name']
+
+
+class JobRoleViewSet(viewsets.ModelViewSet):
+    """Cargos (CEO, Gerência, Vendas…) escolhidos no perfil do usuário."""
+    serializer_class = JobRoleSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_job_roles')
+
+    def get_queryset(self):
+        qs = ConfigJobRole.objects.all()
+        q = self.request.query_params.get('q', '').strip()
+        return qs.filter(name__icontains=q) if q else qs
+
+
 class CostCategoryViewSet(viewsets.ModelViewSet):
     serializer_class = CostCategorySerializer
     pagination_class = None
@@ -989,7 +1007,31 @@ class FlightClassSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class FlightClassViewSet(viewsets.ModelViewSet):
+# Tipos personalizados por roteiro (acomodação/cabine/classe) são API imediata:
+# mexer num que pertence a um roteiro publicado acende "Público · pendente".
+def _touch_itin_unpublished(itinerary):
+    if itinerary and itinerary.is_published and not itinerary.has_unpublished_changes:
+        itinerary.has_unpublished_changes = True
+        itinerary.save(update_fields=['has_unpublished_changes'])
+
+
+class _ScopedTypeMixin:
+    """perform_create/update/destroy que acendem 'pendente' no roteiro do tipo."""
+    def perform_create(self, serializer):
+        obj = serializer.save()
+        _touch_itin_unpublished(getattr(obj, 'itinerary', None))
+
+    def perform_update(self, serializer):
+        obj = serializer.save()
+        _touch_itin_unpublished(getattr(obj, 'itinerary', None))
+
+    def perform_destroy(self, instance):
+        it = getattr(instance, 'itinerary', None)
+        instance.delete()
+        _touch_itin_unpublished(it)
+
+
+class FlightClassViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     serializer_class = FlightClassSerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_flight_classes')
@@ -1141,8 +1183,13 @@ class HotelViewSet(viewsets.ModelViewSet):
                                        c.state.name if c and c.state else None,
                                        c.state.country.name if c and c.state and c.state.country else None] if p])
         from itineraries.models import ItineraryHotel
-        ItineraryHotel.objects.filter(config_hotel=hotel, config_hotel_linked=True).update(
-            name=hotel.name, city=label, phone=hotel.phone)
+        from audit.tracking import log_field_propagation
+        new_vals = {'name': hotel.name, 'city': label, 'phone': hotel.phone, 'website': hotel.website}
+        linked = list(ItineraryHotel.objects.filter(config_hotel=hotel, config_hotel_linked=True))
+        ItineraryHotel.objects.filter(pk__in=[h.pk for h in linked]).update(**new_vals)
+        # O update em massa burla o signal — loga a propagação do vínculo vivo linha a
+        # linha (aparece no log de cada roteiro afetado, com o diff dos campos).
+        log_field_propagation(linked, new_vals, model_name='ItineraryHotel', model_label='Hotel do roteiro')
 
 
 class HotelMediaViewSet(viewsets.ModelViewSet):
@@ -1150,12 +1197,35 @@ class HotelMediaViewSet(viewsets.ModelViewSet):
     serializer_class = HotelMediaSerializer
     pagination_class = None
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    get_permissions = _settings_perm('settings_hotels', extra_write=['reorder'])
+    get_permissions = _settings_perm('settings_hotels', extra_write=['reorder', 'restore'])
 
     def get_queryset(self):
         qs = ConfigHotelMedia.objects.all()
         hotel = self.request.query_params.get('hotel')
-        return qs.filter(hotel_id=hotel) if hotel else qs
+        if hotel:
+            qs = qs.filter(hotel_id=hotel)
+        # Na LISTAGEM, esconde as excluídas (soft-delete); detail/restore acessa todas.
+        if self.action == 'list':
+            qs = qs.filter(is_deleted=False)
+        return qs
+
+    # Soft-delete: excluir só marca (o arquivo/registro ficam) — assim o roteiro
+    # pode RESTAURAR pelo id ao reverter, e o diff limpa de verdade.
+    def destroy(self, request, *args, **kwargs):
+        obj = self.get_object()
+        if not obj.is_deleted:
+            obj.is_deleted = True
+            obj.save(update_fields=['is_deleted'])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        """Restaura uma mídia excluída (soft-delete) — mantém o mesmo id."""
+        obj = self.get_object()
+        if obj.is_deleted:
+            obj.is_deleted = False
+            obj.save(update_fields=['is_deleted'])
+        return Response(HotelMediaSerializer(obj, context=self.get_serializer_context()).data)
 
     def perform_create(self, serializer):
         from passengers.validators import validate_media_file
@@ -1228,7 +1298,11 @@ class BoatViewSet(viewsets.ModelViewSet):
         vinculados (vínculo vivo ligado)."""
         boat = serializer.save()
         from itineraries.models import ItineraryBoat
-        ItineraryBoat.objects.filter(config_boat=boat, config_boat_linked=True).update(name=boat.name)
+        from audit.tracking import log_field_propagation
+        new_vals = {'name': boat.name, 'website': boat.website}
+        linked = list(ItineraryBoat.objects.filter(config_boat=boat, config_boat_linked=True))
+        ItineraryBoat.objects.filter(pk__in=[b.pk for b in linked]).update(**new_vals)
+        log_field_propagation(linked, new_vals, model_name='ItineraryBoat', model_label='Barco do roteiro')
 
 
 class BoatMediaViewSet(viewsets.ModelViewSet):
@@ -1236,12 +1310,34 @@ class BoatMediaViewSet(viewsets.ModelViewSet):
     serializer_class = BoatMediaSerializer
     pagination_class = None
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    get_permissions = _settings_perm('settings_boats', extra_write=['reorder'])
+    get_permissions = _settings_perm('settings_boats', extra_write=['reorder', 'restore'])
 
     def get_queryset(self):
         qs = ConfigBoatMedia.objects.all()
         boat = self.request.query_params.get('boat')
-        return qs.filter(boat_id=boat) if boat else qs
+        if boat:
+            qs = qs.filter(boat_id=boat)
+        # Na LISTAGEM, esconde as excluídas (soft-delete); detail/restore acessa todas.
+        if self.action == 'list':
+            qs = qs.filter(is_deleted=False)
+        return qs
+
+    # Soft-delete: excluir só marca — assim o roteiro pode RESTAURAR pelo id ao reverter.
+    def destroy(self, request, *args, **kwargs):
+        obj = self.get_object()
+        if not obj.is_deleted:
+            obj.is_deleted = True
+            obj.save(update_fields=['is_deleted'])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        """Restaura uma mídia excluída (soft-delete) — mantém o mesmo id."""
+        obj = self.get_object()
+        if obj.is_deleted:
+            obj.is_deleted = False
+            obj.save(update_fields=['is_deleted'])
+        return Response(BoatMediaSerializer(obj, context=self.get_serializer_context()).data)
 
     def perform_create(self, serializer):
         from passengers.validators import validate_media_file
@@ -1841,7 +1937,7 @@ class AccommodationSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class AccommodationViewSet(viewsets.ModelViewSet):
+class AccommodationViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     serializer_class = AccommodationSerializer
     get_permissions  = _settings_perm('settings_accommodations')
 
@@ -1871,7 +1967,7 @@ class ShipCabinSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ShipCabinViewSet(viewsets.ModelViewSet):
+class ShipCabinViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     serializer_class = ShipCabinSerializer
     get_permissions  = _settings_perm('settings_ship_cabins')
 
@@ -2078,6 +2174,12 @@ class BusMapSerializer(serializers.ModelSerializer):
                       left_labels=row.get('left_labels', []), right_labels=row.get('right_labels', []))
             for i, row in enumerate(rows_data)
         ])
+        # delete()+bulk_create burlam o signal e o diff do BusMap não inclui as linhas
+        # (relação reversa) → o redesenho do layout ficaria invisível. Loga um resumo.
+        from audit.tracking import log_event
+        log_event('update', model_name='BusMap', model_label='Mapa de ônibus',
+                  object_id=bus_map.pk, object_repr=str(bus_map),
+                  changes={'Layout de assentos': {'antes': '—', 'depois': f'{len(rows_data)} linha(s) redefinidas'}})
 
     def create(self, validated_data):
         rows_data = validated_data.pop('rows', [])
@@ -2130,6 +2232,30 @@ def system_settings(request):
     if not is_admin:
         data = {k: data.get(k) for k in ('a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method')}
     return Response(data)
+
+
+# ── Configurações de reserva (percentuais) ──────────────────────────────────
+
+class ReservationSettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = ReservationSettings
+        fields = ['reserva_online_percent', 'pagamento_imediato_percent', 'reserva_operadora_percent', 'deadline_hours']
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def reservation_settings(request):
+    u = request.user
+    is_admin = bool(u and (u.is_staff or u.is_superuser))
+    obj = ReservationSettings.get()
+    if request.method == 'PATCH':
+        # Só a operadora (admin) pode marcar/editar esses percentuais.
+        if not is_admin:
+            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+        ser = ReservationSettingsSerializer(obj, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        return Response(ser.data)
+    return Response(ReservationSettingsSerializer(obj).data)
 
 
 # ── Logos configuráveis por lugar (branding) ────────────────────────────────
@@ -2283,8 +2409,9 @@ class OperatingCompanySerializer(serializers.ModelSerializer):
     class Meta:
         model  = OperatingCompany
         fields = ['company_name', 'cnpj', 'seller', 'phone', 'mobile', 'email', 'website', 'address',
+                  'agency_invite_email',
                   'pix_key_type', 'pix_key',
-                  'default_signature_type',
+                  'default_signature_type', 'sms_verification',
                   'ceo_name', 'ceo_email', 'ceo_autentique_token', 'ceo_auto_sign', 'ceo_signature',
                   'updated_at']
 
@@ -2293,31 +2420,6 @@ class OperatingCompanySerializer(serializers.ModelSerializer):
             return None
         ts = int(obj.updated_at.timestamp()) if obj.updated_at else 0
         return f'/api/config/operating-company/ceo-signature/?v={ts}'
-
-
-class OperatingCompanyContactSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = OperatingCompanyContact
-        fields = ['id', 'name', 'role', 'email', 'phone', 'order']
-
-
-class OperatingCompanyContactViewSet(viewsets.ModelViewSet):
-    """CRUD dos contatos (equipe) da operadora — aba 'Contatos'."""
-    serializer_class = OperatingCompanyContactSerializer
-    pagination_class = None
-
-    def get_permissions(self):
-        # Aba "Contatos" da operadora — view/edit próprios (base como fallback).
-        from users_api.permissions import RequirePermission as RP
-        if self.action in ('create', 'update', 'partial_update', 'destroy'):
-            return [RP('manage_settings', 'settings_operating_company_edit', 'settings_operating_company_contatos_edit')()]
-        return [RP('manage_settings', 'settings_operating_company_view', 'settings_operating_company_edit',
-                   'settings_operating_company_contatos_view', 'settings_operating_company_contatos_edit')()]
-
-    def get_queryset(self):
-        qs = OperatingCompanyContact.objects.all()
-        q = self.request.query_params.get('q', '').strip()
-        return qs.filter(name__icontains=q) if q else qs
 
 
 CEO_SENSITIVE_FIELDS = ['ceo_name', 'ceo_email', 'ceo_autentique_token', 'ceo_auto_sign']
@@ -2451,7 +2553,15 @@ class PermissionProfileViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def _ensure_single_agency_default(self, obj):
         # Só UM perfil pode ser o padrão de agência — ao marcar um, desmarca os demais.
         if obj.is_agency_default:
-            PermissionProfile.objects.exclude(pk=obj.pk).filter(is_agency_default=True).update(is_agency_default=False)
+            demoted = list(PermissionProfile.objects.exclude(pk=obj.pk).filter(is_agency_default=True))
+            PermissionProfile.objects.filter(pk__in=[p.pk for p in demoted]).update(is_agency_default=False)
+            # Bulk update burla o signal — perda do "padrão de agência" é relevante p/
+            # segurança (define as permissões que toda nova agência herda). Loga cada um.
+            from audit.tracking import log_event
+            for p in demoted:
+                log_event('update', model_name='PermissionProfile', model_label='Perfil de permissão',
+                          object_id=p.pk, object_repr=str(p),
+                          changes={'Padrão de agência': {'antes': 'Sim', 'depois': 'Não'}})
 
     def _reapply_to_linked_users(self, profile):
         # Link VIVO: ao editar o perfil, re-aplica as permissões a todos os usuários
@@ -2469,3 +2579,204 @@ class PermissionProfileViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if self.action == 'destroy':
             return [RequirePermission('manage_settings', 'settings_user_profiles', 'settings_user_profiles_delete')()]
         return [RequirePermission('manage_settings', 'settings_user_profiles', 'settings_user_profiles_edit')()]
+
+
+# ── Modelos de documentos (calibração de gabaritos de etiqueta/PDF) ──────────────
+# Whitelist dos campos numéricos sobrescrevíveis por modelo, com faixa segura. NADA
+# fora disto é aceito (sem código/HTML/URL/caminho; só número dentro do limite).
+LABEL_OVERRIDE_LIMITS = {
+    'marginLeftMm': (0, 120), 'marginTopMm': (0, 160),
+    'horizontalGapMm': (-10, 40), 'verticalGapMm': (-10, 40),
+    'labelWidthMm': (5, 400), 'labelHeightMm': (5, 400),
+    'paddingLeftMm': (0, 30), 'paddingRightMm': (0, 30),
+    'paddingTopMm': (0, 30), 'paddingBottomMm': (0, 30),
+    'printerOffsetXMm': (-10, 10), 'printerOffsetYMm': (-10, 10),
+}
+
+
+def _clean_overrides(data):
+    """Valida o JSON de overrides: só chaves conhecidas, numéricas e dentro do limite.
+    Levanta ValidationError com mensagem clara. Retorna dict limpo (arredondado 0,01)."""
+    if not isinstance(data, dict):
+        raise serializers.ValidationError('Configuração inválida.')
+    out = {}
+    for k, v in data.items():
+        if k not in LABEL_OVERRIDE_LIMITS:
+            raise serializers.ValidationError(f'Campo não permitido: {k}')
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            raise serializers.ValidationError(f'{k}: valor não numérico.')
+        lo, hi = LABEL_OVERRIDE_LIMITS[k]
+        if n < lo or n > hi:
+            raise serializers.ValidationError(f'{k}: fora do limite ({lo} a {hi} mm).')
+        out[k] = round(n, 2)
+    return out
+
+
+class DocumentTemplateConfigSerializer(serializers.ModelSerializer):
+    updated_by_name = serializers.SerializerMethodField()
+    published_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DocumentTemplateConfig
+        fields = ['document_type', 'model_code', 'draft_json', 'published_json', 'version',
+                  'history', 'updated_at', 'published_at', 'updated_by_name', 'published_by_name']
+
+    def get_updated_by_name(self, obj):
+        return getattr(obj.updated_by, 'first_name', '') or getattr(obj.updated_by, 'username', '') if obj.updated_by else ''
+
+    def get_published_by_name(self, obj):
+        u = obj.published_by
+        return (getattr(u, 'first_name', '') or getattr(u, 'username', '')) if u else ''
+
+
+def _doc_row(model_code, document_type='label'):
+    row, _ = DocumentTemplateConfig.objects.get_or_create(document_type=document_type, model_code=model_code)
+    return row
+
+
+@api_view(['GET'])
+def doc_models_list(request):
+    """Lista todas as configurações (rascunho + publicado) para a tela admin."""
+    if not (request.user.is_superuser or _has(request.user, 'manage_settings', 'settings_doc_models_view')):
+        return Response({'detail': 'Sem permissão.'}, status=403)
+    dt = request.query_params.get('document_type', 'label')
+    rows = DocumentTemplateConfig.objects.filter(document_type=dt)
+    return Response(DocumentTemplateConfigSerializer(rows, many=True).data)
+
+
+@api_view(['GET'])
+def doc_models_published(request):
+    """PUBLICADO por modelo — lido pelo GERADOR (qualquer usuário autenticado). Só os
+    números publicados; é o que os PDFs reais aplicam."""
+    dt = request.query_params.get('document_type', 'label')
+    out = {}
+    for row in DocumentTemplateConfig.objects.filter(document_type=dt):
+        if row.published_json:
+            out[row.model_code] = row.published_json
+    return Response(out)
+
+
+@api_view(['PATCH'])
+def doc_model_draft(request, model_code):
+    """Salva o RASCUNHO (não afeta produção)."""
+    if not (request.user.is_superuser or _has(request.user, 'manage_settings', 'settings_doc_models_edit')):
+        return Response({'detail': 'Sem permissão.'}, status=403)
+    clean = _clean_overrides(request.data if isinstance(request.data, dict) else {})
+    row = _doc_row(model_code, request.query_params.get('document_type', 'label'))
+    before = dict(row.draft_json or {})
+    row.draft_json = clean
+    row.updated_by = request.user
+    row.save(update_fields=['draft_json', 'updated_by', 'updated_at'])
+    from audit.tracking import log_event
+    log_event('update', model_name='DocumentTemplateConfig', model_label='Modelo de documento',
+              object_id=row.id, object_repr=f'{row.model_code} (rascunho)',
+              changes={'Rascunho': {'antes': before, 'depois': clean}})
+    return Response(DocumentTemplateConfigSerializer(row).data)
+
+
+@api_view(['POST'])
+def doc_model_publish(request, model_code):
+    """PUBLICA o rascunho: vira publicado, versão sobe, versão anterior vai pro histórico."""
+    if not (request.user.is_superuser or _has(request.user, 'manage_settings', 'settings_doc_models_publish')):
+        return Response({'detail': 'Sem permissão.'}, status=403)
+    from django.utils import timezone
+    row = _doc_row(model_code, request.query_params.get('document_type', 'label'))
+    before = dict(row.published_json or {})
+    new_cfg = _clean_overrides(row.draft_json or {})
+    # Snapshot da versão ANTERIOR no histórico (imutável).
+    if row.version or row.published_json:
+        row.history = (row.history or []) + [{
+            'version': row.version, 'config': before,
+            'published_by': (row.published_by.username if row.published_by else ''),
+            'published_at': row.published_at.isoformat() if row.published_at else None,
+            'note': (request.data or {}).get('note', ''),
+        }]
+    row.published_json = new_cfg
+    row.version = (row.version or 0) + 1
+    row.published_by = request.user
+    row.published_at = timezone.now()
+    row.save()
+    from audit.tracking import log_event
+    log_event('update', model_name='DocumentTemplateConfig', model_label='Modelo de documento',
+              object_id=row.id, object_repr=f'{row.model_code} v{row.version}',
+              changes={'Publicação': {'antes': before, 'depois': new_cfg}, 'Versão': row.version})
+    return Response(DocumentTemplateConfigSerializer(row).data)
+
+
+@api_view(['POST'])
+def doc_model_discard(request, model_code):
+    """Descarta o rascunho (volta ao publicado)."""
+    if not (request.user.is_superuser or _has(request.user, 'manage_settings', 'settings_doc_models_edit')):
+        return Response({'detail': 'Sem permissão.'}, status=403)
+    row = _doc_row(model_code, request.query_params.get('document_type', 'label'))
+    row.draft_json = dict(row.published_json or {})
+    row.updated_by = request.user
+    row.save(update_fields=['draft_json', 'updated_by', 'updated_at'])
+    return Response(DocumentTemplateConfigSerializer(row).data)
+
+
+@api_view(['POST'])
+def doc_model_restore_default(request, model_code):
+    """Restaura o PADRÃO do código (publica config vazia = usa o gabarito do código)."""
+    if not (request.user.is_superuser or _has(request.user, 'manage_settings', 'settings_doc_models_publish')):
+        return Response({'detail': 'Sem permissão.'}, status=403)
+    from django.utils import timezone
+    row = _doc_row(model_code, request.query_params.get('document_type', 'label'))
+    before = dict(row.published_json or {})
+    if row.version or row.published_json:
+        row.history = (row.history or []) + [{
+            'version': row.version, 'config': before,
+            'published_by': (row.published_by.username if row.published_by else ''),
+            'published_at': row.published_at.isoformat() if row.published_at else None,
+            'note': 'restaurar padrão',
+        }]
+    row.published_json = {}
+    row.draft_json = {}
+    row.version = (row.version or 0) + 1
+    row.published_by = request.user
+    row.published_at = timezone.now()
+    row.save()
+    from audit.tracking import log_event
+    log_event('update', model_name='DocumentTemplateConfig', model_label='Modelo de documento',
+              object_id=row.id, object_repr=f'{row.model_code} (padrão)',
+              changes={'Restaurar padrão': {'antes': before, 'depois': {}}, 'Versão': row.version})
+    return Response(DocumentTemplateConfigSerializer(row).data)
+
+
+@api_view(['POST'])
+def doc_model_rollback(request, model_code):
+    """Cria uma NOVA versão publicada a partir de uma versão do histórico (não apaga o histórico)."""
+    if not (request.user.is_superuser or _has(request.user, 'manage_settings', 'settings_doc_models_publish')):
+        return Response({'detail': 'Sem permissão.'}, status=403)
+    from django.utils import timezone
+    row = _doc_row(model_code, request.query_params.get('document_type', 'label'))
+    target_v = (request.data or {}).get('version')
+    snap = next((h for h in (row.history or []) if h.get('version') == target_v), None)
+    if snap is None:
+        return Response({'detail': 'Versão não encontrada no histórico.'}, status=404)
+    before = dict(row.published_json or {})
+    new_cfg = _clean_overrides(snap.get('config') or {})
+    row.history = (row.history or []) + [{
+        'version': row.version, 'config': before,
+        'published_by': (row.published_by.username if row.published_by else ''),
+        'published_at': row.published_at.isoformat() if row.published_at else None,
+        'note': f'antes do rollback p/ v{target_v}',
+    }]
+    row.published_json = new_cfg
+    row.draft_json = dict(new_cfg)
+    row.version = (row.version or 0) + 1
+    row.published_by = request.user
+    row.published_at = timezone.now()
+    row.save()
+    from audit.tracking import log_event
+    log_event('update', model_name='DocumentTemplateConfig', model_label='Modelo de documento',
+              object_id=row.id, object_repr=f'{row.model_code} rollback→v{target_v}',
+              changes={'Rollback': {'para_versao': target_v, 'depois': new_cfg}, 'Versão': row.version})
+    return Response(DocumentTemplateConfigSerializer(row).data)
+
+
+def _has(user, *keys):
+    from users_api.permissions import has_any_perm
+    return has_any_perm(user, *keys)

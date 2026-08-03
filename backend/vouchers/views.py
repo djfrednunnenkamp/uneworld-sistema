@@ -1,6 +1,7 @@
 from django.utils import timezone
 from rest_framework import viewsets, status, serializers
 from rest_framework.decorators import action
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -36,6 +37,51 @@ def _sanitize_blocks(blocks):
     return out
 
 
+_BLOCK_TYPE_LABEL = {'title': 'Título', 'text': 'Texto', 'day_by_day': 'Dia a dia',
+                     'inclusions': 'O que inclui', 'image': 'Imagem'}
+
+
+def _voucher_blocks_summary(blocks):
+    """Resumo legível dos blocos do voucher p/ o log — mostra ordem, tipo e o
+    conteúdo/nome de cada bloco, então reordenar/renomear/adicionar/remover aparece
+    no antes/depois."""
+    if blocks is None:
+        return 'Template padrão global'
+    if not blocks:
+        return '(sem blocos)'
+    lines = []
+    for i, b in enumerate(blocks, 1):
+        t = _BLOCK_TYPE_LABEL.get(b.get('type'), b.get('type') or '?')
+        val = (b.get('heading') or b.get('text') or b.get('content') or b.get('url') or '').strip()
+        lines.append(f'{i}. {t}' + (f' — {val[:80]}' if val else ''))
+    return '\n'.join(lines)
+
+
+def _kit_addr_lines(obj):
+    """Linhas de endereço a partir de um objeto com cep/street/number/etc
+    (Agency ou Passenger). Devolve uma lista de linhas (sem vazias)."""
+    if not obj:
+        return []
+    g = lambda a: (getattr(obj, a, '') or '').strip()
+    street, number, comp = g('street'), g('number'), g('complement')
+    bairro, city, state, cep, country = g('neighborhood'), g('city'), g('state'), g('cep'), g('country')
+    lines = []
+    line1 = street + (f', {number}' if number else '')
+    if comp:
+        line1 += f' — {comp}'
+    if line1.strip():
+        lines.append(line1.strip())
+    if bairro:
+        lines.append(bairro)
+    citystate = ', '.join(p for p in [city, state] if p)
+    if citystate:
+        lines.append(citystate)
+    tail = ' · '.join(p for p in [(f'CEP {cep}' if cep else ''), (country if country and country != 'Brasil' else '')] if p)
+    if tail.strip():
+        lines.append(tail.strip())
+    return lines
+
+
 class VoucherViewSet(viewsets.ViewSet):
     """Vouchers das listas de passageiros. `pk` = id da Lista de Passageiros
     (cada lista tem exatamente um voucher).
@@ -57,6 +103,8 @@ class VoucherViewSet(viewsets.ViewSet):
             return [IsAuthenticated(), RequirePermission('voucher_view', 'voucher_agency')()]
         if self.action in ('partial_update', 'update'):
             return [IsAuthenticated(), RequirePermission('voucher_edit')()]
+        if self.action == 'kit_labels':
+            return [IsAuthenticated(), RequirePermission('voucher_labels')()]
         return [IsAuthenticated(), RequirePermission('voucher_view', 'voucher_agency')()]
 
     def _list_qs(self):
@@ -132,6 +180,77 @@ class VoucherViewSet(viewsets.ViewSet):
             'entries': build.build_entries(pl, request=request, voucher=voucher, agency_ids=scope),
         })
 
+    @action(detail=True, methods=['get', 'patch'], url_path='kit-labels')
+    def kit_labels(self, request, pk=None):
+        """Etiquetas do KIT (A4, recorte manual). GET monta os dados por passageiro
+        (agência do passageiro + endereço + roteiro/período); PATCH salva a escolha
+        de ENDEREÇO por passageiro (agência / casa / digitado), persistida na lista."""
+        pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
+        if not pl:
+            return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        voucher, _ = VoucherList.objects.get_or_create(passenger_list=pl)
+
+        if request.method == 'PATCH':
+            addrs = request.data.get('addresses')
+            if not isinstance(addrs, dict):
+                return Response({'error': 'addresses (objeto) é obrigatório.'}, status=400)
+            KEYS = ('cep', 'street', 'number', 'complement', 'neighborhood', 'city', 'state')
+            clean = {}
+            for pid, cfg in addrs.items():
+                if not isinstance(cfg, dict):
+                    continue
+                mode = cfg.get('mode') if cfg.get('mode') in ('agency', 'home', 'custom') else 'agency'
+                raw = cfg.get('custom')
+                custom = {k: str(raw.get(k) or '')[:120] for k in KEYS} if isinstance(raw, dict) else {}
+                recipient = str(cfg.get('recipient') or '')[:120]   # nome de quem recebe (endereço digitado)
+                clean[str(pid)] = {'mode': mode, 'custom': custom, 'recipient': recipient}
+            voucher.kit_addresses = clean
+            voucher.save(update_fields=['kit_addresses'])
+            return Response({'ok': True})
+
+        # GET — dados para renderizar
+        from config_api.models import OperatingCompany
+        oc = OperatingCompany.get()
+        operadora = {'name': oc.company_name or 'Operadora', 'email': oc.email or '',
+                     'address_lines': [oc.address] if (oc.address or '').strip() else []}
+        saved = voucher.kit_addresses or {}
+        scope = agency_scope_ids(request.user)
+        enrolls = (ListEnrollment.objects.filter(passenger_list=pl, passenger__isnull=False)
+                   .select_related('passenger', 'agency').order_by('passenger__full_name'))
+        if scope is not None:
+            enrolls = enrolls.filter(agency_id__in=scope)
+        passengers = []
+        for e in enrolls:
+            p = e.passenger
+            ag = e.agency or p.agencies.first()
+            agency = ({'name': ag.display_name, 'email': ag.email or '', 'address_lines': _kit_addr_lines(ag)}
+                      if ag else None)
+            cfg = saved.get(str(p.id)) or {}
+            passengers.append({
+                'id': p.id, 'name': p.full_name or '—',
+                'agency': agency,
+                'home_address_lines': _kit_addr_lines(p),
+                'mode': cfg.get('mode') if cfg.get('mode') in ('agency', 'home', 'custom') else 'agency',
+                'custom': cfg.get('custom') if isinstance(cfg.get('custom'), dict) else {},
+                'recipient': cfg.get('recipient') or '',
+            })
+        duration = ''
+        if pl.start_date and pl.end_date:
+            period = f'{pl.start_date.strftime("%d/%m/%Y")} a {pl.end_date.strftime("%d/%m/%Y")}'
+            nights = (pl.end_date - pl.start_date).days
+            if nights >= 0:
+                days = nights + 1
+                duration = f'{days} dias' + (f' / {nights} noites' if nights > 0 else '')
+        elif pl.start_date:
+            period = pl.start_date.strftime('%d/%m/%Y')
+        else:
+            period = ''
+        roteiro_name = ', '.join(r.name for r in pl.roteiros.all()) or pl.name
+        return Response({
+            'roteiro_name': roteiro_name, 'period': period, 'duration': duration,
+            'operadora': operadora, 'passengers': passengers,
+        })
+
     @action(detail=True, methods=['post'], url_path='set_status')
     def set_status(self, request, pk=None):
         """Muda o status do voucher: 'em_edicao' ou 'publicado'."""
@@ -146,17 +265,25 @@ class VoucherViewSet(viewsets.ViewSet):
         voucher.save(update_fields=['status', 'updated_at'])
         return self.retrieve(request, pk=pk)
 
-    @action(detail=True, methods=['post'], url_path='mark_downloaded')
+    @action(detail=True, methods=['post'], url_path='mark_downloaded',
+            parser_classes=[JSONParser, MultiPartParser, FormParser])
     def mark_downloaded(self, request, pk=None):
         """Registra o download do(s) voucher(s). Body: entry_key ou entry_keys.
         QUALQUER usuário gera log de auditoria ('download'); só a AGÊNCIA marca o
-        progresso (VoucherDownload) que a operadora acompanha."""
+        progresso (VoucherDownload) que a operadora acompanha. Opcional (multipart):
+        `file` = o PDF gerado no cliente → o log guarda o próprio arquivo baixado."""
+        import json as _json
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
         voucher, _ = VoucherList.objects.get_or_create(passenger_list=pl)
         scope = agency_scope_ids(request.user)
         keys = request.data.get('entry_keys')
+        if isinstance(keys, str):   # multipart manda a lista como JSON string
+            try:
+                keys = _json.loads(keys)
+            except Exception:
+                keys = []
         if not isinstance(keys, list):
             k = request.data.get('entry_key')
             keys = [k] if k else []
@@ -176,10 +303,45 @@ class VoucherViewSet(viewsets.ViewSet):
         # Auditoria — qualquer usuário que baixa aparece no Log.
         names = [by_key[k] for k in valid]
         depois = names[0] if len(names) == 1 else f'{len(names)} vouchers — ' + ', '.join(names)
+        changes = {'Voucher baixado': {'antes': '—', 'depois': depois[:480]}}
+        # Se o cliente enviou o PDF gerado, guarda o próprio arquivo (mesmo log).
+        up = request.FILES.get('file')
+        if up:
+            from django.core.files.storage import default_storage
+            from django.core.files.base import ContentFile
+            from audit.files import ext_of, guess_mime, kind_for
+            import uuid as _uuid
+            oname = (request.data.get('original_name') or up.name or 'voucher.pdf').strip()[:255]
+            ext = ext_of(oname) or 'pdf'
+            sname = f'audit_artifacts/{_uuid.uuid4().hex}.{ext}'
+            default_storage.save(sname, ContentFile(up.read()))
+            mime = (up.content_type or '').split(';')[0].strip() or guess_mime(oname)
+            changes['_file'] = {'name': oname, 'storage_name': sname, 'ext': ext,
+                                'mime': mime, 'size': up.size, 'kind': kind_for(mime, oname)}
         from audit.tracking import log_event
         log_event('download', model_name='VoucherList', model_label='Voucher',
+                  object_id=pl.id, object_repr=pl.name, changes=changes, user=request.user)
+        return Response({'ok': True})
+
+    @action(detail=True, methods=['post'], url_path='mark_labels_downloaded')
+    def mark_labels_downloaded(self, request, pk=None):
+        """Registra o download das ETIQUETAS de passageiros (folha adesiva) — extração
+        em massa de PII gerada no cliente. Body opcional: count, model, modes."""
+        pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
+        if not pl:
+            return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        count = request.data.get('count')
+        model = str(request.data.get('model') or '').strip()[:120]
+        modes = str(request.data.get('modes') or '').strip()[:120]
+        detalhe = f'{count} etiqueta(s)' if count else 'etiquetas'
+        if model:
+            detalhe += f' · {model}'
+        if modes:
+            detalhe += f' · {modes}'
+        from audit.tracking import log_event
+        log_event('download', model_name='VoucherList', model_label='Etiquetas de passageiros',
                   object_id=pl.id, object_repr=pl.name,
-                  changes={'Voucher baixado': {'antes': '—', 'depois': depois[:480]}}, user=request.user)
+                  changes={'Etiquetas baixadas': {'antes': '—', 'depois': detalhe[:480]}}, user=request.user)
         return Response({'ok': True})
 
     @action(detail=True, methods=['post', 'delete', 'patch'], url_path='flight_confirmation')
@@ -252,12 +414,17 @@ class VoucherViewSet(viewsets.ViewSet):
         next_order = (VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key)
                       .aggregate(m=Max('order'))['m'])
         next_order = 0 if next_order is None else next_order + 1
-        VoucherFlightConfirmation.objects.create(
+        fc = VoucherFlightConfirmation.objects.create(
             voucher=voucher, entry_key=entry_key, image=image,
             title=(request.data.get('title') or '').strip()[:200], order=next_order)
+        from audit.files import meta_from_fieldfile
+        changes = {'Comprovante de voo': {'antes': '—', 'depois': 'imagem enviada'}}
+        _m = meta_from_fieldfile(fc.image)
+        if _m:
+            changes['_file'] = _m
+        # object_id aponta para o próprio comprovante (a imagem), para o preview no log.
         log_event('upload', model_name='VoucherFlightConfirmation', model_label='Comprovante de voo (imagem)',
-                  object_id=pl.id, object_repr=f'{who} — {pl.name}',
-                  changes={'Comprovante de voo': {'antes': '—', 'depois': 'imagem enviada'}}, user=request.user)
+                  object_id=fc.id, object_repr=f'{who} — {pl.name}', changes=changes, user=request.user)
         return self.retrieve(request, pk=pk)
 
     @action(detail=True, methods=['post'], url_path='flight_confirmation_reorder')
@@ -289,8 +456,19 @@ class VoucherViewSet(viewsets.ViewSet):
         raw = request.data.get('blocks', ...)
         if raw is ...:
             return Response({'error': 'Faltou blocks.'}, status=status.HTTP_400_BAD_REQUEST)
-        voucher.blocks = None if raw is None else _sanitize_blocks(raw)
+        old_blocks = voucher.blocks
+        new_blocks = None if raw is None else _sanitize_blocks(raw)
+        voucher.blocks = new_blocks
         voucher.save(update_fields=['blocks', 'updated_at'])
+        # VoucherList não é rastreado por signal — loga a edição do conteúdo (ordem,
+        # nomes, blocos adicionados/removidos) com o antes/depois, p/ aparecer no log.
+        if old_blocks != new_blocks:
+            from audit.tracking import log_event
+            log_event('update', model_name='VoucherList', model_label='Voucher',
+                      object_id=voucher.id, object_repr=f'Voucher: {pl.name}',
+                      changes={'Conteúdo do voucher': {
+                          'antes': _voucher_blocks_summary(old_blocks),
+                          'depois': _voucher_blocks_summary(new_blocks)}})
         return self.retrieve(request, pk=pk)
 
 
