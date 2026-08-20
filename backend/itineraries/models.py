@@ -211,6 +211,13 @@ class Itinerary(models.Model):
     map_show_country_names = models.BooleanField('Mostrar o nome dos países', default=False)
     map_show_states      = models.BooleanField('Mostrar a divisão dos estados', default=False)
     map_show_state_names = models.BooleanField('Mostrar o nome dos estados', default=False)
+    # Trecho de VOLTA: liga a linha do último ponto de volta ao primeiro. Quase
+    # toda viagem termina onde começou, mas nem todo mapa deve mostrar isso (num
+    # roteiro que segue em frente, a linha de volta seria mentira). Desligado por
+    # padrão para não inventar um trecho que ninguém pediu. O estilo/cor/ícone
+    # desse trecho saem do ÚLTIMO ponto, que hoje não usa esses campos por não
+    # ter um "próximo".
+    map_close_route      = models.BooleanField('Ligar o último ponto ao primeiro', default=False)
 
     # Vínculo vivo com templates (por campo): _template = template de origem;
     # _template_linked = se True, editar o template nas Configurações reaplica o
@@ -1188,7 +1195,9 @@ class ItineraryInventoryBlock(models.Model):
     # Aéreo — companhia (opcional) + classe.
     airline      = models.ForeignKey('config_api.Airline', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     flight_class = models.ForeignKey('config_api.ConfigFlightClass', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    # Rodoviário — empresa do ônibus (opcional); `quantity` = assentos.
+    # Rodoviário — MAPA de ônibus do bloqueio; `quantity` = assentos (vem do mapa).
+    # A empresa continua aqui por compatibilidade com bloqueios antigos.
+    bus_map      = models.ForeignKey('config_api.BusMap', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Mapa de ônibus')
     terrestre_company = models.ForeignKey('config_api.ConfigTerrestreCompany', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Empresa do ônibus')
 
     notes        = models.CharField('Observação', max_length=200, blank=True, default='')

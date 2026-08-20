@@ -1,5 +1,6 @@
 import os
 import uuid
+from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
@@ -78,6 +79,15 @@ class Contract(models.Model):
     base_currency             = models.CharField('Moeda base', max_length=3, default='USD')
     PAYMENT_TYPE_CHOICES = [('a_vista', 'À vista'), ('parcelado', 'Parcelado')]
     payment_type              = models.CharField('Forma de pagamento', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='parcelado')
+    # Quando o contrato é pago com cartão, o financeiro escolhe por qual contrato
+    # de adquirência a venda vai passar — é ele que determina a taxa descontada.
+    # Fica vazio quando o pagamento não é com cartão.
+    payment_gateway           = models.ForeignKey('config_api.PaymentGateway', on_delete=models.SET_NULL,
+                                                  null=True, blank=True, related_name='contracts',
+                                                  verbose_name='Gateway de pagamento')
+    # O endereço onde ESTE cliente paga. A adquirente gera a cobrança por venda,
+    # com o valor daquela venda — por isso o link é do contrato, não do gateway.
+    payment_url               = models.URLField('Link de pagamento', max_length=500, blank=True, default='')
     total_usd                 = models.DecimalField('Soma total (USD)', max_digits=12, decimal_places=2, null=True, blank=True)
     total_brl                 = models.DecimalField('Total em (BRL)', max_digits=12, decimal_places=2, null=True, blank=True)
     exchange_rate             = models.DecimalField('Câmbio', max_digits=10, decimal_places=4, null=True, blank=True)
@@ -272,6 +282,41 @@ class ContractInstallment(models.Model):
 
     class Meta:
         ordering = ['order']
+
+    # ── Recebimento (baixa) ───────────────────────────────────────────────────
+    # A parcela não guarda "recebida sim/não": guarda RECEBIMENTOS
+    # (ContractInstallmentPayment). Assim o caso real de pagar metade agora e o
+    # resto depois cabe sem gambiarra, e o saldo continua sendo dinheiro a
+    # receber. Mesmo desenho do "Custo real" dos roteiros (ItineraryCostPayment).
+
+    def total_recebido(self):
+        "Soma dos recebimentos lançados nesta parcela (BRL)."
+        return sum((p.value_brl for p in self.payments.all()), Decimal('0'))
+
+
+class ContractInstallmentPayment(models.Model):
+    """Recebimento REAL de uma parcela — quanto entrou, quando e por quem.
+
+    Uma parcela pode ter vários: o cliente paga metade hoje e o resto na semana
+    que vem. Enquanto a soma for menor que o valor da parcela, a diferença
+    continua sendo dinheiro a receber. A soma NUNCA pode passar do valor da
+    parcela (isso seria um recebimento que não corresponde a nada devido) — quem
+    cobra essa regra é a view, que conhece o valor líquido."""
+    installment = models.ForeignKey(ContractInstallment, on_delete=models.CASCADE, related_name='payments')
+    paid_at     = models.DateField('Recebido em')
+    value_brl   = models.DecimalField('Valor recebido (BRL)', max_digits=12, decimal_places=2)
+    note        = models.CharField('Observação', max_length=300, blank=True, default='')
+    created_at  = models.DateTimeField(auto_now_add=True)
+    created_by  = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='installment_payments_created', verbose_name='Lançado por')
+
+    class Meta:
+        ordering = ['paid_at', 'id']
+        verbose_name = 'Recebimento de parcela'
+        verbose_name_plural = 'Recebimentos de parcela'
+
+    def __str__(self):
+        return f'R$ {self.value_brl} em {self.paid_at} (parcela {self.installment_id})'
 
 
 class ContractAdjustment(models.Model):

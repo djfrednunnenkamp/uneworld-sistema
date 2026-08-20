@@ -150,7 +150,19 @@ class PassengerList(models.Model):
     bus_map              = models.ForeignKey('config_api.BusMap',        null=True, blank=True, on_delete=models.SET_NULL, related_name='passenger_lists', verbose_name='Mapa de assentos de ônibus')
     status                    = models.CharField('Status', max_length=20, choices=STATUS_CHOICES, default='aberta', db_index=True)
     notes                     = models.TextField('Observações', blank=True)
-    notification_emails       = models.JSONField('E-mails de notificação', default=list, blank=True)
+    # LEGADO: e-mails soltos. A tela agora escolhe USUÁRIOS (notification_users);
+    # o campo continua sendo respeitado pelo agendador para não perder o que já
+    # estava cadastrado (ex.: alguém sem conta no sistema).
+    notification_emails       = models.JSONField('E-mails de notificação (legado)', default=list, blank=True)
+    # Quem recebe os avisos DESTA lista, além dos destinatários fixos globais.
+    notification_users        = models.ManyToManyField(
+        'auth.User', blank=True, related_name='+',
+        verbose_name='Usuários que recebem os avisos desta lista')
+    # Destinatário FIXO (global) que NÃO deve receber os avisos desta lista.
+    # É o "desmarcar" da tela: a pessoa recebe de todas as listas, menos desta.
+    notification_excluded_users = models.ManyToManyField(
+        'auth.User', blank=True, related_name='+',
+        verbose_name='Fixos que não recebem os avisos desta lista')
     revision                  = models.PositiveIntegerField('Revisão', default=1)
     created_at           = models.DateTimeField('Criado em', auto_now_add=True)
     updated_at           = models.DateTimeField('Atualizado em', auto_now=True)
@@ -210,6 +222,21 @@ class ListEnrollment(models.Model):
     # Bloqueio de agência (sem passageiro definido)
     is_block         = models.BooleanField('É bloqueio', default=False)
     block_agency     = models.CharField('Agência (bloqueio)', max_length=200, blank=True)
+    # Reserva que colocou esta pessoa (ou este lugar guardado) na lista. É o que
+    # permite DESFAZER exatamente o que a reserva fez quando ela cai, sem tocar
+    # em quem entrou por outro caminho — e o que faz o contrato nascido dela
+    # consumir os lugares em vez de duplicá-los.
+    reservation      = models.ForeignKey('reservations.Reservation', null=True, blank=True,
+                                         on_delete=models.SET_NULL, related_name='enrollments',
+                                         verbose_name='Reserva de origem')
+    # De onde esta linha veio. Vazio = alguém a pôs aqui à mão. Quem organiza a
+    # lista precisa saber o que chegou sozinho: uma linha que veio da reserva
+    # muda quando a reserva/contrato muda, e cobrar o cadastro de quem a criou
+    # não faz sentido. Diferente de `reservation`, esta marca NÃO se perde
+    # quando a reserva vira contrato — é história, não vínculo.
+    ORIGIN_CHOICES = [('', 'Manual'), ('reserva', 'Reserva'), ('contrato', 'Contrato')]
+    origin           = models.CharField('Origem', max_length=10, choices=ORIGIN_CHOICES,
+                                        blank=True, default='', db_index=True)
     is_provisional   = models.BooleanField('É provisório', default=False)
     accommodation    = models.CharField('Acomodação', max_length=200, blank=True)
     seat             = models.CharField('Assento', max_length=10, blank=True)

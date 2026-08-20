@@ -8,8 +8,10 @@ from core.storages import public_media_storage
 
 
 def avatar_upload_path(instance, filename):
-    # Sempre .jpg (o upload é revalidado e re-encodado como JPEG no backend).
-    return f'avatars/{instance.user_id}/{uuid.uuid4().hex}.jpg'
+    # Sempre .webp: todo upload passa pelo pipeline central (core.images), que
+    # revalida o conteúdo e re-encoda em WebP. Arquivos antigos (.jpg) seguem
+    # servidos normalmente — a padronização vale para os novos.
+    return f'avatars/{instance.user_id}/{uuid.uuid4().hex}.webp'
 
 
 class PasswordResetToken(models.Model):
@@ -114,6 +116,8 @@ class UserPermissions(models.Model):
     agencies_view      = models.BooleanField(default=False)
     agencies_edit      = models.BooleanField(default=False)
     agencies_delete    = models.BooleanField(default=False)
+    agencies_import    = models.BooleanField(default=False)
+    agencies_export    = models.BooleanField(default=False)
     agencies_view_logs = models.BooleanField(default=False)
 
     # Fornecedores
@@ -166,6 +170,7 @@ class UserPermissions(models.Model):
     financeiro_payables    = models.BooleanField(default=False)  # aba "Contas a pagar" (custos internos; exige view)
     financeiro_cashflow    = models.BooleanField(default=False)  # aba "Fluxo de caixa" (exige view)
     financeiro_past        = models.BooleanField(default=False)  # ver datas passadas (vencidos/histórico); senão só de hoje em diante
+    financeiro_settle      = models.BooleanField(default=False)  # dar BAIXA na parcela (marcar recebido/não recebido) — ver ≠ mexer no dinheiro
 
     # Roteiros — Ver a lista → Abrir (só leitura) → Editar → Criar
     roteiros_view      = models.BooleanField(default=False)   # ver a LISTA de roteiros
@@ -457,6 +462,12 @@ class UserPermissions(models.Model):
     settings_terrestre_companies_delete  = models.BooleanField(default=False)
     settings_terrestre_companies_bulk_import = models.BooleanField(default=False)
     settings_terrestre_companies_export  = models.BooleanField(default=False)
+    # Conectores de IA (catálogo de IAs com logo/link usado pelos pop-ups "… com IA")
+    settings_ai_connectors_view          = models.BooleanField(default=False)
+    settings_ai_connectors_edit          = models.BooleanField(default=False)
+    settings_ai_connectors_delete        = models.BooleanField(default=False)
+    settings_ai_connectors_bulk_import   = models.BooleanField(default=False)
+    settings_ai_connectors_export        = models.BooleanField(default=False)
     # ── Operadora: permissão por aba (ver/editar) ──
     settings_operating_company_dados_view        = models.BooleanField(default=False)
     settings_operating_company_dados_edit        = models.BooleanField(default=False)
@@ -602,6 +613,19 @@ class UserPermissions(models.Model):
     is_deleted = models.BooleanField('Excluído', default=False, db_index=True)
     deleted_at = models.DateTimeField('Excluído em', null=True, blank=True)
 
+    # ── Identidade da pessoa ──────────────────────────────────────────────────
+    # Na operadora o E-MAIL É DO CARGO, não da pessoa: quem sai leva o crachá,
+    # não o endereço — operacional02@ passa para quem assumir a vaga. Então o
+    # e-mail não serve como identidade; quem diz de quem é a conta é o CPF.
+    # Guardado só com dígitos. Único entre os usuários NÃO excluídos (ver a
+    # constraint abaixo); um CPF que aparece na lixeira significa "essa pessoa
+    # já teve conta aqui" — o cadastro oferece restaurar em vez de duplicar.
+    cpf = models.CharField('CPF', max_length=11, blank=True, default='', db_index=True)
+    # E-mail que a conta tinha quando foi excluída. Some do User (para liberar o
+    # endereço na hora) mas fica registrado aqui, senão a lixeira viraria uma
+    # lista de contas sem identificação nenhuma.
+    former_email = models.EmailField('E-mail anterior', blank=True, default='')
+
     # ── Termos e condições — quando o usuário aceitou por último. Se os
     # termos forem editados depois dessa data, precisa aceitar de novo.
     terms_accepted_at = models.DateTimeField('Termos aceitos em', null=True, blank=True)
@@ -609,6 +633,15 @@ class UserPermissions(models.Model):
     class Meta:
         verbose_name = 'Permissões de usuário'
         verbose_name_plural = 'Permissões de usuários'
+        constraints = [
+            # Dois usuários ATIVOS não podem ser a mesma pessoa. Na lixeira pode
+            # repetir: é o histórico de quem já passou por aqui.
+            models.UniqueConstraint(
+                fields=['cpf'],
+                condition=models.Q(is_deleted=False) & ~models.Q(cpf=''),
+                name='uniq_cpf_usuario_ativo',
+            ),
+        ]
 
     def __str__(self):
         return f'Permissões de {self.user.username}'

@@ -1,6 +1,18 @@
 from rest_framework import serializers
 
-from .models import Reservation
+from .models import Reservation, ReservationRoom
+
+
+class ReservationRoomSerializer(serializers.ModelSerializer):
+    """Quarto/cabine da reserva. Só leitura: quem grava é a view, depois de
+    conferir contra o bloqueio (reservations/availability.py) — deixar o cliente
+    gravar direto seria deixá-lo escolher o próprio limite."""
+    people = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = ReservationRoom
+        fields = ['id', 'kind', 'block', 'accommodation', 'ship_cabin', 'label', 'capacity', 'quantity', 'guests', 'people']
+        read_only_fields = fields
 
 
 class ReservationSerializer(serializers.ModelSerializer):
@@ -15,6 +27,19 @@ class ReservationSerializer(serializers.ModelSerializer):
     created_by_by_agency = serializers.SerializerMethodField()
     itinerary_cover = serializers.SerializerMethodField()
     contracts_from = serializers.SerializerMethodField()
+    rooms = ReservationRoomSerializer(many=True, read_only=True)
+    # A escolha de quartos/cabines chega por aqui e é conferida na view.
+    rooms_input = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
+    responsible_user_name = serializers.SerializerMethodField()
+    responsible_user_avatar = serializers.SerializerMethodField()
+    # O PRAZO quando quem reserva é a operadora: ou um número de horas, ou uma
+    # data e hora exatas. Sem nenhum dos dois, a reserva não vence (ver a view).
+    # Entram como campos de escrita próprios porque `deadline_hours`/`expires_at`
+    # são a FOTO do que ficou valendo — quem os define é o servidor.
+    # Pessoas sem unidade própria (acomodação já existente na lista, ou nenhuma).
+    list_guests = serializers.ListField(child=serializers.DictField(), required=False)
+    deadline_hours_input = serializers.IntegerField(write_only=True, required=False, allow_null=True, min_value=1, max_value=8760)
+    expires_at_input     = serializers.DateTimeField(write_only=True, required=False, allow_null=True)
 
     def get_contracts_from(self, obj):
         # Todos os contratos gerados a partir desta reserva + etapa/status de cada.
@@ -53,6 +78,22 @@ class ReservationSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         return request.build_absolute_uri(ag.logo.url) if request else ag.logo.url
 
+    def _brief_user(self, u):
+        if not u:
+            return None
+        return f'{u.first_name} {u.last_name}'.strip() or u.username
+
+    def get_responsible_user_name(self, obj):
+        return self._brief_user(obj.responsavel)
+
+    def get_responsible_user_avatar(self, obj):
+        u = obj.responsavel
+        av = getattr(getattr(u, 'permissions', None), 'avatar', None) if u else None
+        if not av:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(av.url) if request else av.url
+
     def get_created_by_name(self, obj):
         u = obj.created_by
         if not u:
@@ -82,7 +123,9 @@ class ReservationSerializer(serializers.ModelSerializer):
                   'deadline_hours', 'expires_at', 'amount_due', 'amount_paid',
                   'contract', 'contract_id', 'notes', 'created_at', 'updated_at',
                   'created_by_name', 'created_by_avatar', 'created_by_by_agency', 'itinerary_cover',
-                  'contracts_from']
+                  'contracts_from', 'rooms', 'rooms_input',
+                  'responsible_user', 'responsible_user_name', 'responsible_user_avatar',
+                  'deadline_hours_input', 'expires_at_input', 'list_guests']
         # status/prazo/valores/contrato são definidos pelo servidor (fluxo da reserva).
         read_only_fields = ['status', 'deadline_hours', 'expires_at',
                             'amount_due', 'amount_paid', 'contract']

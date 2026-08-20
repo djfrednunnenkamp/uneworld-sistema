@@ -65,5 +65,13 @@ def prune_orphan_avatars():
         a.delete()
         count += 1
     if count:
+        # O tracking guarda essas fotos num cache curto por caminho de arquivo.
+        # Sem invalidar aqui, um log gravado logo depois apontaria para uma linha
+        # que acabou de sumir — e a FK inválida derrubaria a gravação do log.
+        try:
+            from .tracking import _AVATAR_CACHE
+            _AVATAR_CACHE.clear()
+        except Exception:
+            pass
         logger.info('[AUDIT RETENÇÃO] %s foto(s) congelada(s) órfã(s) removida(s).', count)
     return count

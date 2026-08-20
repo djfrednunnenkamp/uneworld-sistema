@@ -6,6 +6,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import User
+from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from agencies.models import Agency
@@ -14,6 +16,7 @@ from contracts.models import Contract, ContractInstallment
 from itineraries.models import Itinerary, ItineraryCostItem
 from config_api.models import ConfigExchangeRate
 from financeiro import services as S
+from financeiro.services import receivables_report
 
 
 def make_user(username, superuser=False, agency=None, **perms):
@@ -36,7 +39,7 @@ class ReceivablesTest(APITestCase):
         self.today = S.today()
         self.ag = Agency.objects.create(name='AgRec')
         self.c = Contract.objects.create(base_currency='USD', agency=self.ag, exchange_rate=Decimal('5'),
-                                         stage='em_edicao', status='ativo', payment_type='parcelado')
+                                         stage='assinado', status='ativo', payment_type='parcelado')
         ContractInstallment.objects.create(contract=self.c, kind='entrada', due_date=self.today,
                                             value_brl=Decimal('1000'), payment_method='Pix')
         ContractInstallment.objects.create(contract=self.c, kind='parcela', installment_number=1,
@@ -127,7 +130,7 @@ class CashflowTest(APITestCase):
         self.today = S.today()
         self.ag = Agency.objects.create(name='AgCf')
         c = Contract.objects.create(base_currency='USD', agency=self.ag, exchange_rate=Decimal('5'),
-                                    stage='em_edicao', status='ativo', payment_type='parcelado')
+                                    stage='assinado', status='ativo', payment_type='parcelado')
         ContractInstallment.objects.create(contract=c, kind='entrada', due_date=self.today,
                                             value_brl=Decimal('2000'), payment_method='Pix')
         ConfigExchangeRate.objects.create(from_currency='EUR', to_currency='BRL', rate=Decimal('6'))
@@ -193,7 +196,7 @@ class PastPermissionTest(APITestCase):
         self.today = S.today()
         self.ag = Agency.objects.create(name='AgPast')
         c = Contract.objects.create(base_currency='USD', agency=self.ag, exchange_rate=Decimal('5'),
-                                    stage='em_edicao', status='ativo', payment_type='parcelado')
+                                    stage='assinado', status='ativo', payment_type='parcelado')
         # uma parcela VENCIDA (passado) e uma FUTURA
         ContractInstallment.objects.create(contract=c, kind='parcela', installment_number=1,
                                             due_date=self.today - timedelta(days=30),
@@ -214,3 +217,272 @@ class PastPermissionTest(APITestCase):
         rep = S.receivables_report(u, {}, can_past=True)
         self.assertEqual(rep['count'], 2)
         self.assertEqual(Decimal(rep['cards']['vencido']), Decimal('300.00'))
+
+
+class TaxaDoCartaoNosRecebiveisTest(TestCase):
+    """O que entra em caixa não é o que o cliente paga: a adquirente fica com a
+    taxa. Quem faz o fluxo de caixa precisa ver o líquido."""
+
+    def setUp(self):
+        from config_api.models import CardBrand, ConfigPaymentMethod, GatewayFee, PaymentGateway
+        from contracts.models import Contract, ContractInstallment
+        self.user = User.objects.create_superuser('fin_tx', 'f@f.com', 'pw12345678')
+        ConfigPaymentMethod.objects.create(name='Cartão de crédito', kind='cartao_credito')
+        ConfigPaymentMethod.objects.create(name='Boleto', kind='boleto')
+        visa = CardBrand.objects.create(name='Visa')
+        elo  = CardBrand.objects.create(name='Elo')
+        self.gw = PaymentGateway.objects.create(name='Stone')
+        # Em 2x: Visa 3%, Elo 5% — a mais cara é a que vale no caixa.
+        GatewayFee.objects.create(gateway=self.gw, brand=visa, installments=2, percent=Decimal('3'))
+        GatewayFee.objects.create(gateway=self.gw, brand=elo,  installments=2, percent=Decimal('5'))
+        self.ct = Contract.objects.create(status='ativo', stage='assinado', payment_gateway=self.gw)
+        hoje = timezone.localdate()
+        for n in (1, 2):
+            ContractInstallment.objects.create(contract=self.ct, kind='parcela', installment_number=n,
+                                               due_date=hoje, value_brl=Decimal('1000'),
+                                               payment_method='Cartão de crédito', order=n)
+
+    def relatorio(self):
+        return receivables_report(self.user, {}, limit=50)
+
+    def test_cada_parcela_mostra_gateway_taxa_e_liquido(self):
+        linhas = self.relatorio()['detail']
+        self.assertEqual(len(linhas), 2)
+        for l in linhas:
+            self.assertEqual(l['gateway'], 'Stone')
+            self.assertEqual(Decimal(l['fee_pct']), Decimal('5'))   # a bandeira mais cara
+            self.assertEqual(Decimal(l['fee_brl']), Decimal('50'))
+            self.assertEqual(Decimal(l['gross_brl']), Decimal('1000'))
+            # `value_brl` é o LÍQUIDO: é o número que o financeiro usa em tudo.
+            self.assertEqual(Decimal(l['value_brl']), Decimal('950'))
+
+    def test_os_totais_sao_liquidos(self):
+        cards = self.relatorio()['cards']
+        self.assertEqual(Decimal(cards['bruto']), Decimal('2000'))
+        self.assertEqual(Decimal(cards['taxas']), Decimal('100'))
+        self.assertEqual(Decimal(cards['pendente']), Decimal('1900'))   # bruto − taxas
+
+    def test_o_grafico_por_mes_tambem_e_liquido(self):
+        mes = self.relatorio()['timeline'][0]
+        self.assertEqual(Decimal(mes['previsto']) + Decimal(mes['vencido']), Decimal('1900'))
+
+    def test_a_distribuicao_por_forma_tambem_e_liquida(self):
+        forma = self.relatorio()['methods'][0]
+        self.assertEqual(forma['method'], 'Cartão de crédito')
+        self.assertEqual(Decimal(forma['brl']), Decimal('1900'))
+
+    def test_boleto_nao_tem_taxa_nem_gateway(self):
+        from contracts.models import ContractInstallment
+        ContractInstallment.objects.filter(contract=self.ct).update(payment_method='Boleto')
+        l = self.relatorio()['detail'][0]
+        self.assertIsNone(l['gateway'])
+        self.assertIsNone(l['fee_pct'])
+        self.assertEqual(Decimal(l['value_brl']), Decimal('1000'))    # líquido = bruto
+
+    def test_sem_gateway_escolhido_nao_se_inventa_taxa(self):
+        self.ct.payment_gateway = None
+        self.ct.save(update_fields=['payment_gateway'])
+        l = self.relatorio()['detail'][0]
+        self.assertIsNone(l['fee_pct'])
+        self.assertEqual(Decimal(l['value_brl']), Decimal('1000'))
+
+    def test_plano_sem_taxa_cadastrada_nao_inventa(self):
+        """Contrato em 2x num gateway que só tem tabela de 1x."""
+        self.gw.fees.all().delete()
+        l = self.relatorio()['detail'][0]
+        self.assertEqual(l['gateway'], 'Stone')     # o gateway continua sendo dito
+        self.assertIsNone(l['fee_pct'])
+
+    def test_o_fluxo_de_caixa_recebe_o_liquido(self):
+        from financeiro.services import cashflow_report
+        entradas = sum(Decimal(m['in']) for m in cashflow_report(self.user, {})['series'])
+        self.assertEqual(entradas, Decimal('1900'))
+
+
+class EtapaDoContratoNosRecebiveisTest(TestCase):
+    """Antes da assinatura a parcela é intenção, não dinheiro a receber — mas
+    quem planeja caixa quer poder ver o que está por vir."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser('fin_st', 'f@f.com', 'pw12345678')
+        hoje = timezone.localdate()
+        self.por_etapa = {}
+        for etapa, valor in (('assinado', 1000), ('faturado', 500), ('enviado', 300), ('a_faturar', 200),
+                             ('em_edicao', 90)):
+            ct = Contract.objects.create(status='ativo', stage=etapa)
+            ContractInstallment.objects.create(contract=ct, kind='parcela', installment_number=1,
+                                               due_date=hoje, value_brl=Decimal(valor), order=1)
+            self.por_etapa[etapa] = ct
+
+    def total(self, f):
+        return sum(Decimal(l['value_brl']) for l in receivables_report(self.user, f, limit=50)['detail'])
+
+    def test_o_padrao_e_so_o_que_foi_assinado(self):
+        self.assertEqual(self.total({}), Decimal('1500'))     # assinado + faturado
+
+    def test_a_chave_traz_o_que_esta_por_vir(self):
+        self.assertEqual(self.total({'a_caminho': True}), Decimal('2090'))   # tudo
+
+    def test_filtro_de_etapas_soma_as_escolhidas(self):
+        """"Quero ver a verificação do financeiro MAIS os que estão para assinar." """
+        self.assertEqual(self.total({'stages': ['a_faturar', 'enviado']}), Decimal('500'))
+
+    def test_o_filtro_de_etapas_manda_mais_que_a_chave(self):
+        self.assertEqual(self.total({'stages': ['em_edicao'], 'a_caminho': False}), Decimal('90'))
+
+    def test_o_resumo_por_etapa_ignora_o_filtro_de_etapa(self):
+        r = receivables_report(self.user, {}, limit=50)
+        etapas = {e['stage']: e for e in r['stage_totals']}
+        self.assertEqual(set(etapas), {'assinado', 'faturado', 'enviado', 'a_faturar', 'em_edicao'})
+        self.assertEqual(Decimal(etapas['enviado']['brl']), Decimal('300'))
+        self.assertTrue(etapas['assinado']['firmado'])
+        self.assertFalse(etapas['enviado']['firmado'])
+
+    def test_desta_etapa_em_diante(self):
+        """Quem planeja caixa corta o funil: "do para-assinar em diante"."""
+        self.assertEqual(self.total({'from_stage': 'enviado'}), Decimal('1800'))   # enviado+assinado+faturado
+        self.assertEqual(self.total({'from_stage': 'a_faturar'}), Decimal('2000'))
+        self.assertEqual(self.total({'from_stage': 'em_edicao'}), Decimal('2090'))  # tudo
+        self.assertEqual(self.total({'from_stage': 'assinado'}), Decimal('1500'))
+
+    def test_etapa_desconhecida_nao_esconde_nada(self):
+        self.assertEqual(self.total({'from_stage': 'inventada'}), Decimal('2090'))
+
+    def test_etapas_soltas_ainda_mandam_mais_que_o_corte(self):
+        self.assertEqual(self.total({'stages': ['em_edicao'], 'from_stage': 'assinado'}), Decimal('90'))
+
+
+class InstallmentPaymentsTest(APITestCase):
+    """Recebimento da parcela: quita inteira, quita metade (fica saldo) e nunca
+    aceita mais do que a parcela vale."""
+
+    def setUp(self):
+        S.clear_rate_cache()
+        self.today = S.today()
+        self.ag = Agency.objects.create(name='AgBaixa')
+        self.c = Contract.objects.create(base_currency='USD', agency=self.ag, exchange_rate=Decimal('5'),
+                                         stage='assinado', status='ativo', payment_type='parcelado',
+                                         reservation_number='000900')
+        self.inst = ContractInstallment.objects.create(
+            contract=self.c, kind='entrada', due_date=self.today,
+            value_brl=Decimal('1000'), payment_method='Pix')
+        self.url = f'/api/financeiro/receivables/{self.inst.id}/payments/'
+
+    def _user(self, name, **perms):
+        return make_user(name, financeiro_view=True, financeiro_receivables=True, **perms)
+
+    def _rep(self, nome):
+        return S.receivables_report(make_user(nome, superuser=True), {})
+
+    def test_requires_permission(self):
+        self.client.force_authenticate(self._user('semsettle'))   # vê, mas não baixa
+        r = self.client.post(self.url, {}, format='json')
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.inst.payments.count(), 0)
+
+    def test_full_payment_settles_the_installment(self):
+        u = self._user('baixador', financeiro_settle=True)
+        self.client.force_authenticate(u)
+        r = self.client.post(self.url, {'note': 'Pix caiu'}, format='json')   # sem valor = saldo inteiro
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['status'], 'recebido')
+        self.assertEqual(Decimal(r.data['received_brl']), Decimal('1000.00'))
+        self.assertEqual(Decimal(r.data['balance_brl']), Decimal('0.00'))
+        pg = self.inst.payments.get()
+        self.assertEqual(pg.paid_at, self.today)
+        self.assertEqual(pg.created_by_id, u.id)
+        rep = self._rep('leitor')
+        self.assertEqual(Decimal(rep['cards']['pendente']), Decimal('0.00'))
+        self.assertEqual(Decimal(rep['cards']['recebido_mes']), Decimal('1000.00'))
+
+    def test_half_payment_keeps_the_rest_as_receivable(self):
+        """O caso do Fred: o cliente pagou metade. O resto continua a receber."""
+        self.client.force_authenticate(self._user('baixador2', financeiro_settle=True))
+        r = self.client.post(self.url, {'value': '400'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['status'], 'parcial')
+        self.assertEqual(Decimal(r.data['balance_brl']), Decimal('600.00'))
+        rep = self._rep('leitor2')
+        linha = rep['detail'][0]
+        self.assertEqual(linha['status'], 'parcial')
+        self.assertEqual(Decimal(linha['balance_brl']), Decimal('600.00'))
+        # nos cards, só o SALDO continua pendente; o que entrou vira recebido
+        self.assertEqual(Decimal(rep['cards']['pendente']), Decimal('600.00'))
+        self.assertEqual(Decimal(rep['cards']['recebido_mes']), Decimal('400.00'))
+        # e o segundo pagamento fecha a conta
+        r = self.client.post(self.url, {'value': '600'}, format='json')
+        self.assertEqual(r.data['status'], 'recebido')
+        self.assertEqual(self.inst.payments.count(), 2)
+        self.assertEqual(Decimal(self._rep('leitor3')['cards']['pendente']), Decimal('0.00'))
+
+    def test_never_more_than_the_installment(self):
+        self.client.force_authenticate(self._user('baixador3', financeiro_settle=True))
+        r = self.client.post(self.url, {'value': '1000.01'}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('não pode passar', r.data['error'])
+        self.client.post(self.url, {'value': '900'}, format='json')
+        # sobrando 100, um lançamento de 200 também é recusado
+        r = self.client.post(self.url, {'value': '200'}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.inst.payments.count(), 1)
+
+    def test_rejects_bad_input(self):
+        self.client.force_authenticate(self._user('baixador4', financeiro_settle=True))
+        self.assertEqual(self.client.post(self.url, {'date': '31/02/2026'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {'value': 'abc'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {'value': '0'}, format='json').status_code, 400)
+        self.assertEqual(self.inst.payments.count(), 0)
+
+    def test_delete_payment_returns_the_balance(self):
+        self.client.force_authenticate(self._user('baixador5', financeiro_settle=True))
+        r = self.client.post(self.url, {'value': '400'}, format='json')
+        pid = r.data['payments'][0]['id']
+        r = self.client.delete(f'{self.url}{pid}/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['status'], 'previsto')
+        self.assertEqual(Decimal(r.data['balance_brl']), Decimal('1000.00'))
+        self.assertEqual(self.inst.payments.count(), 0)
+
+    def test_agency_user_cannot_touch_other_agency(self):
+        outra = Agency.objects.create(name='OutraBaixa')
+        u = make_user('agdeoutra', agency=outra, financeiro_view=True,
+                      financeiro_receivables=True, financeiro_settle=True)
+        self.client.force_authenticate(u)
+        r = self.client.post(self.url, {}, format='json')
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(self.inst.payments.count(), 0)
+
+    def test_payment_is_audited(self):
+        from audit.models import AuditLog
+        self.client.force_authenticate(self._user('baixador6', financeiro_settle=True))
+        self.client.post(self.url, {}, format='json')
+        self.assertTrue(AuditLog.objects.filter(model_name='ContractInstallmentPayment').exists())
+
+    def test_editing_contract_keeps_the_money(self):
+        """Salvar o contrato reescrevia as parcelas — e levaria a baixa junto."""
+        from contracts.serializers import ContractSerializer
+        self.client.force_authenticate(self._user('baixador7', financeiro_settle=True))
+        self.client.post(self.url, {'value': '400'}, format='json')
+        ser = ContractSerializer(self.c, data={'installments': [
+            {'kind': 'entrada', 'due_date': str(self.today), 'value_brl': '1000', 'payment_method': 'Pix'},
+            {'kind': 'parcela', 'installment_number': 1, 'due_date': str(self.today), 'value_brl': '500'},
+        ]}, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        self.inst.refresh_from_db()
+        self.assertEqual(self.inst.payments.count(), 1)   # o recebimento sobreviveu
+
+    def test_cannot_drop_an_installment_that_already_received(self):
+        from rest_framework.exceptions import ValidationError
+        from contracts.serializers import ContractSerializer
+        ContractInstallment.objects.create(contract=self.c, kind='parcela', installment_number=1,
+                                           due_date=self.today, value_brl=Decimal('500'))
+        self.client.force_authenticate(self._user('baixador8', financeiro_settle=True))
+        alvo = self.c.installments.order_by('order', 'id').last()
+        self.client.post(f'/api/financeiro/receivables/{alvo.id}/payments/', {'value': '100'}, format='json')
+        ser = ContractSerializer(self.c, data={'installments': [
+            {'kind': 'entrada', 'due_date': str(self.today), 'value_brl': '1000', 'payment_method': 'Pix'},
+        ]}, partial=True)
+        ser.is_valid(raise_exception=True)
+        with self.assertRaises(ValidationError):
+            ser.save()

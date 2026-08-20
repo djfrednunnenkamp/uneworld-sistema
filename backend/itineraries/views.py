@@ -820,10 +820,53 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             except Exception:
                 pass
 
+    # Campos pesados que a LISTAGEM não usa (o ItineraryListSerializer só serializa
+    # colunas leves + 3 chaves de published_data extraídas no SQL). Sem o defer,
+    # cada linha da lista carregava published_data (dezenas de KB por roteiro
+    # publicado) + todos os textos ricos.
+    _LIST_DEFER = (
+        'published_data', 'payment_plan', 'payment_plans', 'custom_clauses',
+        'info_general', 'info_included', 'info_not_included', 'info_optionals',
+        'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
+        'info_values', 'info_extras', 'info_lamina', 'info_required_docs',
+        'info_weather', 'info_what_to_bring',
+        'flight_notes', 'hotel_notes', 'accommodation_notes', 'terrestre_notes',
+        'boat_notes',
+    )
+
+    def _slim_list_queryset(self, qs):
+        """Queryset da LISTAGEM: mantém só os prefetches que o ItineraryListSerializer
+        consome (o queryset de classe, usado no retrieve/publish, prefetch-eia dias,
+        imagens de dia e pontos de mapa — nada disso aparece na lista) e extrai as
+        3 chaves usadas de published_data direto no SQL."""
+        from django.db.models import Prefetch, Q
+        from django.db.models.fields.json import KeyTextTransform
+        return (qs
+                .prefetch_related(None)
+                .prefetch_related(
+                    'countries__continent',
+                    'cities__state__country__continent',
+                    'continents',
+                    'shared_agencies',
+                    # Só as candidatas a capa (kind='cover' ou galeria com day nulo),
+                    # sem as ~30 colunas de metadados de vídeo.
+                    Prefetch('images', queryset=ItineraryImage.objects
+                             .filter(Q(kind='cover') | Q(day__isnull=True))
+                             .only('id', 'itinerary_id', 'kind', 'day_id', 'image', 'order')),
+                )
+                .defer(*self._LIST_DEFER)
+                .annotate(
+                    _pub_name=KeyTextTransform('name', 'published_data'),
+                    _pub_start_date=KeyTextTransform('start_date', 'published_data'),
+                    _pub_end_date=KeyTextTransform('end_date', 'published_data'),
+                ))
+
     def get_queryset(self):
         from django.db.models import Q
         from users_api.permissions import agency_scope_ids
         qs = super().get_queryset()   # aplica o filtro is_deleted do mixin
+        if self.action == 'list':
+            qs = self._slim_list_queryset(qs)
         u = self.request.user
         # Usuário de agência: só enxerga roteiros PÚBLICOS (visibility='public', que
         # toda agência pode contratar) OU EXCLUSIVOS compartilhados com a agência dele.
@@ -1427,7 +1470,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 if kind == 'video':
                     return Response({'image': ['A seção de vídeos aceita apenas vídeos.']},
                                     status=status.HTTP_400_BAD_REQUEST)
-                validate_document_file(upload, allowed_exts={'.jpg', '.jpeg', '.png', '.webp'}, allow_images=True)
+                # Pipeline central: devolve a imagem já convertida em WebP.
+                upload = validate_document_file(upload, allow_images=True)
+                ser.validated_data['image'] = upload
         except DjangoValidationError as e:
             return Response({'image': e.messages}, status=status.HTTP_400_BAD_REQUEST)
         # Foto de ponto do mapa é sempre imagem (nunca vídeo) — o pino mostra foto.
@@ -1435,6 +1480,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return Response({'image': ['A foto do ponto do mapa precisa ser uma imagem.']},
                             status=status.HTTP_400_BAD_REQUEST)
         save_kwargs = {'itinerary': itinerary, 'day': day, 'map_point': map_point, 'kind': kind}
+        # Sem posição explícita, a imagem entra NO FIM da seção (ver _next_image_order).
+        if 'order' not in ser.validated_data:
+            save_kwargs['order'] = _next_image_order(itinerary, kind, day, map_point)
         # Uma foto por ponto: a nova substitui a anterior (não acumula lixo).
         if map_point is not None:
             for old in list(map_point.photos.all()):
@@ -1447,7 +1495,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if is_video:
             _start_video_processing(img, upload, request)
         else:
-            _apply_dominant_color(img)
+            _apply_dominant_color(img, source=upload)
         if map_point is not None:
             _touch_unpublished(itinerary)   # a foto do ponto entra no mapa publicado
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
@@ -1520,6 +1568,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 old.delete()   # uma foto por ponto
         new = ItineraryImage(itinerary=itinerary, kind=kind, map_point=map_point, caption=src.caption,
                              source=src.source or src,
+                             order=_next_image_order(itinerary, kind, None, map_point),
                              subject_type=src.subject_type, city_id=src.city_id, country_id=src.country_id,
                              dominant_color=src.dominant_color, color_bucket=src.color_bucket)
         new.image.save(f'copy{ext}', ContentFile(data), save=False)
@@ -1564,8 +1613,13 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if self._laminas_only() and (kind != 'blocking' or img.kind != 'blocking'):
             return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
                             status=status.HTTP_403_FORBIDDEN)
+        if kind != img.kind:
+            # A posição que ela tinha na seção antiga não quer dizer nada na nova
+            # (as duas contam do zero). Entra no fim; quem arrastou para um lugar
+            # específico manda o reorder logo em seguida.
+            img.order = _next_image_order(itinerary, kind, img.day, img.map_point)
         img.kind = kind
-        img.save(update_fields=['kind'])
+        img.save(update_fields=['kind', 'order'])
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_200_OK)
 
@@ -1720,13 +1774,18 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         from passengers.validators import validate_document_file
         from django.core.exceptions import ValidationError as DjangoValidationError
         try:
-            validate_document_file(upload, allowed_exts={'.jpg', '.jpeg', '.png', '.webp'}, allow_images=True)
+            # Pipeline central: devolve a imagem já convertida em WebP.
+            upload = validate_document_file(upload, allow_images=True)
         except DjangoValidationError as e:
             return Response({'image': e.messages}, status=status.HTTP_400_BAD_REQUEST)
-        if pt.image:
-            pt.image.delete(save=False)
+        # SUBSTITUIÇÃO SEGURA: grava a nova primeiro; só depois de a referência
+        # nova estar no banco é que a antiga é apagada do storage (se a exclusão
+        # viesse antes, uma falha no meio deixaria o ponto sem foto nenhuma).
+        anterior = pt.image if pt.image else None
         pt.image = upload
         pt.save(update_fields=['image'])
+        if anterior and anterior.name != pt.image.name:
+            anterior.delete(save=False)
         _touch_unpublished(itinerary)
         return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
                         status=status.HTTP_201_CREATED)
@@ -1825,13 +1884,40 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def _apply_dominant_color(img):
-    """Calcula e grava a cor dominante da imagem (best-effort; ignora falhas)."""
+def _next_image_order(itinerary, kind, day=None, map_point=None):
+    """Próxima posição LIVRE no fim da seção (capa, galeria, vídeos, lâminas).
+
+    `order` tem default 0. Enquanto ninguém reordena isso não incomoda — tudo é
+    zero e vale a ordem de criação. Mas depois da primeira reordenação as
+    posições viram 0,1,2… e a imagem nova, com order=0, empata com a PRIMEIRA e
+    aparece lá no começo em vez de no fim, onde acabou de ser colocada.
+    """
+    from django.db.models import Max
+    ultimo = (ItineraryImage.objects
+              .filter(itinerary=itinerary, kind=kind, day=day, map_point=map_point)
+              .aggregate(m=Max('order'))['m'])
+    return 0 if ultimo is None else ultimo + 1
+
+
+def _apply_dominant_color(img, source=None):
+    """Calcula e grava a cor dominante da imagem (best-effort; ignora falhas).
+
+    `source`: file-like dos bytes que acabaram de ser processados no upload —
+    evita re-baixar do storage (era um GET no S3 do arquivo inteiro logo após
+    o PUT) só para reduzir a imagem a 90px."""
     from .imagecolor import dominant_color
     hexc, bucket = '', ''
     try:
-        img.image.open('rb')
-        hexc, bucket = dominant_color(img.image)
+        if source is not None:
+            try:
+                source.seek(0)
+            except Exception:
+                source = None
+        if source is not None:
+            hexc, bucket = dominant_color(source)
+        else:
+            img.image.open('rb')
+            hexc, bucket = dominant_color(img.image)
     except Exception:
         pass
     finally:
@@ -2134,14 +2220,16 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             if is_video:
                 validate_video_file(upload, allowed_exts=GALLERY_VIDEO_EXTENSIONS)
             else:
-                validate_document_file(upload, allowed_exts={'.jpg', '.jpeg', '.png', '.webp'}, allow_images=True)
+                # Pipeline central: devolve a imagem já convertida em WebP.
+                upload = validate_document_file(upload, allow_images=True)
+                ser.validated_data['image'] = upload
         except DjangoValidationError as e:
             return Response({'image': e.messages}, status=status.HTTP_400_BAD_REQUEST)
         img = ser.save(itinerary=None, day=None, kind='gallery')
         if is_video:
             _start_video_processing(img, upload, request)
         else:
-            _apply_dominant_color(img)
+            _apply_dominant_color(img, source=upload)
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_201_CREATED)
 

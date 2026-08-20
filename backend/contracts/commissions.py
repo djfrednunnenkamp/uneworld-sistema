@@ -66,7 +66,10 @@ def base_queryset(user):
     vendas do próprio usuário (seller OU created_by) — proteção contra IDOR."""
     qs = (Contract.objects.filter(is_deleted=False)
           .select_related('agency', 'seller', 'seller__permissions',
-                          'created_by', 'created_by__permissions', 'itinerary', 'itinerary__category')
+                          'created_by', 'created_by__permissions', 'itinerary', 'itinerary__category',
+                          # operator_factor lê itinerary.pricing por contrato — sem
+                          # isto era 1 query por contrato em TODA agregação da página.
+                          'itinerary__pricing')
           .prefetch_related('accommodation_lines')
           .annotate(_pax=Count('guests', distinct=True),
                     sale_date=Coalesce('contract_date', TruncDate('created_at'))))

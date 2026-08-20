@@ -211,3 +211,216 @@ class PromoterTransferTest(APITestCase):
         r = self.client.post('/api/agencies/transfer-promoter/',
                              {'target_id': self.p_in.id, 'agency_ids': [self.a_rj.id]}, format='json')
         self.assertEqual(r.status_code, 403)
+
+
+# ── Importação/Exportação CSV (mesmo fluxo dos fornecedores) ──────────────────
+VALID_CNPJ = '11222333000181'
+
+
+def _import_csv(rows, header=('Nome;Razão Social;Email;CNPJ;CPF;Comissão;Ativo?;'
+                              'Cidade;Estado;Promotor;Unidade Categoria'), bom=True):
+    text = header + '\n' + '\n'.join(rows) + '\n'
+    data = text.encode('utf-8')
+    if bom:
+        data = b'\xef\xbb\xbf' + data
+    return data
+
+
+class AgencyCsvImportTest(APITestCase):
+    def setUp(self):
+        self.importer = _make_user('imp', agencies_view=True, agencies_import=True)
+        self.viewer = _make_user('vw', agencies_view=True)
+        self.promoter = _make_user('luciano', agencies_view=True, is_promoter=True)
+        self.promoter.first_name = 'Luciano'; self.promoter.save()
+
+    def _analyze(self, data, name='agencias.csv'):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile(name, data, content_type='text/csv')
+        return self.client.post('/api/agencies/import/analyze/', {'file': f}, format='multipart')
+
+    def test_import_requires_permission(self):
+        self.client.force_authenticate(self.viewer)
+        r = self._analyze(_import_csv(['A;A Ltda;a@x.com;;;12%;Sim;POA;RS;;'])) 
+        self.assertEqual(r.status_code, 403)
+
+    def test_analyze_infotravel_format(self):
+        self.client.force_authenticate(self.importer)
+        rows = [
+            f'Ag Um;Um Ltda;um@x.com;{VALID_CNPJ};;12%;Sim;Porto Alegre;RS;Luciano - Promotor;AGÊNCIAS',
+            'Ag Dois;Dois Ltda;dois@x.com;1,85299E+13;;13%;Sim;Canoas;RS;;Desativado',
+            ';;;semnome@x.com;;;Sim;;;;',
+        ]
+        r = self._analyze(_import_csv(rows))
+        self.assertEqual(r.status_code, 200)
+        out = {x['line']: x for x in r.data['rows']}
+        self.assertEqual(r.data['summary']['total'], 3)
+        # linha 2: promotor resolvido, comissão 12, ativa
+        n = out[2]['normalized']
+        self.assertEqual(out[2]['action'], 'new')
+        self.assertEqual(n['cnpj'], VALID_CNPJ)
+        self.assertEqual(n['commission_rate'], '12')
+        self.assertEqual(n['promoter_id'], self.promoter.id)
+        self.assertEqual(n['status'], 'active')
+        # linha 3: CNPJ corrompido vira aviso (não erro); Desativado → inativa
+        self.assertEqual(out[3]['action'], 'new')
+        self.assertEqual(out[3]['normalized']['cnpj'], '')
+        self.assertEqual(out[3]['normalized']['status'], 'inactive')
+        self.assertTrue(any('notação científica' in w for w in out[3]['warnings']))
+        # linha 4: sem nome/razão → erro
+        self.assertEqual(out[4]['action'], 'error')
+
+    def test_apply_upsert_updates_by_cnpj(self):
+        self.client.force_authenticate(self.importer)
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='old@x.com')
+        rows = [f'Ag Um Novo;Um Ltda;novo@x.com;{VALID_CNPJ};;14%;Sim;POA;RS;;']
+        data = _import_csv(rows)
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile('a.csv', data, content_type='text/csv')
+        r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': 'upsert'},
+                             format='multipart')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['updated'], 1)
+        self.assertEqual(r.data['created'], 0)
+        a = Agency.objects.get(cnpj=VALID_CNPJ)
+        self.assertEqual(a.name, 'Ag Um Novo')
+        self.assertEqual(a.email, 'novo@x.com')
+        self.assertEqual(str(a.commission_rate), '14.00')
+
+    def test_apply_create_skips_existing(self):
+        self.client.force_authenticate(self.importer)
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
+        rows = [f'Ag Um;Um Ltda;;{VALID_CNPJ};;12%;Sim;POA;RS;;',
+                'Ag Nova;Nova Ltda;nova@x.com;;;12%;Sim;POA;RS;;']
+        data = _import_csv(rows)
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile('a.csv', data, content_type='text/csv')
+        r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': 'create'},
+                             format='multipart')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['created'], 1)
+        self.assertEqual(r.data['skipped'], 1)
+        self.assertEqual(Agency.objects.count(), 2)
+
+    def test_export_requires_permission_and_roundtrips(self):
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='um@x.com',
+                              city='Porto Alegre', state='RS')
+        self.client.force_authenticate(self.importer)   # sem agencies_export
+        self.assertEqual(self.client.get('/api/agencies/export/').status_code, 403)
+        exporter = _make_user('exp', agencies_view=True, agencies_export=True,
+                              agencies_import=True)
+        self.client.force_authenticate(exporter)
+        r = self.client.get('/api/agencies/export/')
+        self.assertEqual(r.status_code, 200)
+        text = r.content.decode('utf-8-sig')
+        self.assertIn('Nome Fantasia', text.splitlines()[0])
+        self.assertIn('Ag Um', text)
+        # o export é reimportável pela análise
+        r2 = self._analyze(r.content, name='export.csv')
+        self.assertEqual(r2.status_code, 200)
+        row = r2.data['rows'][0]
+        self.assertEqual(row['action'], 'update')       # casa por CNPJ
+        self.assertEqual(row['matched_by'], 'CNPJ')     # o motivo vai num campo próprio…
+        self.assertEqual(row['warnings'], [])           # …e não polui os avisos da linha
+
+    def test_template_available_to_viewer(self):
+        self.client.force_authenticate(self.viewer)
+        r = self.client.get('/api/agencies/template/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('Nome Fantasia', r.content.decode('utf-8-sig'))
+
+    # ── E-mail compartilhado ────────────────────────────────────────────────
+    # Uma pessoa registra várias agências com o mesmo e-mail, e matriz/filial
+    # também dividem o contato. E-mail sozinho, portanto, NÃO identifica
+    # agência: só vale como identificador junto com o nome.
+
+    def test_same_email_different_name_are_two_agencies(self):
+        self.client.force_authenticate(self.importer)
+        rows = ['Kayser Viagens - Unidade Feliz;;kayser@x.com;;;12%;Sim;Feliz;RS;;',
+                'Kayser Viagens - Unidade Nova Petrópolis;;kayser@x.com;;;12%;Sim;'
+                'Nova Petrópolis;RS;;']
+        r = self._analyze(_import_csv(rows))
+        self.assertEqual(r.status_code, 200)
+        out = {x['line']: x for x in r.data['rows']}
+        self.assertEqual(out[2]['action'], 'new')
+        self.assertEqual(out[3]['action'], 'new')          # não bloqueia
+        self.assertTrue(any('Mesmo e-mail da linha 2' in w for w in out[3]['warnings']))
+
+    def test_same_email_same_name_is_duplicate(self):
+        self.client.force_authenticate(self.importer)
+        rows = ['MECATUR VIAGENS LTDA;;rodrigo@x.com;;;12%;Sim;São Paulo;SP;;',
+                'Mecatur Viagens;;rodrigo@x.com;;;12%;Sim;Cotia;SP;;']
+        r = self._analyze(_import_csv(rows))
+        out = {x['line']: x for x in r.data['rows']}
+        self.assertEqual(out[2]['action'], 'new')
+        self.assertEqual(out[3]['action'], 'error')        # "Ltda" não faz diferença
+        self.assertIn('duplicada no arquivo', out[3]['errors'][0])
+
+    def test_email_alone_does_not_match_existing(self):
+        """Cadastro existente só casa por e-mail se o nome também bater."""
+        self.client.force_authenticate(self.importer)
+        Agency.objects.create(name='MAP Turismo', email='adriana@x.com', city='Piraquara')
+        rows = ['Via Map Viagens;;adriana@x.com;;;12%;Sim;Curitiba;PR;;',
+                'Map Turismo Ltda;;adriana@x.com;;;12%;Sim;Piraquara;PR;;']
+        r = self._analyze(_import_csv(rows))
+        out = {x['line']: x for x in r.data['rows']}
+        self.assertEqual(out[2]['action'], 'new')          # outro nome → outra agência
+        self.assertEqual(out[3]['action'], 'update')       # mesmo nome → é ela
+        self.assertEqual(out[3]['matched_by'], 'e-mail e nome')
+
+    def test_two_rows_cannot_overwrite_the_same_agency(self):
+        """Duas linhas que casam com o MESMO cadastro por caminhos diferentes
+        (uma pelo CNPJ, outra por e-mail+nome): a segunda apagaria a primeira."""
+        self.client.force_authenticate(self.importer)
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='um@x.com')
+        rows = [f'Ag Um;;novo@x.com;{VALID_CNPJ};;12%;Sim;POA;RS;;',
+                'Ag Um;;um@x.com;;;20%;Sim;POA;RS;;']
+        r = self._analyze(_import_csv(rows))
+        out = {x['line']: x for x in r.data['rows']}
+        self.assertEqual(out[2]['action'], 'update')
+        self.assertEqual(out[3]['action'], 'error')
+        self.assertIn('mesma agência', ' '.join(out[3]['errors']))
+
+    # ── Modo excluir ────────────────────────────────────────────────────────
+
+    def _apply(self, rows, mode):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile('a.csv', _import_csv(rows), content_type='text/csv')
+        return self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': mode},
+                                format='multipart')
+
+    def test_delete_mode_requires_delete_permission(self):
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
+        self.client.force_authenticate(self.importer)      # só agencies_import
+        r = self._apply([f'Ag Um;;;{VALID_CNPJ};;;Sim;POA;RS;;'], 'delete')
+        self.assertEqual(r.status_code, 403)
+        self.assertFalse(Agency.objects.get(name='Ag Um').is_deleted)
+
+    def test_delete_mode_soft_deletes_only_the_matched(self):
+        a = Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
+        outra = Agency.objects.create(name='Ag Dois', cnpj='11444777000161')
+        killer = _make_user('kill', agencies_view=True, agencies_import=True,
+                            agencies_delete=True)
+        self.client.force_authenticate(killer)
+        rows = [f'Ag Um;;;{VALID_CNPJ};;;Sim;POA;RS;;',
+                'Ag Inexistente;;nada@x.com;;;;Sim;POA;RS;;']
+        r = self._apply(rows, 'delete')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['deleted'], 1)
+        self.assertEqual(r.data['skipped'], 1)     # a que não existe é ignorada
+        self.assertEqual(r.data['created'], 0)     # modo excluir NÃO cria nada
+        a.refresh_from_db(); outra.refresh_from_db()
+        self.assertTrue(a.is_deleted)
+        self.assertIsNotNone(a.deleted_at)
+        self.assertFalse(outra.is_deleted)         # quem não está no arquivo não é tocado
+        self.assertEqual(Agency.objects.count(), 2)   # soft-delete: nada some do banco
+
+    def test_misaligned_row_is_rejected(self):
+        """Linha com menos colunas que o cabeçalho tem os campos deslocados."""
+        self.client.force_authenticate(self.importer)
+        rows = ['Ag Boa;Boa Ltda;boa@x.com;;;12%;Sim;POA;RS;;',
+                'Ag Torta;90020-022;Rua X;PORTO ALEGRE;RS']
+        r = self._analyze(_import_csv(rows))
+        out = {x['line']: x for x in r.data['rows']}
+        self.assertEqual(out[2]['action'], 'new')
+        self.assertEqual(out[3]['action'], 'error')
+        self.assertIn('malformada', out[3]['errors'][0])

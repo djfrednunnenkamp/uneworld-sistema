@@ -19,6 +19,26 @@ from users_api.permissions import agency_scope_ids, has_any_perm
 
 CENT = Decimal('0.01')
 
+# Só entra no financeiro o que o cliente já se comprometeu a pagar: assinado o
+# contrato, a parcela é dinheiro a receber. Antes disso é intenção — o contrato
+# ainda pode ser recusado, reeditado ou simplesmente não voltar assinado.
+STAGES_FIRMADOS = ('assinado', 'conf_pagamento', 'em_pagamento', 'faturado')
+# As etapas anteriores, na ordem em que o contrato as percorre. Vê-las é útil
+# para saber o que ESTÁ POR VIR — daí a chave ligar/desligar na tela.
+STAGES_A_CAMINHO = ('em_edicao', 'revisao', 'a_faturar', 'aprovado', 'enviado')
+# O caminho do contrato, em ordem. Serve para o "desta etapa em diante": quem
+# planeja caixa raciocina por corte no funil ("do para-assinar em diante"), nao
+# marcando etapas soltas.
+ORDEM_DAS_ETAPAS = STAGES_A_CAMINHO + STAGES_FIRMADOS
+
+
+def etapas_a_partir_de(etapa):
+    "As etapas de `etapa` em diante. Etapa desconhecida = todas."
+    try:
+        return list(ORDEM_DAS_ETAPAS[ORDEM_DAS_ETAPAS.index(etapa):])
+    except ValueError:
+        return list(ORDEM_DAS_ETAPAS)
+
 
 def today():
     return timezone.localdate()
@@ -64,7 +84,11 @@ def parse_filters(request):
          'method': q.get('method') or None, 'agency': q.get('agency') or None,
          'seller': q.get('seller') or None, 'itinerary': q.get('itinerary') or None,
          'category': q.get('category') or None, 'supplier': q.get('supplier') or None,
-         'currency': q.get('currency') or None}
+         'currency': q.get('currency') or None,
+         # Recebíveis: quais etapas do contrato entram. Vazio = só os firmados.
+         'stages': [e for e in (q.get('stages') or '').split(',') if e] or None,
+         'from_stage': q.get('from_stage') or None,
+         'a_caminho': (q.get('a_caminho') or '').lower() in ('1', 'true', 'sim')}
     return f
 
 
@@ -99,6 +123,13 @@ def receivables_qs(user, f):
     scope = agency_scope_ids(user)
     if scope is not None:
         qs = qs.filter(contract__agency_id__in=scope)
+    # Etapas escolhidas na tela > a chave "o que está por vir" > só os firmados.
+    if f.get('stages'):
+        qs = qs.filter(contract__stage__in=f['stages'])
+    elif f.get('from_stage'):
+        qs = qs.filter(contract__stage__in=etapas_a_partir_de(f['from_stage']))
+    elif not f.get('a_caminho'):
+        qs = qs.filter(contract__stage__in=STAGES_FIRMADOS)
     if f.get('from'):
         qs = qs.filter(due_date__gte=f['from'])
     if f.get('to'):
@@ -114,9 +145,51 @@ def receivables_qs(user, f):
     return qs
 
 
-def _rec_status(inst, t):
-    # Aproximação (não há baixa por parcela): contrato faturado = recebido; senão
-    # vencido se passou da data; senão previsto.
+def liquido_das_parcelas(rows):
+    """{id da parcela: (bruto, taxa, liquido)} — o financeiro trabalha com o
+    LÍQUIDO.
+
+    O que entra em caixa é o que o cliente paga menos o que a adquirente
+    desconta. Somar o bruto em qualquer lugar (cartão, gráfico, fluxo de caixa)
+    é prometer um dinheiro que não chega.
+    """
+    from contracts.card_payment import e_cartao, taxas_dos_contratos
+    taxas = taxas_dos_contratos({i.contract_id for i in rows})
+    saida = {}
+    for inst in rows:
+        bruto = _d(inst.value_brl)
+        info = taxas.get(inst.contract_id) if e_cartao(inst.payment_method) else None
+        pct = info['pct'] if info else None
+        taxa = (bruto * pct / 100).quantize(CENT) if pct is not None else Decimal('0')
+        saida[inst.id] = (bruto, taxa, bruto - taxa, pct, (info or {}).get('gateway'))
+    return saida
+
+
+def recebido_das_parcelas(rows):
+    """{id da parcela: (total recebido, [recebimentos])} — uma consulta só."""
+    from contracts.models import ContractInstallmentPayment
+    saida = defaultdict(lambda: [Decimal('0'), []])
+    qs = (ContractInstallmentPayment.objects
+          .filter(installment_id__in=[i.id for i in rows])
+          .select_related('created_by').order_by('paid_at', 'id'))
+    for p in qs:
+        alvo = saida[p.installment_id]
+        alvo[0] += _d(p.value_brl)
+        alvo[1].append(p)
+    return saida
+
+
+def _rec_status(inst, liquido, recebido, t):
+    """'recebido' | 'parcial' | 'vencido' | 'previsto'.
+
+    Manda o que ENTROU: quitou a parcela, é recebida; entrou parte, é parcial
+    (e o saldo continua sendo dinheiro a receber). Sem recebimento nenhum,
+    continua valendo a velha aproximação pelo estágio "faturado" do contrato —
+    ela existe porque a baixa é nova e o histórico não tem lançamento algum; o
+    campo `received_real` no detalhe diz qual dos dois respondeu.
+    """
+    if recebido > 0:
+        return 'recebido' if recebido >= liquido - CENT else 'parcial'
     if inst.contract.stage == 'faturado':
         return 'recebido'
     if inst.due_date and inst.due_date < t:
@@ -129,7 +202,11 @@ def receivables_report(user, f, limit=300, can_past=True):
     t = today()
     rows = list(receivables_qs(user, f))
     method_of = lambda i: (i.payment_method or i.contract.payment_type or '—')
-    cards = {k: Decimal('0') for k in ('hoje', 'd7', 'mes', 'prox_mes', 'ano', 'recebido_mes', 'pendente', 'vencido')}
+    # Cartão: o que entra em caixa é o valor MENOS a taxa da adquirente.
+    liquidos = liquido_das_parcelas(rows)
+    recebimentos = recebido_das_parcelas(rows)
+    cards = {k: Decimal('0') for k in ('hoje', 'd7', 'mes', 'prox_mes', 'ano', 'recebido_mes', 'pendente', 'vencido',
+                                      'taxas', 'bruto')}
     by_month = defaultdict(lambda: {'previsto': Decimal('0'), 'recebido': Decimal('0'), 'vencido': Decimal('0')})
     by_method = defaultdict(lambda: {'brl': Decimal('0'), 'count': 0})
     mes_ini = t.replace(day=1)
@@ -138,29 +215,50 @@ def receivables_report(user, f, limit=300, can_past=True):
     fim_ano = date(t.year, 12, 31)
     detail = []
     for inst in rows:
-        v = _d(inst.value_brl)
-        st = _rec_status(inst, t)
+        bruto, fee, v, pct, gateway = liquidos[inst.id]
+        # `v` é o LÍQUIDO: daqui para baixo, todo total do financeiro usa ele.
+        recebido, pagamentos = recebimentos[inst.id]
+        recebido = min(recebido, v)          # a view impede passar; aqui é cinto e suspensório
+        saldo = v - recebido                 # o que AINDA falta entrar desta parcela
+        st = _rec_status(inst, v, recebido, t)
+        cards['taxas'] += fee
+        cards['bruto'] += bruto
         mkey = inst.due_date.strftime('%Y-%m')
-        by_month[mkey][st if st != 'recebido' else 'recebido'] += v
+        # No gráfico, a parcela paga pela metade aparece dos DOIS lados: a parte
+        # que entrou como recebida, a que falta como previsto/vencido.
+        if st == 'recebido':
+            by_month[mkey]['recebido'] += v
+        elif st == 'parcial':
+            by_month[mkey]['recebido'] += recebido
+            by_month[mkey]['vencido' if (inst.due_date and inst.due_date < t) else 'previsto'] += saldo
+        else:
+            by_month[mkey][st] += v
         by_method[method_of(inst)]['brl'] += v
         by_method[method_of(inst)]['count'] += 1
+        # O que entrou conta no mês em que ENTROU (data do recebimento), não no
+        # do vencimento — é quando o dinheiro apareceu na conta.
+        for pg in pagamentos:
+            if pg.paid_at.strftime('%Y-%m') == t.strftime('%Y-%m'):
+                cards['recebido_mes'] += _d(pg.value_brl)
         if st == 'recebido':
-            if mes_ini <= inst.due_date <= t or inst.due_date.strftime('%Y-%m') == t.strftime('%Y-%m'):
-                cards['recebido_mes'] += v
+            if not pagamentos:   # recebida só pela aproximação do estágio faturado
+                if inst.due_date.strftime('%Y-%m') == t.strftime('%Y-%m'):
+                    cards['recebido_mes'] += v
         else:
-            cards['pendente'] += v
-            if st == 'vencido':
-                cards['vencido'] += v
+            # Parcial: o que pesa nos cards de "a receber" é só o SALDO.
+            cards['pendente'] += saldo
+            if st in ('vencido',) or (st == 'parcial' and inst.due_date < t):
+                cards['vencido'] += saldo
             if inst.due_date == t:
-                cards['hoje'] += v
+                cards['hoje'] += saldo
             if t <= inst.due_date <= t + timedelta(days=7):
-                cards['d7'] += v
+                cards['d7'] += saldo
             if mes_ini <= inst.due_date < prox_mes:
-                cards['mes'] += v
+                cards['mes'] += saldo
             if prox_mes <= inst.due_date < fim_prox:
-                cards['prox_mes'] += v
+                cards['prox_mes'] += saldo
             if inst.due_date <= fim_ano and inst.due_date >= t:
-                cards['ano'] += v
+                cards['ano'] += saldo
         if len(detail) < limit:
             c = inst.contract
             detail.append({
@@ -172,7 +270,43 @@ def receivables_report(user, f, limit=300, can_past=True):
                 'seller': (c.seller.first_name or c.seller.username) if c.seller_id else None,
                 'itinerary': c.itinerary.name if c.itinerary_id else None, 'itinerary_id': c.itinerary_id,
                 'passengers': c.guests.count(), 'stage': c.stage,
+                # Por onde a venda passa e o que ela custa. `gateway` é None
+                # quando a forma não é cartão (boleto, Pix: sem taxa aqui).
+                'gateway': gateway,
+                'fee_pct': str(pct) if pct is not None else None,
+                'fee_brl': str(fee) if pct is not None else None,
+                'gross_brl': str(bruto.quantize(CENT)),
+                'detail_text': inst.detail or '',
+                # Contrato assinado (quando já existe): o pop-up da parcela
+                # mostra o PDF do lado esquerdo, pelo visualizador padrão.
+                'signed_file': (c.signed_file.url if c.signed_file else None),
+                'signed_at': (str(c.signed_at.date()) if c.signed_at else None),
+                # Recebimentos: `received_real` separa o dinheiro lançado de
+                # verdade da aproximação pelo estágio do contrato.
+                'received_real': bool(pagamentos),
+                'received_brl': str(recebido.quantize(CENT)),
+                'balance_brl': str(saldo.quantize(CENT)),
+                'payments': [{
+                    'id': pg.id, 'paid_at': str(pg.paid_at),
+                    'value_brl': str(_d(pg.value_brl).quantize(CENT)),
+                    'note': pg.note or '',
+                    'by': ((pg.created_by.first_name or pg.created_by.username) if pg.created_by_id else None),
+                } for pg in pagamentos],
             })
+    # Quanto há em cada etapa, ignorando o filtro de etapa — é o que permite à
+    # tela dizer o tamanho do que está de fora antes de a pessoa clicar.
+    sem_etapa = dict(f); sem_etapa['stages'] = None; sem_etapa['from_stage'] = None; sem_etapa['a_caminho'] = True
+    todas = list(receivables_qs(user, sem_etapa))
+    liq_todas = liquido_das_parcelas(todas)
+    por_etapa = defaultdict(lambda: {'brl': Decimal('0'), 'n': 0})
+    for inst in todas:
+        e = por_etapa[inst.contract.stage]
+        e['brl'] += liq_todas[inst.id][2]      # líquido, como todo o resto
+        e['n'] += 1
+    stage_totals = [{'stage': etapa, 'brl': str(dados['brl'].quantize(CENT)), 'count': dados['n'],
+                     'firmado': etapa in STAGES_FIRMADOS}
+                    for etapa, dados in sorted(por_etapa.items(), key=lambda kv: -kv[1]['brl'])]
+
     timeline = [{'month': m, **{k: str(v.quantize(CENT)) for k, v in by_month[m].items()}}
                 for m in sorted(by_month)]
     methods = sorted(({'method': k, 'brl': str(v['brl'].quantize(CENT)), 'count': v['count']}
@@ -182,7 +316,17 @@ def receivables_report(user, f, limit=300, can_past=True):
         'cards': {k: str(v.quantize(CENT)) for k, v in cards.items()},
         'timeline': timeline, 'methods': methods, 'detail': detail,
         'count': len(rows), 'currency': 'BRL',
-        'note_realizado': 'Recebido é aproximado pelo estágio "faturado" (não há baixa por parcela).',
+        'stage_totals': stage_totals,
+        'stage_order': list(ORDEM_DAS_ETAPAS),
+        'note_etapas': ('Por padrão só entram contratos assinados — antes da assinatura a parcela '
+                        'ainda é intenção, não dinheiro a receber.'),
+        'note_liquido': ('Todos os totais são LÍQUIDOS: o valor já vem menos a taxa da adquirente, '
+                         'que é o que de fato entra na conta.'),
+        'note_taxas': ('A taxa do cartão é a da bandeira mais cara do gateway naquele plano — '
+                       'a bandeira só se sabe quando o cliente passa o cartão.'),
+        'note_realizado': ('Recebido é o que foi LANÇADO na parcela (data e valor). Pagamento parcial deixa a '
+                           'parcela como "parcial" e o saldo segue como dinheiro a receber. Sem lançamento '
+                           'nenhum, ainda vale a aproximação antiga pelo estágio "faturado" do contrato.'),
     }
 
 
@@ -309,9 +453,12 @@ def cashflow_report(user, f, opening=Decimal('0'), can_past=True):
     # Reusa os agregados mensais dos dois lados.
     t = today()
     rec_rows = list(receivables_qs(user, f))
+    # O que entra é o líquido: o bruto no fluxo de caixa promete um dinheiro
+    # que a adquirente já reteve.
+    liq = liquido_das_parcelas(rec_rows)
     inflow = defaultdict(Decimal)
     for inst in rec_rows:
-        inflow[inst.due_date.strftime('%Y-%m')] += _d(inst.value_brl)
+        inflow[inst.due_date.strftime('%Y-%m')] += liq[inst.id][2]
     pay = payables_rows(user, f)
     outflow = defaultdict(Decimal)
     no_fx = Decimal('0')

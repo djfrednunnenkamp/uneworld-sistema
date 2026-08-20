@@ -684,6 +684,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'map_land_color_dark', 'map_water_color_dark', 'map_highlight_color_dark',
                   'map_highlight_opacity', 'map_extra_countries', 'map_state_countries',
                   'map_show_borders', 'map_show_country_names', 'map_show_states', 'map_show_state_names',
+                  'map_close_route',
                   'map_show_tile_labels',
                   # Vínculo vivo com templates (por campo): FK + toggle.
                   'info_general_template', 'info_general_template_linked',
@@ -968,7 +969,14 @@ class ItineraryListSerializer(serializers.ModelSerializer):
                 for a in obj.shared_agencies.all()]
 
     def _pub(self, obj, key):
-        d = obj.published_data if (obj.is_published and obj.published_data) else None
+        if not obj.is_published:
+            return None
+        # Listagem: as 3 chaves vêm anotadas pelo SQL (KeyTextTransform) — o JSON
+        # completo de published_data (dezenas de KB por roteiro) nem é carregado.
+        ann = f'_pub_{key}'
+        if hasattr(obj, ann):
+            return getattr(obj, ann)
+        d = obj.published_data or None
         return d.get(key) if isinstance(d, dict) else None
     def get_pub_name(self, obj):       return self._pub(obj, 'name') or obj.name
     def get_pub_start_date(self, obj): return self._pub(obj, 'start_date') or obj.start_date
@@ -1024,6 +1032,9 @@ class ItineraryCurrencyRateSerializer(serializers.ModelSerializer):
 
 
 class ItineraryCostItemSerializer(serializers.ModelSerializer):
+    # ATENÇÃO: item de custo NÃO tem bus_map — quem aponta para o mapa de ônibus
+    # é o BLOQUEIO (ItineraryInventoryBlock, mais abaixo). Declarar o campo aqui
+    # derruba TODO endpoint de custo com ImproperlyConfigured.
     accommodation_type_name = serializers.CharField(source='accommodation_type.name', read_only=True, default=None)
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
@@ -1071,6 +1082,7 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
 class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
     """Bloqueio / disponibilidade (aba Valores › Disponibilidade)."""
     accommodations_data = serializers.SerializerMethodField()
+    bus_map_name = serializers.CharField(source='bus_map.label', read_only=True, default=None)
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
     ship_cabin_capacity = serializers.IntegerField(source='ship_cabin.capacity', read_only=True, default=None)
@@ -1083,6 +1095,7 @@ class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
         fields = ['id', 'itinerary', 'kind', 'quantity',
                   'terrestre_company', 'terrestre_company_name',
                   'accommodations', 'accommodations_data',
+                  'bus_map', 'bus_map_name',
                   'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
                   'airline', 'airline_name', 'flight_class', 'flight_class_name',
                   'notes', 'order', 'is_active']

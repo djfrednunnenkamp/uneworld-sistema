@@ -237,6 +237,16 @@ def enroll_contract_guests(contract, pl):
     with transaction.atomic():
         list(PassengerList.objects.select_for_update().filter(pk=pl.pk))
 
+        # Contrato NASCIDO DE RESERVA: a reserva já pôs essa gente (e os lugares
+        # ainda sem nome) na lista. Antes de inscrever, os lugares passam a
+        # responder pelo contrato e os bloqueios que sobraram somem — senão a
+        # viagem apareceria em dobro na lista. Ver reservations/enrollment.py.
+        try:
+            from reservations.enrollment import soltar_do_contrato
+            soltar_do_contrato(contract, pl)
+        except Exception:
+            logger.exception('Falha ao consumir os lugares da reserva do contrato %s', contract.pk)
+
         by_type = defaultdict(list)
         for g in contract.guests.select_related('passenger', 'accommodation_type').all():
             if g.passenger_id:
@@ -315,6 +325,8 @@ def enroll_contract_guests(contract, pl):
                     passenger_list=pl, passenger=g.passenger, accommodation=rname,
                     order_in_list=order, departure_airport=pl.default_airport,
                     agency=contract.agency,
+                    # Veio sozinho, pelo contrato — quem organiza a lista vê a marca.
+                    origin='contrato',
                 )
                 occ[rname] += 1
                 order += 1
@@ -324,10 +336,25 @@ def enroll_contract_guests(contract, pl):
     return enrolled, skipped, enrolled_ids
 
 
-def _promote_paid_contracts():
+def _promote_paid_contracts(force=False):
     """Move os contratos 'Em pagamento' para 'Pagos' (faturado) DEPOIS que a última
     parcela venceu — ou seja, quando a maior due_date das parcelas já passou.
-    Rodado ao listar contratos e pelo comando de management (cron)."""
+    Rodado ao listar contratos e pelo comando de management (cron).
+
+    A promoção só muda quando o DIA vira, mas era executada (agregação com join
+    em installments + possíveis escritas) em TODO GET da lista de contratos. O
+    `force=False` (caminho da listagem) limita a 1 execução por minuto; o cron
+    chama com force=True e SEMPRE roda — ele é a via confiável e não pode ser
+    silenciado por alguém ter aberto a tela de contratos no último minuto.
+    Se o cache estiver indisponível, a promoção roda (fail-open): perder a
+    otimização é aceitável, deixar de promover não é."""
+    if not force:
+        try:
+            from django.core.cache import cache
+            if not cache.add('contracts_promote_paid_lock', 1, timeout=60):
+                return []
+        except Exception:
+            pass   # cache fora do ar → segue sem a limitação de frequência
     from django.db.models import Max
     from django.utils import timezone
     today = timezone.localdate()
@@ -373,6 +400,12 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # eles (já restritos ao dono pelo filtro acima).
         if self.action == 'list':
             _promote_paid_contracts()   # 'Em pagamento' → 'Pagos' após vencer a última parcela
+            # A listagem usa só guests/installments/parent_contract — os demais
+            # prefetches (acomodações, ajustes, cláusulas) são do detalhe e
+            # hidratavam 3 tabelas inteiras por página de 200 contratos.
+            qs = (qs.prefetch_related(None)
+                    .select_related('parent_contract')
+                    .prefetch_related('guests__passenger', 'installments'))
             if self.request.query_params.get('status') == 'rascunho':
                 qs = qs.filter(status='rascunho')
             else:
@@ -768,17 +801,20 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         """Listas de passageiros para receber os passageiros deste contrato. As
         listas que TÊM o roteiro do contrato vêm primeiro. Inclui a prévia dos
         passageiros do contrato + suas acomodações."""
+        from django.db.models import Count
         from trips.models import PassengerList
         contract = self.get_object()
         it_id = contract.itinerary_id
         lists = []
-        for pl in PassengerList.objects.filter(is_deleted=False).prefetch_related('roteiros'):
+        for pl in (PassengerList.objects.filter(is_deleted=False)
+                   .prefetch_related('roteiros')
+                   .annotate(_pax=Count('list_enrollments'))):   # era 1 COUNT por lista
             has = bool(it_id) and any(r.id == it_id for r in pl.roteiros.all())
             lists.append({
                 'id': pl.id, 'name': pl.name,
                 'start_date': str(pl.start_date) if pl.start_date else None,
                 'end_date': str(pl.end_date) if pl.end_date else None,
-                'has_itinerary': has, 'pax_count': pl.list_enrollments.count(),
+                'has_itinerary': has, 'pax_count': pl._pax,
             })
         lists.sort(key=lambda r: (not r['has_itinerary'], (r['name'] or '').lower()))
         guests = [{
@@ -851,9 +887,47 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return Response({'error': 'Pagante inválido.'}, status=http_status.HTTP_400_BAD_REQUEST)
         if payer:
             contract.receipt_payer = payer
+
+        # Cartão: por qual adquirente a venda passa. Só é exigido quando há
+        # gateway cadastrado — não dá para pedir uma escolha que não existe.
+        from .card_payment import dados_do_cartao
+        cartao = dados_do_cartao(contract)
+        campos = ['stage', 'receipt_payer', 'review_note']
+        if cartao and cartao['options']:
+            gid = request.data.get('payment_gateway')
+            permitidos = {o['id'] for o in cartao['options']}
+            if gid in (None, ''):
+                return Response({'error': 'Escolha o gateway de pagamento do cartão.'},
+                                status=http_status.HTTP_400_BAD_REQUEST)
+            try:
+                gid = int(gid)
+            except (TypeError, ValueError):
+                gid = None
+            if gid not in permitidos:
+                return Response({'error': 'Gateway de pagamento inválido.'},
+                                status=http_status.HTTP_400_BAD_REQUEST)
+            contract.payment_gateway_id = gid
+            campos.append('payment_gateway')
+
+            # O link de cobrança desta venda. Sem ele o cliente não tem por
+            # onde pagar — o contrato não segue para assinatura assim.
+            url = (request.data.get('payment_url') or '').strip()
+            if not url:
+                return Response({'error': 'Informe o link de pagamento deste contrato.'},
+                                status=http_status.HTTP_400_BAD_REQUEST)
+            if not url.lower().startswith(('http://', 'https://')):
+                url = f'https://{url}'
+            contract.payment_url = url
+            campos.append('payment_url')
+        elif contract.payment_gateway_id and not cartao:
+            # Deixou de ser cartão em alguma reedição: a escolha não vale mais.
+            contract.payment_gateway = None
+            contract.payment_url = ''
+            campos += ['payment_gateway', 'payment_url']
+
         contract.stage = 'enviado'
         contract.review_note = ''
-        contract.save(update_fields=['stage', 'receipt_payer', 'review_note'])
+        contract.save(update_fields=campos)
         return Response(ContractSerializer(contract, context={'request': request}).data)
 
     @action(detail=True, methods=['post'], url_path='reject')
@@ -1022,6 +1096,14 @@ def autentique_webhook(request):
         if not hmac.compare_digest(provided, secret):
             return Response({'error': 'Segredo inválido.'}, status=http_status.HTTP_403_FORBIDDEN)
 
+    # A varredura roda SÍNCRONA de propósito. Já foi tentado processá-la numa
+    # thread para devolver o 200 na hora, mas isso torna o webhook não-confiável:
+    # respondido o 200, a Autentique não reenvia, e o trabalho se perde se o
+    # container reiniciar no meio, se outra varredura estiver segurando o lock,
+    # ou se a thread morrer. Como não existe fila persistente nem varredura
+    # periódica de recuperação, o estado da assinatura ficaria errado até alguém
+    # clicar em "Verificar assinatura" (`check-signature`) no contrato.
+    # Webhook é chamada máquina-a-máquina: demorar é aceitável, perder não é.
     pending = Contract.objects.filter(
         signature_type='digital', is_deleted=False,
     ).exclude(autentique_document_id='').exclude(stage__in=['revisao', 'aprovado'])
