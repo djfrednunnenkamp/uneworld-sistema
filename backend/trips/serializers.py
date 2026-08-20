@@ -573,7 +573,11 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_origin_city_data(self, obj):
         if obj.origin_city_id:
             c = obj.origin_city
-            return {'id': c.id, 'name': c.name}
+            # Estado e país junto: o campo de origem é uma busca de cidade, e
+            # "Palmas" sozinha é duas cidades diferentes (TO e PR).
+            return {'id': c.id, 'name': c.name,
+                    'state_name':   c.state.name if c.state_id else None,
+                    'country_name': c.state.country.name if c.state_id else None}
         return None
 
     def get_origin_airport_data(self, obj):

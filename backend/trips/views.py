@@ -321,7 +321,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('lists_download')()]
         if self.action in ('documents_zip', 'document_types'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('tasks', 'manage_task'):
+        if self.action in ('tasks', 'manage_task', 'origin_options'):
             return [RequirePermission('lists_view')()]
         return super().get_permissions()
 
@@ -474,6 +474,10 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             entries = list(pl.list_enrollments.select_related(
                 'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport',
                 'reservation', 'reservation__created_by',
+                # Origem do passageiro: sem isto o serializer fazia uma consulta
+                # por inscrição que tem origem definida (cidade/estado/país e
+                # aeroporto são lidos linha a linha).
+                'origin_country', 'origin_state', 'origin_city__state__country', 'origin_airport',
             ).prefetch_related(
                 'additionals', 'crew_roles', 'passenger__agencies', 'passenger__special_needs',
                 Prefetch('passenger__documents', queryset=passport_docs_qs, to_attr='passport_docs'),
@@ -901,6 +905,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
         # PATCH
         _valid_status = {c[0] for c in ListEnrollment.STATUS_CHOICES}
+        # '' = sem origem definida (é assim que o pop-up "remove a origem").
+        _valid_origin = {''} | {c[0] for c in ListEnrollment.ORIGIN_MODE_CHOICES}
         for field in ('accommodation', 'seat', 'enrollment_status', 'order_in_list', 'notes',
                       'pending_until', 'pending_reason',
                       'ticket_status', 'connection_ticket_status', 'origin_mode'):
@@ -908,6 +914,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 val = request.data[field]
                 if field == 'enrollment_status' and val not in _valid_status:
                     return Response({'error': 'Status de inscrição inválido.'}, status=400)
+                if field == 'origin_mode' and val not in _valid_origin:
+                    return Response({'error': 'Modo de origem inválido.'}, status=400)
                 if field == 'order_in_list':
                     # PositiveIntegerField: valor não-numérico estouraria no save() → 500.
                     val = _as_int(val)
@@ -925,6 +933,17 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             e.origin_state_id = request.data['origin_state'] or None
         if 'origin_city' in request.data:
             e.origin_city_id = request.data['origin_city'] or None
+            # A cidade manda em estado/país. O seletor de origem é UMA busca de
+            # cidade — estado e país existem só para agrupar na aba "Origens", e
+            # deixá-los por conta do cliente é como eles ficavam em branco (ou
+            # com o par errado, de uma escolha anterior).
+            if e.origin_city_id:
+                from config_api.models import ConfigCity
+                _c = (ConfigCity.objects.filter(pk=e.origin_city_id)
+                      .select_related('state').first())
+                if _c:
+                    e.origin_state_id   = _c.state_id
+                    e.origin_country_id = _c.state.country_id
         if 'origin_airport' in request.data:
             e.origin_airport_id = request.data['origin_airport'] or None
         if 'selected_passport' in request.data:
@@ -1002,6 +1021,48 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return None
 
     # ── Acomodações (quartos) ────────────────────────────────────────────────
+
+    @action(detail=True, methods=['get'], url_path='origin-options')
+    def origin_options(self, request, pk=None):
+        """Contexto geográfico do roteiro para o seletor de origem do passageiro.
+
+        - `prefer`: países do roteiro (a região escolhida lá). NÃO filtra a busca
+          de cidades — só põe as de lá na frente, senão quem mora fora da região
+          ficaria impossível de cadastrar.
+        - `route_cities`: por onde o ônibus passa (cidades de partida e pontas
+          dos trechos terrestres). É a lista curta de quem "sobe no caminho".
+        - `cities`: as cidades do próprio roteiro, sugeridas a quem vem por conta
+          até a cidade de saída.
+        """
+        pl = self.get_object()
+        roteiro = pl.roteiros.first()
+        if roteiro is None:
+            return Response({'prefer': [], 'cities': [], 'route_cities': []})
+
+        from config_api.models import ConfigCity
+        from config_api.views import CitySerializer
+        from itineraries.models import ItineraryTerrestreLeg
+
+        route_ids = set(roteiro.terrestre_departures.values_list('city_id', flat=True))
+        for _o, _d in (ItineraryTerrestreLeg.objects
+                       .filter(departure__itinerary_id=roteiro.id)
+                       .values_list('origin_id', 'destination_id')):
+            route_ids.update((_o, _d))
+        route_ids.discard(None)
+
+        _rel = 'state__country__continent'
+        cities = list(roteiro.cities.select_related(_rel).order_by('name'))
+        route  = list(ConfigCity.objects.filter(pk__in=route_ids)
+                      .select_related(_rel).order_by('name'))
+        # Roteiro que só marcou cidades (sem país) continua tendo região: ela sai
+        # das próprias cidades.
+        prefer = set(roteiro.countries.values_list('id', flat=True))
+        prefer.update(c.state.country_id for c in cities + route if c.state_id)
+        return Response({
+            'prefer':       sorted(prefer),
+            'cities':       CitySerializer(cities, many=True).data,
+            'route_cities': CitySerializer(route,  many=True).data,
+        })
 
     @action(detail=True, methods=['get', 'post'], url_path='rooms')
     def rooms(self, request, pk=None):
