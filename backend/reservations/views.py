@@ -28,7 +28,8 @@ class ReservationViewSet(viewsets.ModelViewSet):
     vê as de todas as agências."""
     serializer_class = ReservationSerializer
     queryset = (Reservation.objects
-                .select_related('itinerary', 'agency', 'contract', 'created_by__permissions')
+                .select_related('itinerary', 'agency', 'contract', 'created_by__permissions',
+                                'responsible_user__permissions')
                 .prefetch_related('itinerary__images', 'contracts_from', 'rooms').all())
 
     def get_permissions(self):

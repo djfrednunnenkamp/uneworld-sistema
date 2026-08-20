@@ -50,10 +50,19 @@ INSTALLED_APPS = [
 DRIVE_SUPERUSER_ACCESS = config('DRIVE_SUPERUSER_ACCESS', default=False, cast=bool)
 
 MIDDLEWARE = [
+    # GZip primeiro: comprime a resposta final (JSON grande de listagens cai
+    # 3-10×). Não há nginx na frente do Daphne em produção, então a compressão
+    # precisa acontecer aqui. Versão própria: só conteúdo textual — o middleware
+    # do Django comprimiria também PDF/imagem/vídeo, onde só gasta CPU e ainda
+    # remove o Content-Length (ver core/middleware.py).
+    'core.middleware.TextOnlyGZipMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    # Renova a expiração deslizante da sessão no máximo 1×/5min (ver
+    # SESSION_SAVE_EVERY_REQUEST abaixo) — precisa vir DEPOIS do SessionMiddleware.
+    'core.middleware.SlidingSessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -117,6 +126,12 @@ if DB_ENGINE == 'postgresql':
             'PASSWORD': config('DB_PASSWORD', default=''),
             'HOST': config('DB_HOST', default='localhost'),
             'PORT': config('DB_PORT', default='5432'),
+            # Sem isto o Django abre uma conexão TCP+auth NOVA no Postgres a
+            # cada request (o banco de produção é externo ao container — a
+            # latência do connect é real). Persistir por 60 s elimina esse
+            # custo fixo; o health check evita reutilizar conexão morta.
+            'CONN_MAX_AGE': config('DB_CONN_MAX_AGE', default=60, cast=int),
+            'CONN_HEALTH_CHECKS': True,
         }
     }
 elif DB_ENGINE == 'mysql':
@@ -196,6 +211,10 @@ if _USE_S3_PUBLIC:
             'querystring_auth': False,      # URLs públicas limpas (sem assinatura)
             'default_acl': None,            # bucket usa policy pública no prefixo (ACLs off)
             'file_overwrite': False,
+            # Nome dos objetos é único (uuid) e o conteúdo nunca muda depois de
+            # gravado — cache imutável de 1 ano evita o navegador re-baixar as
+            # imagens a cada visita. Só afeta uploads NOVOS.
+            'object_parameters': {'CacheControl': 'public, max-age=31536000, immutable'},
         },
     }
 else:
@@ -305,6 +324,14 @@ REST_FRAMEWORK = {
         'webhook': '60/min',
     },
 }
+
+# Em produção a API só fala JSON. Sem isto, qualquer acesso com Accept: text/html
+# (bot, navegador direto) renderiza a Browsable API — templates + formulários
+# caros — no processo único do Daphne. Em DEBUG ela continua disponível.
+if not DEBUG:
+    REST_FRAMEWORK['DEFAULT_RENDERER_CLASSES'] = [
+        'rest_framework.renderers.JSONRenderer',
+    ]
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 15 * 1024 * 1024  # 15 MB
 FILE_UPLOAD_MAX_MEMORY_SIZE = 15 * 1024 * 1024  # 15 MB
@@ -444,7 +471,17 @@ CSRF_COOKIE_SECURE = config('CSRF_COOKIE_SECURE', default=not DEBUG, cast=bool)
 # por 14 dias. Aqui: timeout de INATIVIDADE (o prazo renova a cada request enquanto
 # a pessoa usa, mas expira após SESSION_COOKIE_AGE parado). Ajustável por env.
 SESSION_COOKIE_AGE = config('SESSION_COOKIE_AGE', default=60 * 60 * 12, cast=int)  # 12h
-SESSION_SAVE_EVERY_REQUEST = True
+# O timeout de INATIVIDADE continua valendo, mas sem regravar a sessão no banco
+# em TODO request (era 1 UPDATE por GET). O SlidingSessionMiddleware renova a
+# expiração no máximo a cada 5 min — mesmo comportamento, com granularidade de
+# minutos em vez de por-request.
+SESSION_SAVE_EVERY_REQUEST = False
+# A sessão continua no BANCO (backend padrão). Não use 'cached_db' aqui: o
+# backend de cache do Django propaga exceção de conexão ao GRAVAR a sessão, ou
+# seja, uma queda do Redis derrubaria o login e qualquer request que renove a
+# sessão — hoje o Redis só afeta rate-limit e WebSocket, e essa fronteira deve
+# continuar assim. O ganho real veio de acabar com o UPDATE por request (acima),
+# não da leitura via cache.
 
 # ── Hardening HTTP (auditoria IDS — A-06) ──────────────────────────────────────
 # Proteções que valem para QUALQUER ambiente (não dependem de HTTPS):

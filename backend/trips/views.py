@@ -1,5 +1,7 @@
+from django.db import models
 from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
+from itineraries.models import Itinerary
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -208,21 +210,47 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
     )
 
     def get_queryset(self):
-        from itineraries.models import Itinerary
         from django.db.models import Q
         from django.utils import timezone
         today = timezone.localdate()
         return (Itinerary.objects
                 .filter(status='ativo', is_deleted=False)
                 .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
+                # Tudo que o RoteiroSerializer usa por item (capa, cabines,
+                # aeroportos, categoria) — era ~4 queries por roteiro.
+                .select_related('category')
+                .prefetch_related('images', 'accommodation_lines__ship_cabin',
+                                  'departures__airport')
                 .order_by('name'))
 
 
 class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = PassengerList.objects.select_related(
         'default_airport', 'departure_country', 'departure_state', 'departure_city', 'bus_map'
+    ).annotate(
+        # Contagem de inscritos no SQL — o property `enrolled_count` fazia 1
+        # COUNT por lista na listagem (200/página). Mesma regra do property:
+        # lixeira não conta; bloqueios (passenger nulo) contam.
+        _enrolled_count=models.Count(
+            'list_enrollments', distinct=True,
+            filter=models.Q(list_enrollments__passenger__isnull=True)
+            | models.Q(list_enrollments__passenger__is_deleted=False)),
+    ).order_by(
+        # OBRIGATÓRIO junto do annotate() agregado acima: uma agregação faz o
+        # Django DESCARTAR o Meta.ordering do modelo, e o queryset ficaria sem
+        # ORDER BY nenhum — no Postgres isso torna LIMIT/OFFSET indefinido (a
+        # paginação passaria a repetir/pular listas). Repete o Meta.ordering.
+        '-created_at',
     ).prefetch_related(
-        'suppliers', 'additionals', 'roteiros', 'default_airports',
+        'suppliers', 'additionals', 'default_airports',
+        # Tudo que o RoteiroSerializer aninhado consome — sem isto eram ~4
+        # queries por roteiro vinculado (capa, cabines, aeroportos, categoria).
+        Prefetch('roteiros', queryset=Itinerary.objects.select_related('category')),
+        'roteiros__images',
+        'roteiros__accommodation_lines__ship_cabin',
+        'roteiros__departures__airport',
+        # Pílulas de usuários notificados (nome + foto) sem 1 query por usuário.
+        'notification_users__permissions',
         # Bloqueios de disponibilidade dos roteiros (capacidade/acomodações
         # derivadas) — evita N+1 na listagem/detalhe.
         'roteiros__inventory_blocks',
@@ -444,10 +472,16 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             ).exclude(doc_number='').order_by('-expiry_date', 'id')
 
             entries = list(pl.list_enrollments.select_related(
-                'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport'
+                'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport',
+                'reservation', 'reservation__created_by',
             ).prefetch_related(
                 'additionals', 'crew_roles', 'passenger__agencies', 'passenger__special_needs',
                 Prefetch('passenger__documents', queryset=passport_docs_qs, to_attr='passport_docs'),
+                # Fallback do documento sugerido (passaporte OU RG) — sem isto o
+                # serializer fazia 1 query por passageiro sem documento escolhido.
+                Prefetch('passenger__documents',
+                         queryset=PassengerDocument.objects.filter(doc_type__in=['passport', 'rg']),
+                         to_attr='id_docs'),
             ).all())
 
             # Resolve códigos de país dos passaportes em UMA única consulta
@@ -463,6 +497,42 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             )
 
             contracts_by_passenger = self._contracts_by_passenger(request.user, pl)
+
+            # Conflitos de data de TODOS os passageiros numa única consulta —
+            # o serializer fazia 1 query por inscrição (o maior N+1 desta tela).
+            date_conflicts = {}
+            if pl.start_date and pl.end_date:
+                pids = [e.passenger_id for e in entries if e.passenger_id]
+                if pids:
+                    others = (ListEnrollment.objects
+                              .filter(passenger_id__in=pids,
+                                      passenger_list__is_deleted=False,
+                                      passenger_list__start_date__lte=pl.end_date,
+                                      passenger_list__end_date__gte=pl.start_date)
+                              .exclude(passenger_list_id=pl.id)
+                              .select_related('passenger_list'))
+                    for oe in others:
+                        opl = oe.passenger_list
+                        date_conflicts.setdefault(oe.passenger_id, []).append({
+                            'list_id': opl.id, 'list_name': opl.name,
+                            'start_date': str(opl.start_date), 'end_date': str(opl.end_date)})
+
+            # "Reserva feita por agência?" em 2 consultas para a lista inteira
+            # (era 1-2 queries por linha com reserva).
+            res_user_ids = {e.reservation.created_by_id for e in entries
+                            if e.reservation_id and e.reservation and e.reservation.created_by_id}
+            agency_reserved_user_ids = set()
+            if res_user_ids:
+                from django.contrib.auth import get_user_model
+                from django.db.models import Q as DQ
+                from agencies.models import AgencyMember
+                internal = set(get_user_model().objects
+                               .filter(id__in=res_user_ids)
+                               .filter(DQ(is_staff=True) | DQ(is_superuser=True))
+                               .values_list('id', flat=True))
+                members = set(AgencyMember.objects.filter(user_id__in=res_user_ids)
+                              .values_list('user_id', flat=True))
+                agency_reserved_user_ids = members - internal
 
             # Confirmação de voo do voucher, por passageiro (entry_key + URL).
             voucher_by_passenger = {}
@@ -486,6 +556,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     'country_codes': country_codes,
                     'contracts_by_passenger': contracts_by_passenger,
                     'voucher_by_passenger': voucher_by_passenger,
+                    'date_conflicts': date_conflicts,
+                    'agency_reserved_user_ids': agency_reserved_user_ids,
                 }
             ).data)
 

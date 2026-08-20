@@ -75,13 +75,22 @@ class AuditLog(models.Model):
     class Meta:
         ordering = ['-timestamp']
         verbose_name = 'Log de auditoria'
+        indexes = [
+            # Histórico por registro (modal "Histórico" do front e drills do log):
+            # filtra por model_name + object_id e ordena por -timestamp. object_id
+            # não tinha índice nenhum — na maior tabela do sistema, cada consulta
+            # varria todas as linhas do model_name.
+            models.Index(fields=['model_name', 'object_id', '-timestamp'],
+                         name='idx_audit_model_obj_ts'),
+        ]
 
     def __str__(self):
         return f'{self.timestamp:%d/%m/%Y %H:%M} | {self.user_display} | {self.get_action_display()} | {self.model_label}'
 
     def save(self, *args, **kwargs):
+        fill_address = False
         if self.pk is None and self.ip_address and self.latitude is None:
-            from .geoip import locate_ip, reverse_geocode
+            from .geoip import locate_ip
             geo = locate_ip(self.ip_address)
             if geo:
                 self.geo_city = geo['city']
@@ -90,6 +99,50 @@ class AuditLog(models.Model):
                 self.longitude = geo['longitude']
                 # Nominatim tem limite de 1 req/s — só vale a pena chamar pra
                 # login/logout (pontual), nunca pra todo AuditLog criado.
-                if self.action in ('login', 'logout'):
-                    self.geo_address = reverse_geocode(geo['latitude'], geo['longitude'])
+                fill_address = self.action in ('login', 'logout')
         super().save(*args, **kwargs)
+        # O endereço legível vem de um serviço EXTERNO (Nominatim, timeout 5 s).
+        # Isso não pode segurar o request de login — preenche em segundo plano
+        # depois que o log já existe.
+        if fill_address:
+            self._fill_geo_address_async()
+
+    def _fill_geo_address_async(self):
+        """Preenche `geo_address` fora do ciclo da request (thread daemon).
+
+        É um campo COSMÉTICO do log: se a thread morrer num restart, o log
+        continua completo (data, usuário, IP, cidade/país e lat/lng vêm do
+        GeoLite2 local, já gravados de forma síncrona) — só o endereço legível
+        fica vazio. Por isso aqui uma thread basta e não se justifica uma fila
+        persistente. O `reverse_geocode` já tem timeout de 5 s, User-Agent
+        próprio e engole exceções.
+        """
+        import threading
+        from django.db import transaction
+        pk, lat, lng = self.pk, self.latitude, self.longitude
+
+        def _worker():
+            from django.db import connection
+            try:
+                from .geoip import reverse_geocode
+                addr = reverse_geocode(lat, lng)
+                if addr:
+                    AuditLog.objects.filter(pk=pk).update(geo_address=addr)
+            except Exception:
+                pass  # cosmético: log fica sem endereço legível
+            finally:
+                # close() e não close_old_connections(): a conexão desta thread
+                # é dela e morre com ela. Com CONN_MAX_AGE > 0,
+                # close_old_connections() a manteria aberta (ainda "nova") e
+                # cada login vazaria uma conexão do Postgres até o GC.
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
+        # on_commit: a thread usa OUTRA conexão. Disparada antes do commit da
+        # request, o UPDATE não enxergaria a linha ainda não confirmada e o
+        # endereço se perderia em silêncio. (Sem transação aberta, o Django roda
+        # o callback na hora.)
+        transaction.on_commit(
+            lambda: threading.Thread(target=_worker, daemon=True, name='audit-geo').start())

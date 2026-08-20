@@ -820,10 +820,53 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             except Exception:
                 pass
 
+    # Campos pesados que a LISTAGEM não usa (o ItineraryListSerializer só serializa
+    # colunas leves + 3 chaves de published_data extraídas no SQL). Sem o defer,
+    # cada linha da lista carregava published_data (dezenas de KB por roteiro
+    # publicado) + todos os textos ricos.
+    _LIST_DEFER = (
+        'published_data', 'payment_plan', 'payment_plans', 'custom_clauses',
+        'info_general', 'info_included', 'info_not_included', 'info_optionals',
+        'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
+        'info_values', 'info_extras', 'info_lamina', 'info_required_docs',
+        'info_weather', 'info_what_to_bring',
+        'flight_notes', 'hotel_notes', 'accommodation_notes', 'terrestre_notes',
+        'boat_notes',
+    )
+
+    def _slim_list_queryset(self, qs):
+        """Queryset da LISTAGEM: mantém só os prefetches que o ItineraryListSerializer
+        consome (o queryset de classe, usado no retrieve/publish, prefetch-eia dias,
+        imagens de dia e pontos de mapa — nada disso aparece na lista) e extrai as
+        3 chaves usadas de published_data direto no SQL."""
+        from django.db.models import Prefetch, Q
+        from django.db.models.fields.json import KeyTextTransform
+        return (qs
+                .prefetch_related(None)
+                .prefetch_related(
+                    'countries__continent',
+                    'cities__state__country__continent',
+                    'continents',
+                    'shared_agencies',
+                    # Só as candidatas a capa (kind='cover' ou galeria com day nulo),
+                    # sem as ~30 colunas de metadados de vídeo.
+                    Prefetch('images', queryset=ItineraryImage.objects
+                             .filter(Q(kind='cover') | Q(day__isnull=True))
+                             .only('id', 'itinerary_id', 'kind', 'day_id', 'image', 'order')),
+                )
+                .defer(*self._LIST_DEFER)
+                .annotate(
+                    _pub_name=KeyTextTransform('name', 'published_data'),
+                    _pub_start_date=KeyTextTransform('start_date', 'published_data'),
+                    _pub_end_date=KeyTextTransform('end_date', 'published_data'),
+                ))
+
     def get_queryset(self):
         from django.db.models import Q
         from users_api.permissions import agency_scope_ids
         qs = super().get_queryset()   # aplica o filtro is_deleted do mixin
+        if self.action == 'list':
+            qs = self._slim_list_queryset(qs)
         u = self.request.user
         # Usuário de agência: só enxerga roteiros PÚBLICOS (visibility='public', que
         # toda agência pode contratar) OU EXCLUSIVOS compartilhados com a agência dele.
@@ -1452,7 +1495,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if is_video:
             _start_video_processing(img, upload, request)
         else:
-            _apply_dominant_color(img)
+            _apply_dominant_color(img, source=upload)
         if map_point is not None:
             _touch_unpublished(itinerary)   # a foto do ponto entra no mapa publicado
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
@@ -1856,13 +1899,25 @@ def _next_image_order(itinerary, kind, day=None, map_point=None):
     return 0 if ultimo is None else ultimo + 1
 
 
-def _apply_dominant_color(img):
-    """Calcula e grava a cor dominante da imagem (best-effort; ignora falhas)."""
+def _apply_dominant_color(img, source=None):
+    """Calcula e grava a cor dominante da imagem (best-effort; ignora falhas).
+
+    `source`: file-like dos bytes que acabaram de ser processados no upload —
+    evita re-baixar do storage (era um GET no S3 do arquivo inteiro logo após
+    o PUT) só para reduzir a imagem a 90px."""
     from .imagecolor import dominant_color
     hexc, bucket = '', ''
     try:
-        img.image.open('rb')
-        hexc, bucket = dominant_color(img.image)
+        if source is not None:
+            try:
+                source.seek(0)
+            except Exception:
+                source = None
+        if source is not None:
+            hexc, bucket = dominant_color(source)
+        else:
+            img.image.open('rb')
+            hexc, bucket = dominant_color(img.image)
     except Exception:
         pass
     finally:
@@ -2174,7 +2229,7 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
         if is_video:
             _start_video_processing(img, upload, request)
         else:
-            _apply_dominant_color(img)
+            _apply_dominant_color(img, source=upload)
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_201_CREATED)
 

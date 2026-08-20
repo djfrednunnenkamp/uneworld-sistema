@@ -37,9 +37,9 @@ def _has_visible_text(html):
     return bool(re.sub(r'<[^>]*>', '', html or '').strip())
 
 
-def _needs_terms_acceptance(perms):
+def _needs_terms_acceptance(perms, terms=None):
     from config_api.models import TermsAndConditions
-    terms = TermsAndConditions.get()
+    terms = terms or TermsAndConditions.get()
     if not _has_visible_text(terms.content):
         return False  # ainda não há termos cadastrados — nada pra aceitar
     if not perms.terms_accepted_at:
@@ -119,9 +119,10 @@ def liberar_email(user, perms):
     perms.save(update_fields=['former_email'])
 
 
-def serialize_user(u, perms=None):
+def serialize_user(u, perms=None, terms=None):
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
+    admin_ids = agency_admin_ids(u)
     return {
         # Usuário de agência: front usa isto para travar/auto-preencher a agência
         # (ex.: no contrato ele não escolhe agência, já é a dele).
@@ -133,8 +134,8 @@ def serialize_user(u, perms=None):
                       for am in u.agency_memberships.select_related('agency').all()]
                      if scope is not None else []),
         # Admin de agência: pode gerenciar os usuários da(s) agência(s) dele.
-        'agency_admin_ids': agency_admin_ids(u),
-        'is_agency_admin':  bool(agency_admin_ids(u)),
+        'agency_admin_ids': admin_ids,
+        'is_agency_admin':  bool(admin_ids),
         # Conta de operadora (agência tipo 'operadora'): front mostra a galeria só
         # com as lâminas; backend também restringe (GalleryImageViewSet).
         'is_operadora':     is_operadora_user(u),
@@ -174,7 +175,7 @@ def serialize_user(u, perms=None):
         'profile_name': perms.profile.name if perms.profile_id else None,
         'is_deleted':   perms.is_deleted,
         'deleted_at':   perms.deleted_at,
-        'needs_terms_acceptance': _needs_terms_acceptance(perms),
+        'needs_terms_acceptance': _needs_terms_acceptance(perms, terms=terms),
         # Exclusão definitiva (purge) liberada por .env — o front só mostra o
         # botão quando isto é True E o usuário é superusuário.
         'allow_hard_delete': bool(getattr(settings, 'ALLOW_HARD_DELETE', False)),
@@ -441,11 +442,18 @@ def user_list(request):
         users = (User.objects
                  .filter(agency_memberships__agency_id__in=admin_ids, is_superuser=False, is_staff=False)
                  .distinct().order_by('username'))
+    # Carrega de uma vez o que serialize_user consulta por usuário (permissões,
+    # perfil/cargo, agências) e os Termos, que valem para todos.
+    users = (users
+             .select_related('permissions__profile', 'permissions__job_role')
+             .prefetch_related('agency_memberships__agency'))
+    from config_api.models import TermsAndConditions
+    terms = TermsAndConditions.get()
     result = []
     for u in users:
         perms = get_user_permissions(u)
         if bool(perms.is_deleted) == show_deleted:
-            result.append(serialize_user(u, perms))
+            result.append(serialize_user(u, perms, terms=terms))
     return Response(result)
 
 

@@ -969,7 +969,14 @@ class ItineraryListSerializer(serializers.ModelSerializer):
                 for a in obj.shared_agencies.all()]
 
     def _pub(self, obj, key):
-        d = obj.published_data if (obj.is_published and obj.published_data) else None
+        if not obj.is_published:
+            return None
+        # Listagem: as 3 chaves vêm anotadas pelo SQL (KeyTextTransform) — o JSON
+        # completo de published_data (dezenas de KB por roteiro) nem é carregado.
+        ann = f'_pub_{key}'
+        if hasattr(obj, ann):
+            return getattr(obj, ann)
+        d = obj.published_data or None
         return d.get(key) if isinstance(d, dict) else None
     def get_pub_name(self, obj):       return self._pub(obj, 'name') or obj.name
     def get_pub_start_date(self, obj): return self._pub(obj, 'start_date') or obj.start_date

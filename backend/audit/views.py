@@ -61,6 +61,26 @@ class AuditPagination(PageNumberPagination):
     max_page_size = 200
 
 
+def _local_day_start(date_str, next_day=False):
+    """Data ISO → datetime aware do começo do dia local (ou do dia seguinte, para
+    range exclusivo).
+
+    Aceita os mesmos formatos que o filtro `__date` aceitava (`date.fromisoformat`)
+    e RECUSA o resto com 400. Devolver None e seguir sem filtro seria pior que o
+    erro anterior: a consulta traria MAIS registros do que o pedido, calada."""
+    from datetime import date, datetime, timedelta
+    from django.utils import timezone
+    from rest_framework.exceptions import ValidationError
+    try:
+        day = date.fromisoformat(str(date_str))
+    except (ValueError, TypeError):
+        raise ValidationError({'date': f'Data inválida: {date_str!r}. Use AAAA-MM-DD.'})
+    if next_day:
+        day = day + timedelta(days=1)
+    dt = datetime.combine(day, datetime.min.time())
+    return timezone.make_aware(dt) if timezone.is_naive(dt) else dt
+
+
 # Modelos cobertos pelo botão "Log" da página Configurações (scope=settings)
 SETTINGS_MODELS = [
     'ConfigProfession', 'ConfigLanguage', 'ConfigCountry', 'ConfigState', 'ConfigCity',
@@ -166,7 +186,24 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         return resp
 
     def get_queryset(self):
-        qs = AuditLog.objects.select_related('user', 'user__permissions', 'actor_avatar').all()
+        # only(): o serializer usa do user/permissions apenas o avatar legado —
+        # sem isto o JOIN arrastava a linha de ~700 colunas de UserPermissions
+        # para cada um dos 50 logs da página.
+        # only(): o serializer usa do user/permissions apenas o avatar legado. Sem
+        # isto o JOIN arrastava a linha inteira de UserPermissions (centenas de
+        # colunas booleanas) para cada um dos 50 logs da página.
+        # Os campos do próprio AuditLog vêm do _meta em vez de uma lista fixa: um
+        # campo novo no modelo entraria aqui sozinho — numa lista escrita à mão,
+        # ele viraria um carregamento adiado por linha (N+1 silencioso).
+        qs = (AuditLog.objects
+              .select_related('user', 'user__permissions', 'actor_avatar')
+              .only(
+                  *[f.name for f in AuditLog._meta.concrete_fields],
+                  'user__id',
+                  'user__permissions__id', 'user__permissions__user_id',
+                  'user__permissions__avatar',
+                  'actor_avatar__id', 'actor_avatar__image',
+              ))
         action = self.request.query_params.get('action')
         model  = self.request.query_params.get('model')
         user_search = self.request.query_params.get('user')
@@ -310,8 +347,17 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         if object_id: qs = qs.filter(object_id=object_id)
         if user_search:    qs = qs.filter(user_display__icontains=user_search)
         if user_id_filter: qs = qs.filter(user_id=user_id_filter)
-        if date_from: qs = qs.filter(timestamp__date__gte=date_from)
-        if date_to:   qs = qs.filter(timestamp__date__lte=date_to)
+        # Range de datetime em vez de `timestamp__date__...`: o cast por data
+        # impede o Postgres de usar o índice de `timestamp` na maior tabela do
+        # sistema. Semântica idêntica (dia local completo, inclusive).
+        if date_from:
+            start = _local_day_start(date_from)
+            if start is not None:
+                qs = qs.filter(timestamp__gte=start)
+        if date_to:
+            end = _local_day_start(date_to, next_day=True)
+            if end is not None:
+                qs = qs.filter(timestamp__lt=end)
         if list_id:
             from trips.models import ListEnrollment, Room, ListTask
             from django.db.models import Q

@@ -336,10 +336,25 @@ def enroll_contract_guests(contract, pl):
     return enrolled, skipped, enrolled_ids
 
 
-def _promote_paid_contracts():
+def _promote_paid_contracts(force=False):
     """Move os contratos 'Em pagamento' para 'Pagos' (faturado) DEPOIS que a última
     parcela venceu — ou seja, quando a maior due_date das parcelas já passou.
-    Rodado ao listar contratos e pelo comando de management (cron)."""
+    Rodado ao listar contratos e pelo comando de management (cron).
+
+    A promoção só muda quando o DIA vira, mas era executada (agregação com join
+    em installments + possíveis escritas) em TODO GET da lista de contratos. O
+    `force=False` (caminho da listagem) limita a 1 execução por minuto; o cron
+    chama com force=True e SEMPRE roda — ele é a via confiável e não pode ser
+    silenciado por alguém ter aberto a tela de contratos no último minuto.
+    Se o cache estiver indisponível, a promoção roda (fail-open): perder a
+    otimização é aceitável, deixar de promover não é."""
+    if not force:
+        try:
+            from django.core.cache import cache
+            if not cache.add('contracts_promote_paid_lock', 1, timeout=60):
+                return []
+        except Exception:
+            pass   # cache fora do ar → segue sem a limitação de frequência
     from django.db.models import Max
     from django.utils import timezone
     today = timezone.localdate()
@@ -385,6 +400,12 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # eles (já restritos ao dono pelo filtro acima).
         if self.action == 'list':
             _promote_paid_contracts()   # 'Em pagamento' → 'Pagos' após vencer a última parcela
+            # A listagem usa só guests/installments/parent_contract — os demais
+            # prefetches (acomodações, ajustes, cláusulas) são do detalhe e
+            # hidratavam 3 tabelas inteiras por página de 200 contratos.
+            qs = (qs.prefetch_related(None)
+                    .select_related('parent_contract')
+                    .prefetch_related('guests__passenger', 'installments'))
             if self.request.query_params.get('status') == 'rascunho':
                 qs = qs.filter(status='rascunho')
             else:
@@ -780,17 +801,20 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         """Listas de passageiros para receber os passageiros deste contrato. As
         listas que TÊM o roteiro do contrato vêm primeiro. Inclui a prévia dos
         passageiros do contrato + suas acomodações."""
+        from django.db.models import Count
         from trips.models import PassengerList
         contract = self.get_object()
         it_id = contract.itinerary_id
         lists = []
-        for pl in PassengerList.objects.filter(is_deleted=False).prefetch_related('roteiros'):
+        for pl in (PassengerList.objects.filter(is_deleted=False)
+                   .prefetch_related('roteiros')
+                   .annotate(_pax=Count('list_enrollments'))):   # era 1 COUNT por lista
             has = bool(it_id) and any(r.id == it_id for r in pl.roteiros.all())
             lists.append({
                 'id': pl.id, 'name': pl.name,
                 'start_date': str(pl.start_date) if pl.start_date else None,
                 'end_date': str(pl.end_date) if pl.end_date else None,
-                'has_itinerary': has, 'pax_count': pl.list_enrollments.count(),
+                'has_itinerary': has, 'pax_count': pl._pax,
             })
         lists.sort(key=lambda r: (not r['has_itinerary'], (r['name'] or '').lower()))
         guests = [{
@@ -1072,6 +1096,14 @@ def autentique_webhook(request):
         if not hmac.compare_digest(provided, secret):
             return Response({'error': 'Segredo inválido.'}, status=http_status.HTTP_403_FORBIDDEN)
 
+    # A varredura roda SÍNCRONA de propósito. Já foi tentado processá-la numa
+    # thread para devolver o 200 na hora, mas isso torna o webhook não-confiável:
+    # respondido o 200, a Autentique não reenvia, e o trabalho se perde se o
+    # container reiniciar no meio, se outra varredura estiver segurando o lock,
+    # ou se a thread morrer. Como não existe fila persistente nem varredura
+    # periódica de recuperação, o estado da assinatura ficaria errado até alguém
+    # clicar em "Verificar assinatura" (`check-signature`) no contrato.
+    # Webhook é chamada máquina-a-máquina: demorar é aceitável, perder não é.
     pending = Contract.objects.filter(
         signature_type='digital', is_deleted=False,
     ).exclude(autentique_document_id='').exclude(stage__in=['revisao', 'aprovado'])
