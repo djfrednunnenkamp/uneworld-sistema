@@ -209,6 +209,56 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
         view=['roteiros_view', 'lists_view', 'lists_edit', 'manage_settings'],
     )
 
+    @action(detail=True, methods=['get'], url_path='departure-city')
+    def departure_city(self, request, pk=None):
+        """Cidade de saída sugerida para a lista: a do PRIMEIRO ponto do mapa
+        do roteiro (é por onde a viagem começa).
+
+        O ponto do mapa guarda coordenada e título, não uma cidade — a ligação
+        é feita pelo título, na mesma busca que o campo de cidade usa (sem
+        acento, com apelido em português), dando preferência aos países do
+        roteiro. Título que não é nome de cidade ("Hotel X") simplesmente não
+        casa: devolve `city: null` e o campo fica vazio para quem escolhe.
+        """
+        from config_api.models import ConfigCity
+        from config_api.views import CitySerializer
+        from config_api.textsearch import normalize_text
+        from django.db.models import Q, Case, When, Value, IntegerField
+
+        roteiro = self.get_object()
+        ponto = roteiro.map_points.order_by('order', 'id').first()
+        titulo = (ponto.title if ponto else '') or ''
+        if not titulo.strip():
+            return Response({'city': None, 'point_title': titulo})
+
+        prefer = list(roteiro.countries.values_list('id', flat=True))
+        # Tenta o título inteiro; depois só o que vem antes de um separador
+        # ("Cidade do México — Zócalo" → "Cidade do México"). Nessa ordem: o
+        # nome completo é o que casa certo quando existe.
+        tentativas = [titulo]
+        for sep in ('—', '–', '-', ',', '/', '|', ':'):
+            if sep in titulo:
+                tentativas.append(titulo.split(sep)[0])
+        for bruto in tentativas:
+            nq = normalize_text(bruto.strip())
+            if len(nq) < 3:
+                continue
+            qs = (ConfigCity.objects
+                  .filter(Q(name_ascii=nq) | Q(aliases__icontains=nq) | Q(name_ascii__startswith=nq))
+                  .select_related('state__country__continent'))
+            if prefer:
+                qs = qs.annotate(_pref=Case(
+                    When(state__country_id__in=prefer, then=Value(0)),
+                    default=Value(1), output_field=IntegerField()))
+            # Nome exato antes de "começa com"; país do roteiro antes dos demais.
+            qs = qs.annotate(_exato=Case(When(name_ascii=nq, then=Value(0)),
+                                         default=Value(1), output_field=IntegerField()))
+            ordem = (['_pref'] if prefer else []) + ['_exato', 'name']
+            cidade = qs.order_by(*ordem).first()
+            if cidade:
+                return Response({'city': CitySerializer(cidade).data, 'point_title': titulo})
+        return Response({'city': None, 'point_title': titulo})
+
     def get_queryset(self):
         from django.db.models import Q
         from django.utils import timezone
@@ -226,7 +276,8 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
 
 class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = PassengerList.objects.select_related(
-        'default_airport', 'departure_country', 'departure_state', 'departure_city', 'bus_map'
+        'default_airport', 'departure_country', 'departure_state',
+        'departure_city__state__country', 'bus_map'
     ).annotate(
         # Contagem de inscritos no SQL — o property `enrolled_count` fazia 1
         # COUNT por lista na listagem (200/página). Mesma regra do property:
