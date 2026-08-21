@@ -2687,19 +2687,30 @@ class ItineraryInventoryBlockViewSet(viewsets.ModelViewSet):
             return qs.filter(itinerary_id=it) if it else qs.none()
         return qs
 
-    # Qualquer mexida num bloqueio acende "Público · pendente" (roteiro publicado).
+    # Qualquer mexida num bloqueio acende "Público · pendente" (roteiro publicado)
+    # e reflete na lista de passageiros: é aqui que o MAPA DE ÔNIBUS da viagem é
+    # escolhido, e a lista trabalha com esse mesmo mapa (assentos, embarque).
+    # Sem isto o mapa só chegava lá no próximo save do roteiro inteiro.
+    @staticmethod
+    def _refletir_na_lista(itinerary):
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(itinerary)
+
     def perform_create(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_update(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_destroy(self, instance):
         it = instance.itinerary
         instance.delete()
         _touch_unpublished(it)
+        self._refletir_na_lista(it)
 
     @action(detail=False, methods=['post'], url_path='reorder')
     def reorder(self, request):
@@ -2710,6 +2721,8 @@ class ItineraryInventoryBlockViewSet(viewsets.ModelViewSet):
         first = ItineraryInventoryBlock.objects.filter(pk__in=ids).select_related('itinerary').first()
         if first:
             _touch_unpublished(first.itinerary)
+            # A ordem decide qual é o ônibus principal do roteiro.
+            self._refletir_na_lista(first.itinerary)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

@@ -17,6 +17,21 @@ def derive_list_type(itinerary):
     return 'terrestre' if getattr(itinerary, 'trip_type', None) == 'terrestre' else 'aereo'
 
 
+def bus_maps_of_itinerary(itinerary):
+    """Mapas de ônibus que o roteiro reservou (Valores › Disponibilidade).
+
+    São os bloqueios ATIVOS do tipo 'rodoviario' que têm mapa escolhido, na
+    ordem em que aparecem lá — um roteiro pode fretar mais de um ônibus, e o
+    primeiro da lista é o principal. Vazio quando o roteiro não bloqueou
+    assento nenhum (viagem sem ônibus, ou disponibilidade ainda não montada).
+    """
+    if itinerary is None:
+        return []
+    return [b.bus_map_id for b in itinerary.inventory_blocks
+            .filter(kind='rodoviario', is_active=True, bus_map__isnull=False)
+            .order_by('order', 'id')]
+
+
 def sync_passenger_list_for_itinerary(itinerary, *, allow_create=False, ignore_published=False):
     """Mantém a lista de passageiros 1:1 do roteiro em dia.
 
@@ -58,6 +73,13 @@ def sync_passenger_list_for_itinerary(itinerary, *, allow_create=False, ignore_p
             pl.default_airports.set(airport_ids)
             pl.default_airport_id = airport_ids[0]
             pl.save(update_fields=['default_airport'])
+        # Mesma ideia para o ônibus: o mapa de assentos já foi escolhido na
+        # Disponibilidade do roteiro — a lista nasce com ele em vez de pedir
+        # que se escolha o mesmo mapa outra vez.
+        bus_ids = bus_maps_of_itinerary(itinerary)
+        if bus_ids:
+            pl.bus_map_id = bus_ids[0]
+            pl.save(update_fields=['bus_map'])
         return pl
 
     # Já existe → mantém nome, tipo, categoria, datas e aeroportos base em dia
@@ -89,6 +111,16 @@ def sync_passenger_list_for_itinerary(itinerary, *, allow_create=False, ignore_p
     if new_pref != pl.default_airport_id:
         pl.default_airport_id = new_pref
         changed.append('default_airport')
+    # Mapa de ônibus: mesma regra do aeroporto preferido. O roteiro define o
+    # CONJUNTO (os ônibus que ele fretou); dentro dele a lista pode ficar com o
+    # que escolheu — trocar para outro ônibus do mesmo roteiro é escolha legítima
+    # de quem organiza, e não seria justo desfazê-la a cada save do roteiro. Fora
+    # do conjunto, volta para o primeiro. Roteiro sem bloqueio de ônibus não mexe
+    # em nada: pode ser uma lista antiga, de antes da Disponibilidade existir.
+    bus_ids = bus_maps_of_itinerary(itinerary)
+    if bus_ids and pl.bus_map_id not in bus_ids:
+        pl.bus_map_id = bus_ids[0]
+        changed.append('bus_map')
     if changed:
         pl.save(update_fields=changed)
     return pl
