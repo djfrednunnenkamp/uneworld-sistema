@@ -259,10 +259,13 @@ class ListEnrollment(models.Model):
     origin_state   = models.ForeignKey('config_api.ConfigState',   null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Estado de origem')
     origin_city    = models.ForeignKey('config_api.ConfigCity',    null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Cidade de origem')
     origin_airport = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Aeroporto de origem')
+    # Os rótulos são os do pop-up de passagem — a auditoria e o admin precisam
+    # dizer o mesmo que a tela, senão o histórico fala de um estado que ninguém
+    # reconhece. As CHAVES não mudam: são o que está gravado no banco.
     TICKET_STATUS = [
-        ('nao_emitida',    'Não emitida'),
-        ('via_bloqueio',   'Via bloqueio'),
-        ('fora_bloqueio',  'Voo individual'),
+        ('nao_emitida',    'Sem bloqueio'),
+        ('via_bloqueio',   'Bloqueio aéreo'),
+        ('fora_bloqueio',  'Emitido no regular'),
     ]
     ticket_status            = models.CharField('Status da passagem', max_length=20, choices=TICKET_STATUS, default='nao_emitida')
     connection_ticket_status = models.CharField('Status da passagem de conexão', max_length=20, choices=TICKET_STATUS, default='nao_emitida')
