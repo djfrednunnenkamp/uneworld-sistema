@@ -32,6 +32,44 @@ def bus_maps_of_itinerary(itinerary):
             .order_by('order', 'id')]
 
 
+def base_airport_ids(itinerary):
+    """Aeroportos de SAÍDA do roteiro, na ordem em que ele os declara.
+
+    São, primeiro, as saídas da aba Voo (`departures`) — é lá que se define de
+    onde o grupo parte, e um roteiro aéreo costuma ter várias (CWB, POA, GIG…).
+    Depois entram os aeroportos do campo `airports` do roteiro que ainda não
+    tenham aparecido. Só a M2M era copiada para a lista, então roteiro que
+    declarou as saídas pela aba Voo deixava a lista sem aeroporto base nenhum —
+    e o pop-up de embarque do passageiro ficava sem os botões de escolha rápida,
+    obrigando a procurar no catálogo inteiro um aeroporto que o roteiro já sabia.
+    """
+    if itinerary is None:
+        return []
+    ids = []
+    for dep_airport_id in (itinerary.departures.order_by('order', 'id')
+                           .values_list('airport_id', flat=True)):
+        if dep_airport_id and dep_airport_id not in ids:
+            ids.append(dep_airport_id)
+    for airport_id in itinerary.airports.values_list('id', flat=True):
+        if airport_id not in ids:
+            ids.append(airport_id)
+    return ids
+
+
+def _preferred_airport(current_id, airport_ids):
+    """Aeroporto que um passageiro novo herda ao entrar na lista.
+
+    Continua valendo o que já estava escolhido, se ainda for do roteiro. Se não,
+    só há padrão quando o roteiro sai de UM lugar só: com várias saídas não
+    existe "o" aeroporto da lista — carimbar a primeira em todo mundo poria meia
+    lista embarcando na cidade errada, e é justamente por isso que o embarque se
+    escolhe passageiro a passageiro.
+    """
+    if current_id and current_id in airport_ids:
+        return current_id
+    return airport_ids[0] if len(airport_ids) == 1 else None
+
+
 def sync_passenger_list_for_itinerary(itinerary, *, allow_create=False, ignore_published=False):
     """Mantém a lista de passageiros 1:1 do roteiro em dia.
 
@@ -68,10 +106,10 @@ def sync_passenger_list_for_itinerary(itinerary, *, allow_create=False, ignore_p
         )
         pl.roteiros.add(itinerary)
         # Aeroportos base do roteiro (quando houver), p/ a lista já nascer útil.
-        airport_ids = list(itinerary.airports.values_list('id', flat=True))
+        airport_ids = base_airport_ids(itinerary)
         if airport_ids:
             pl.default_airports.set(airport_ids)
-            pl.default_airport_id = airport_ids[0]
+            pl.default_airport_id = _preferred_airport(None, airport_ids)
             pl.save(update_fields=['default_airport'])
         # Mesma ideia para o ônibus: o mapa de assentos já foi escolhido na
         # Disponibilidade do roteiro — a lista nasce com ele em vez de pedir
@@ -102,12 +140,11 @@ def sync_passenger_list_for_itinerary(itinerary, *, allow_create=False, ignore_p
     if pl.end_date != itinerary.end_date:
         pl.end_date = itinerary.end_date
         changed.append('end_date')
-    # Aeroportos base = aeroportos do roteiro.
-    airport_ids = list(itinerary.airports.values_list('id', flat=True))
+    # Aeroportos base = saídas do roteiro (aba Voo) + o campo `airports` dele.
+    airport_ids = base_airport_ids(itinerary)
     if set(airport_ids) != set(pl.default_airports.values_list('id', flat=True)):
         pl.default_airports.set(airport_ids)
-    # Preferido continua válido? Senão, o 1º do conjunto (ou nenhum).
-    new_pref = pl.default_airport_id if pl.default_airport_id in airport_ids else (airport_ids[0] if airport_ids else None)
+    new_pref = _preferred_airport(pl.default_airport_id, airport_ids)
     if new_pref != pl.default_airport_id:
         pl.default_airport_id = new_pref
         changed.append('default_airport')

@@ -229,19 +229,29 @@ class ItineraryDepartureViewSet(viewsets.ModelViewSet):
             qs = qs.filter(itinerary_id=itinerary) if itinerary else qs.none()
         return _scope_child_to_visible(qs, self.request)
 
-    # Mexer nas saídas acende "Público · pendente" (roteiro publicado).
+    # Mexer nas saídas acende "Público · pendente" (roteiro publicado) e refaz os
+    # aeroportos base da lista de passageiros: são estas saídas que o pop-up de
+    # embarque oferece como escolha rápida para cada passageiro.
+    @staticmethod
+    def _refletir_na_lista(itinerary):
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(itinerary)
+
     def perform_create(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_update(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_destroy(self, instance):
         it = instance.itinerary
         instance.delete()
         _touch_unpublished(it)
+        self._refletir_na_lista(it)
 
     @action(detail=False, methods=['post'], url_path='reorder')
     def reorder(self, request):
@@ -256,6 +266,7 @@ class ItineraryDepartureViewSet(viewsets.ModelViewSet):
         if first and first.itinerary_id:
             _touch_unpublished(first.itinerary)
             _audit(request, 'update', first.itinerary, changes={'Aeroportos de saída': {'antes': '—', 'depois': 'reordenados'}})
+            self._refletir_na_lista(first.itinerary)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
