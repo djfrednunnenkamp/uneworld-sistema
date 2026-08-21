@@ -79,6 +79,11 @@ class UserPermissions(models.Model):
     # Fica aqui, e não em TwoFactorConfig, porque é uma exigência sobre a conta:
     # vale mesmo para quem nunca abriu a configuração do 2FA.
     require_two_factor = models.BooleanField('Exigir autenticação de dois fatores', default=False)
+    # QUANDO a exigência foi ligada. Serve para não derrubar quem está com a
+    # conta aberta no meio do trabalho: a sessão que já existia antes disto
+    # continua valendo (a pessoa só é AVISADA), e a trava passa a valer no
+    # próximo login. Sem esta marca não dá para diferenciar as duas situações.
+    require_two_factor_since = models.DateTimeField('Exigido desde', null=True, blank=True)
 
     # Visão Geral (Dashboard)
     dashboard_view_passengers  = models.BooleanField(default=False)

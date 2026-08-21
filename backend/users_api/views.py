@@ -119,6 +119,29 @@ def liberar_email(user, perms):
     perms.save(update_fields=['former_email'])
 
 
+def _marcar_hora_do_login(request):
+    """Guarda na sessão QUANDO ela nasceu.
+
+    É o que permite a exigência de 2FA valer "do próximo login em diante": sem
+    esta marca não há como saber se a sessão é anterior ou posterior à decisão
+    do administrador.
+    """
+    from django.utils import timezone as _tz
+    request.session['auth_at'] = _tz.now().timestamp()
+
+
+def estado_do_2fa(user, session=None):
+    """O que o front precisa saber sobre o segundo fator DESTA sessão.
+
+    `two_factor_blocked` é a única fonte da verdade para a tela: quem decide se
+    a pessoa está travada é o mesmo cálculo que o middleware usa, e não a
+    combinação de flags interpretada no navegador.
+    """
+    from core.middleware import TwoFactorRequiredMiddleware
+
+    return {'two_factor_blocked': TwoFactorRequiredMiddleware.precisa_configurar_agora(user, session)}
+
+
 def _two_factor_ligado(u):
     """O 2FA deste usuário está ativo?
 
@@ -292,6 +315,7 @@ def login_view(request):
         })
 
     login(request, user)
+    _marcar_hora_do_login(request)
 
     from audit.models import AuditLog
     from audit.middleware import get_current_ip
@@ -302,7 +326,7 @@ def login_view(request):
         object_repr='Entrou no sistema', ip_address=get_current_ip(),
     )
 
-    return Response(serialize_user(user))
+    return Response({**serialize_user(user), **estado_do_2fa(user, request.session)})
 
 
 @api_view(['POST'])
@@ -353,7 +377,9 @@ def me_view(request):
             perms = get_user_permissions(user)
             perms.phone = (data['phone'] or '').strip()
             perms.save(update_fields=['phone'])
-    return Response(serialize_user(user))
+    # `two_factor_blocked` vai junto: é por ele que o front decide entre travar a
+    # tela e apenas avisar — e quem calcula é o mesmo código do middleware.
+    return Response({**serialize_user(user), **estado_do_2fa(user, request.session)})
 
 
 # Formatos de imagem aceitos para a foto de perfil (o conteúdo é revalidado
@@ -825,7 +851,14 @@ def user_update(request, pk):
         if 'lock_profile' in data:
             perms.lock_profile = bool(data.get('lock_profile')); fields.append('lock_profile')
         if 'require_two_factor' in data:
-            perms.require_two_factor = bool(data.get('require_two_factor'))
+            novo_valor = bool(data.get('require_two_factor'))
+            # A marca de tempo só se mexe quando o estado MUDA: religar depois de
+            # desligar recomeça a contagem; salvar a tela de novo, com a exigência
+            # já ligada, não pode reiniciá-la e derrubar quem está trabalhando.
+            if novo_valor != perms.require_two_factor:
+                perms.require_two_factor_since = timezone.now() if novo_valor else None
+                fields.append('require_two_factor_since')
+            perms.require_two_factor = novo_valor
             fields.append('require_two_factor')
         perms.save(update_fields=fields)
     # Se virou conta interna (staff/superusuário), deixa de ser usuário de agência →

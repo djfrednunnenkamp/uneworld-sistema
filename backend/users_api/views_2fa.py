@@ -281,6 +281,8 @@ def twofa_login_verify(request):
     # `login()` gira a chave da sessão (anti-fixação) e só agora a pessoa passa a
     # existir como autenticada para o resto da API.
     django_login(request, user)
+    from .views import _marcar_hora_do_login
+    _marcar_hora_do_login(request)
 
     from audit.middleware import get_current_ip
     from audit.models import AuditLog
@@ -296,7 +298,8 @@ def twofa_login_verify(request):
         _auditar(user, 'update',
                  f'Usou um código de recuperação — restam {cfg.recovery_remaining}')
 
-    resposta = serialize_user(user)
+    from .views import estado_do_2fa
+    resposta = {**serialize_user(user), **estado_do_2fa(user, request.session)}
     resposta['used_recovery_code'] = (tipo == 'recuperacao')
     resposta['recovery_remaining'] = cfg.recovery_remaining
     return Response(resposta)

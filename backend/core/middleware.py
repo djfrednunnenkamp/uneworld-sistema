@@ -111,7 +111,8 @@ class TwoFactorRequiredMiddleware:
                     or (request.method == 'GET' and caminho.startswith(self.LIBERADOS_GET)))
         if caminho.startswith('/api/') and not liberado:
             user = getattr(request, 'user', None)
-            if user is not None and user.is_authenticated and self._precisa_configurar(user):
+            if (user is not None and user.is_authenticated
+                    and self.precisa_configurar_agora(user, getattr(request, 'session', None))):
                 from django.http import JsonResponse
                 return JsonResponse({
                     'error': 'Configure a autenticação de dois fatores para usar o sistema.',
@@ -120,19 +121,36 @@ class TwoFactorRequiredMiddleware:
         return self.get_response(request)
 
     @staticmethod
-    def _precisa_configurar(user):
-        """Exigido pelo admin e ainda não ativado.
+    def precisa_configurar_agora(user, session=None):
+        """A pessoa está TRAVADA nesta sessão?
 
-        Uma consulta só, e apenas para quem está sob a exigência — o `select_related`
-        do `request.user` não traz estas tabelas, e não vale pagar duas consultas
-        por request de todo mundo para checar algo que quase ninguém tem ligado.
+        Exigido pelo admin, ainda não configurado — e a sessão começou DEPOIS de
+        a exigência existir. Quem já estava com a conta aberta quando o admin
+        ligou a chave não é derrubado no meio do trabalho: ela é avisada e a
+        trava vale no próximo login. Sessão sem marca de hora é anterior a este
+        recurso; vale a mesma regra (avisa agora, trava depois), e ela expira
+        sozinha pela validade deslizante.
+
+        Uma consulta só, e apenas para quem está sob a exigência — o
+        `select_related` do `request.user` não traz estas tabelas, e não vale
+        pagar consultas por request de todo mundo por algo que quase ninguém tem
+        ligado.
         """
-        from users_api.models import UserPermissions
+        from users_api.models import TwoFactorConfig, UserPermissions
 
-        exigido = (UserPermissions.objects
-                   .filter(user_id=user.pk, require_two_factor=True)
-                   .exists())
-        if not exigido:
+        perms = (UserPermissions.objects
+                 .filter(user_id=user.pk, require_two_factor=True)
+                 .values('require_two_factor_since')
+                 .first())
+        if perms is None:
             return False
-        from users_api.models import TwoFactorConfig
-        return not TwoFactorConfig.objects.filter(user_id=user.pk, is_enabled=True).exists()
+        if TwoFactorConfig.objects.filter(user_id=user.pk, is_enabled=True).exists():
+            return False
+
+        exigido_em = perms['require_two_factor_since']
+        if exigido_em is None:
+            return True          # exigência sem marca: vale desde sempre
+        entrou_em = (session or {}).get('auth_at')
+        if entrou_em is None:
+            return False         # sessão anterior ao recurso: avisa, não trava
+        return entrou_em >= exigido_em.timestamp()

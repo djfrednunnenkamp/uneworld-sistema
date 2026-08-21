@@ -10,12 +10,14 @@ especificação: nada de bypass no código de produção para o teste conseguir
 entrar.
 """
 import time
+from datetime import timedelta
 from unittest.mock import patch
 
 import pyotp
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.test import TestCase
+from django.utils import timezone
 from django.urls import reverse
 from rest_framework.test import APIClient
 
@@ -553,7 +555,9 @@ class ObrigatoriedadeTest(Base2FATest):
         from .models import UserPermissions
         self.perms, _ = UserPermissions.objects.get_or_create(user=self.user)
         self.perms.require_two_factor = True
-        self.perms.save(update_fields=['require_two_factor'])
+        # Exigência antiga (marcada no passado): qualquer login novo já entra travado.
+        self.perms.require_two_factor_since = timezone.now() - timedelta(days=1)
+        self.perms.save(update_fields=['require_two_factor', 'require_two_factor_since'])
 
     def test_login_funciona_mas_o_sistema_fica_travado(self):
         r = self.login()
@@ -619,6 +623,68 @@ class ObrigatoriedadeTest(Base2FATest):
         self.assertFalse(me['two_factor_enabled'])
 
 
+class ExigenciaValeDoProximoLoginTest(Base2FATest):
+    """Ligar a exigência não derruba quem está com a conta aberta.
+
+    A pessoa é avisada e continua trabalhando; a trava passa a valer na próxima
+    vez que ela entrar. Sem isto, um clique do administrador expulsava alguém do
+    meio de um contrato — e o sistema ficava com fama de instável, não de seguro.
+    """
+
+    def travado(self, resposta):
+        try:
+            return bool(resposta.json().get('two_factor_setup_required'))
+        except Exception:
+            return False
+
+    def exigir(self):
+        from django.utils import timezone
+        from .models import UserPermissions
+        perms, _ = UserPermissions.objects.get_or_create(user=self.user)
+        perms.require_two_factor = True
+        perms.require_two_factor_since = timezone.now()
+        perms.save(update_fields=['require_two_factor', 'require_two_factor_since'])
+
+    def test_sessao_ja_aberta_continua_trabalhando(self):
+        self.login()                       # entrou ANTES da exigência
+        self.exigir()
+        self.assertFalse(self.travado(self.client.get(reverse('user-list'))))
+        me = self.client.get(reverse('me'))
+        self.assertEqual(me.status_code, 200)
+        self.assertTrue(me.data['require_two_factor'])     # a tela avisa…
+        self.assertFalse(me.data['two_factor_blocked'])    # …mas não trava
+
+    def test_no_proximo_login_a_trava_vale(self):
+        self.login()
+        self.exigir()
+        self.client.post(reverse('logout'))
+        r = self.login()                   # entrou DEPOIS da exigência
+        self.assertTrue(r.data['two_factor_blocked'])
+        self.assertTrue(self.travado(self.client.get(reverse('user-list'))))
+
+    def test_desligar_e_religar_recomeça_a_contagem(self):
+        from .models import UserPermissions
+        self.exigir()
+        self.login()                       # travado
+        self.assertTrue(self.travado(self.client.get(reverse('user-list'))))
+        # Admin desliga: a marca some e a sessão volta a valer.
+        perms = UserPermissions.objects.get(user=self.user)
+        perms.require_two_factor = False
+        perms.require_two_factor_since = None
+        perms.save(update_fields=['require_two_factor', 'require_two_factor_since'])
+        self.assertFalse(self.travado(self.client.get(reverse('user-list'))))
+
+    def test_quem_configura_no_aviso_deixa_de_ser_cobrado(self):
+        self.login()
+        self.exigir()
+        segredo = self.iniciar_setup()
+        r = self.client.post(reverse('2fa-confirm'), {'code': pyotp.TOTP(segredo).now()}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        me = self.client.get(reverse('me'))
+        self.assertTrue(me.data['two_factor_enabled'])
+        self.assertFalse(me.data['two_factor_blocked'])
+
+
 class BloqueioNaoQuebraATelaTest(Base2FATest):
     """A tela de bloqueio precisa da marca para não parecer página quebrada."""
 
@@ -627,7 +693,8 @@ class BloqueioNaoQuebraATelaTest(Base2FATest):
         from .models import UserPermissions
         perms, _ = UserPermissions.objects.get_or_create(user=self.user)
         perms.require_two_factor = True
-        perms.save(update_fields=['require_two_factor'])
+        perms.require_two_factor_since = timezone.now() - timedelta(days=1)
+        perms.save(update_fields=['require_two_factor', 'require_two_factor_since'])
         self.login()
 
     def test_a_marca_e_o_tema_continuam_carregando(self):

@@ -163,6 +163,17 @@ O QR é desenhado **no navegador** (`qrcode`, já era dependência) a partir da 
 Em **Usuários › editar › Travas do usuário**, o administrador liga *"Exigir
 autenticação de dois fatores"* (`UserPermissions.require_two_factor`).
 
+**Quem já está com o sistema aberto não é derrubado.** A exigência vale **do
+próximo login em diante**: a sessão que existia antes continua valendo e a
+pessoa recebe um aviso (`TwoFactorReminder`, sobre o `ChoiceModal` do sistema)
+com duas saídas — *Configurar agora* ou *Deixar para depois*. Um clique do
+administrador não pode expulsar alguém do meio de um contrato.
+
+Como o servidor sabe a diferença: `require_two_factor_since` guarda quando a
+chave foi ligada, e a sessão guarda `auth_at` (quando nasceu). Trava quando
+`auth_at >= require_two_factor_since`. Sessão sem marca (anterior a este
+recurso) só recebe o aviso — ela expira sozinha pela validade deslizante.
+
 A partir daí, para aquela conta:
 
 1. o login por senha **funciona** — é preciso entrar para poder configurar;
@@ -187,6 +198,7 @@ Dois campos parecidos, significados diferentes — não confundir:
 |---|---|---|
 | `two_factor_required` | resposta do **login** | falta a segunda etapa AGORA (vem com `challenge`) |
 | `require_two_factor` | dados do **usuário** | o admin exige que esta conta configure o 2FA |
+| `two_factor_blocked` | dados do **usuário** | ESTA sessão está travada agora (é o que a tela obedece) |
 | `two_factor_enabled` | dados do **usuário** | já está configurado |
 
 ---
