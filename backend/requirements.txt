@@ -13,6 +13,12 @@ resend==2.30.1
 pycountry==26.2.16
 # Sanitização de HTML rico (cláusulas/roteiros/termos) — anti-XSS (A-12).
 bleach==6.4.0
+# Autenticação em duas etapas (TOTP, RFC 6238) — users_api/twofa.py. Só gera e
+# confere o código; o algoritmo criptográfico não é reimplementado aqui.
+pyotp==2.9.0
+# Fernet (AES-128-CBC + HMAC) para guardar o segredo TOTP cifrado em repouso.
+# Já vinha como dependência transitiva; agora é dependência DIRETA e fica pinada.
+cryptography>=45,<50
 channels==4.3.2
 channels-redis==4.3.0
 daphne==4.2.2

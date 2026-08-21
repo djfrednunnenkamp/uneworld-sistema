@@ -669,3 +669,72 @@ class InviteToken(models.Model):
     @property
     def is_valid(self):
         return not self.used and timezone.now() < self.expires_at
+
+
+class TwoFactorConfig(models.Model):
+    """Autenticação em duas etapas de UM usuário (aplicativo autenticador, TOTP).
+
+    Fica fora de `UserPermissions` de propósito: permissão é o que a pessoa pode
+    fazer, isto é como ela prova quem é. E, sobretudo, esta tabela guarda segredo
+    — ela não pode ser arrastada por serializer genérico de usuário junto com
+    nome e telefone.
+
+    O segredo NUNCA fica em texto: os dois campos abaixo guardam o resultado do
+    Fernet (users_api/twofa.py). O que já foi confirmado e o que ainda está em
+    configuração vivem separados, para que abandonar a configuração no meio não
+    deixe ninguém com 2FA meio ativado.
+    """
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='two_factor',
+                                verbose_name='Usuário')
+    is_enabled = models.BooleanField('Ativado', default=False, db_index=True)
+
+    secret_encrypted = models.TextField('Segredo (cifrado)', blank=True, default='')
+    # Segredo da configuração em andamento: só vira `secret_encrypted` quando o
+    # usuário prova, com um código, que o aplicativo dele está lendo certo.
+    pending_secret_encrypted = models.TextField('Segredo pendente (cifrado)', blank=True, default='')
+    pending_created_at = models.DateTimeField('Pendente desde', null=True, blank=True)
+
+    # Contador da última janela TOTP aceita — trava de reuso do mesmo código.
+    last_totp_counter = models.BigIntegerField('Último contador TOTP', null=True, blank=True)
+    # Versão da chave de criptografia com que o segredo foi gravado. Serve à
+    # rotação: dá para saber o que já foi regravado com a chave nova.
+    key_version = models.PositiveSmallIntegerField('Versão da chave', default=1)
+
+    created_at = models.DateTimeField('Criado em', auto_now_add=True)
+    enabled_at = models.DateTimeField('Ativado em', null=True, blank=True)
+    last_used_at = models.DateTimeField('Último uso', null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Autenticação em duas etapas'
+        verbose_name_plural = 'Autenticações em duas etapas'
+
+    def __str__(self):
+        # Sem nada do segredo aqui: este texto vai para log de auditoria e admin.
+        return f'2FA de {self.user_id} ({"ativo" if self.is_enabled else "inativo"})'
+
+    @property
+    def recovery_remaining(self):
+        return self.recovery_codes.filter(used_at__isnull=True).count()
+
+
+class TwoFactorRecoveryCode(models.Model):
+    """Código de recuperação de uso único (entra no lugar do aplicativo).
+
+    Guardado só como HASH — a lista em texto existe uma única vez, na tela em
+    que foi gerada. `used_at` é o que impede o segundo uso, e é preenchido por
+    UPDATE condicional (twofa.consumir_codigo_recuperacao) para que dois pedidos
+    ao mesmo tempo não gastem o mesmo código duas vezes.
+    """
+    config = models.ForeignKey(TwoFactorConfig, on_delete=models.CASCADE,
+                               related_name='recovery_codes', verbose_name='2FA')
+    code_hash = models.CharField('Hash do código', max_length=255)
+    created_at = models.DateTimeField('Criado em', auto_now_add=True)
+    used_at = models.DateTimeField('Usado em', null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Código de recuperação'
+        verbose_name_plural = 'Códigos de recuperação'
+        ordering = ['id']
+
+    def __str__(self):
+        return f'Código de recuperação #{self.pk} ({"usado" if self.used_at else "disponível"})'

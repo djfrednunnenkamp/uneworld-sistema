@@ -119,6 +119,24 @@ def liberar_email(user, perms):
     perms.save(update_fields=['former_email'])
 
 
+def _two_factor_ligado(u):
+    """O 2FA deste usuário está ativo?
+
+    Usa a relação já carregada quando ela veio no select_related (listagem de
+    usuários — sem isto seria uma consulta por linha). Sem ela, consulta: um
+    `getattr(u, 'two_factor', None)` seco mentiria quando a instância em memória
+    tivesse cacheado a ausência ANTES de o 2FA existir, e o campo diria
+    "desligado" para quem acabou de ativar.
+    """
+    from .models import TwoFactorConfig
+
+    carregado = getattr(getattr(u, '_state', None), 'fields_cache', {}) or {}
+    if 'two_factor' in carregado:
+        cfg = carregado['two_factor']
+        return bool(cfg and cfg.is_enabled)
+    return TwoFactorConfig.objects.filter(user_id=u.pk, is_enabled=True).exists()
+
+
 def serialize_user(u, perms=None, terms=None):
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
@@ -133,6 +151,10 @@ def serialize_user(u, perms=None, terms=None):
         'agencies': ([{'id': am.agency_id, 'name': am.agency.display_name}
                       for am in u.agency_memberships.select_related('agency').all()]
                      if scope is not None else []),
+        # Só o ESTADO do segundo fator (ligado/desligado). Segredo, códigos e
+        # hashes moram em TwoFactorConfig e não passam por aqui — este campo
+        # existe para a tela de Segurança e para o admin saber quem já ativou.
+        'two_factor_enabled': _two_factor_ligado(u),
         # Admin de agência: pode gerenciar os usuários da(s) agência(s) dele.
         'agency_admin_ids': admin_ids,
         'is_agency_admin':  bool(admin_ids),
@@ -238,6 +260,32 @@ def login_view(request):
         return Response({'error': 'E-mail ou senha inválidos.'}, status=400)
     if not user.is_active:
         return Response({'error': 'Usuário desativado.'}, status=400)
+
+    # ── Segunda etapa, quando a conta tem 2FA ativo ──────────────────────────
+    # A senha certa NÃO cria sessão aqui: sai apenas um desafio de vida curta,
+    # que não abre nenhum endpoint. Quem tem 2FA só passa por
+    # users_api/views_2fa.py::twofa_login_verify. O aviso de que existe 2FA vem
+    # DEPOIS da senha conferida — antes disso, a resposta é a mesma para todo
+    # mundo e não conta quem usa segundo fator.
+    from . import twofa as _twofa
+    from .models import TwoFactorConfig
+    cfg = TwoFactorConfig.objects.filter(user=user, is_enabled=True).first()
+    if cfg is not None:
+        try:
+            desafio = _twofa.criar_desafio(user)
+        except Exception:
+            # O desafio mora no cache (Redis). Sem ele, a única saída segura é
+            # NÃO entrar: cair para o login de uma etapa transformaria uma queda
+            # de infraestrutura em 2FA desligado para todo mundo.
+            return Response({'error': 'Não foi possível iniciar a verificação em duas '
+                                      'etapas agora. Tente novamente em instantes.'}, status=503)
+        return Response({
+            'two_factor_required': True,
+            'challenge': desafio,
+            'expires_in': _twofa.DESAFIO_TTL,
+            'recovery_available': cfg.recovery_remaining > 0,
+        })
+
     login(request, user)
 
     from audit.models import AuditLog
@@ -445,7 +493,7 @@ def user_list(request):
     # Carrega de uma vez o que serialize_user consulta por usuário (permissões,
     # perfil/cargo, agências) e os Termos, que valem para todos.
     users = (users
-             .select_related('permissions__profile', 'permissions__job_role')
+             .select_related('permissions__profile', 'permissions__job_role', 'two_factor')
              .prefetch_related('agency_memberships__agency'))
     from config_api.models import TermsAndConditions
     terms = TermsAndConditions.get()

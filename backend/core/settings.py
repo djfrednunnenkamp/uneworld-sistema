@@ -14,6 +14,47 @@ ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1').split(','
 # produção; ligar só quando precisar limpar de vez (ex.: fase de teste).
 ALLOW_HARD_DELETE = config('ALLOW_HARD_DELETE', default=False, cast=bool)
 
+# ── Chave de criptografia do 2FA (segredo do aplicativo autenticador) ─────────
+# O segredo TOTP de cada usuário é gravado cifrado (Fernet). A chave é PRÓPRIA,
+# separada da SECRET_KEY: trocar a SECRET_KEY derruba sessões e assinaturas de
+# tudo, e a chave do segundo fator precisa poder girar sozinha.
+#
+# Gerar uma chave:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+#
+# Rotação sem parada: ponha a chave NOVA na frente, separada por vírgula, e
+# mantenha a antiga até rodar `python manage.py rotate_totp_key`:
+#   TOTP_ENCRYPTION_KEY=<nova>,<antiga>
+#
+# Em produção a ausência da chave DERRUBA o startup de propósito: subir sem ela
+# significaria ou 2FA desligado sem ninguém perceber, ou usuários com 2FA ativo
+# sem conseguir entrar. Em DEBUG, derivamos uma chave de desenvolvimento da
+# SECRET_KEY para o ambiente local funcionar sem configuração extra.
+def _totp_keys():
+    import base64
+    import hashlib
+    from django.core.exceptions import ImproperlyConfigured
+
+    bruto = config('TOTP_ENCRYPTION_KEY', default='')
+    chaves = [k.strip() for k in bruto.split(',') if k.strip()]
+    if chaves:
+        return chaves
+    if DEBUG:
+        # Determinística: reiniciar o servidor de desenvolvimento não pode
+        # invalidar o 2FA que acabou de ser configurado na máquina do dev.
+        derivada = hashlib.sha256(f'totp-dev:{SECRET_KEY}'.encode()).digest()
+        return [base64.urlsafe_b64encode(derivada).decode()]
+    raise ImproperlyConfigured(
+        'TOTP_ENCRYPTION_KEY não configurada. Gere uma chave com: '
+        'python -c "from cryptography.fernet import Fernet; '
+        'print(Fernet.generate_key().decode())" e publique no .env.'
+    )
+
+
+TOTP_ENCRYPTION_KEYS = _totp_keys()
+# Nome que o aplicativo autenticador mostra ao lado da conta.
+TOTP_ISSUER = config('TOTP_ISSUER', default='UneWorld')
+
 INSTALLED_APPS = [
     'daphne',               # deve vir antes de staticfiles para substituir runserver
     'django.contrib.admin',
@@ -319,6 +360,12 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_THROTTLE_RATES': {
         'login': '5/min',
+        # Segunda etapa do login e operações do 2FA. A verificação é mais frouxa
+        # que o login por IP (um escritório inteiro sai pelo mesmo IP e todo
+        # mundo digita o código), mas o desafio em si só aceita 5 erros antes de
+        # ser queimado — o limite duro é por desafio, não por IP.
+        'twofa_verify': '20/min',
+        'twofa_manage': '10/min',
         'password_reset': '5/hour',
         'invite': '10/hour',
         'webhook': '60/min',

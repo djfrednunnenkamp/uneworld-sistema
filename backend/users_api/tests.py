@@ -174,6 +174,21 @@ class SecurityHardeningTest(APITestCase):
         # Não adicionar SECURE_BROWSER_XSS_FILTER (pedido explícito da auditoria).
         self.assertFalse(getattr(settings, 'SECURE_BROWSER_XSS_FILTER', False))
 
+    def test_prod_sem_chave_do_2fa_nao_sobe(self):
+        """Produção sem TOTP_ENCRYPTION_KEY não pode subir.
+
+        Subir assim seria uma das duas coisas, e as duas são ruins: 2FA
+        desligado sem ninguém perceber, ou quem já tem 2FA sem conseguir entrar.
+        Melhor o deploy falhar alto, com a instrução de como gerar a chave.
+        """
+        code = "import django; django.setup()"
+        env = {k: v for k, v in os.environ.items() if k != 'TOTP_ENCRYPTION_KEY'}
+        env.update({'DEBUG': 'False', 'DJANGO_SETTINGS_MODULE': 'core.settings'})
+        proc = subprocess.run([sys.executable, '-c', code], env=env,
+                              cwd=str(settings.BASE_DIR), text=True, capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('TOTP_ENCRYPTION_KEY', proc.stderr)
+
     def test_prod_flags_active_when_debug_false(self):
         """Reimporta as settings com DEBUG=False (subprocesso) e confirma HSTS +
         SSL redirect. Feito fora do processo porque a suíte roda com DEBUG=True."""
@@ -186,7 +201,12 @@ class SecurityHardeningTest(APITestCase):
             "'subs': s.SECURE_HSTS_INCLUDE_SUBDOMAINS,"
             "'preload': s.SECURE_HSTS_PRELOAD}))"
         )
-        env = {**os.environ, 'DEBUG': 'False', 'DJANGO_SETTINGS_MODULE': 'core.settings'}
+        # Com DEBUG=False as settings passam a EXIGIR a chave do 2FA (é o que
+        # impede subir em produção com o segundo fator quebrado). Este teste é
+        # sobre HSTS/SSL, então damos uma chave descartável ao subprocesso.
+        from cryptography.fernet import Fernet
+        env = {**os.environ, 'DEBUG': 'False', 'DJANGO_SETTINGS_MODULE': 'core.settings',
+               'TOTP_ENCRYPTION_KEY': Fernet.generate_key().decode()}
         out = subprocess.check_output(
             [sys.executable, '-c', code], env=env, cwd=str(settings.BASE_DIR), text=True)
         data = json.loads([l for l in out.splitlines() if l.startswith('RESULT:')][0][7:])

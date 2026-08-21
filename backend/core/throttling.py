@@ -45,6 +45,16 @@ class LoginRateThrottle(_IPScopedThrottle):
     scope = 'login'
 
 
+class TwoFactorVerifyRateThrottle(_IPScopedThrottle):
+    """Segunda etapa do login (código do aplicativo ou de recuperação)."""
+    scope = 'twofa_verify'
+
+
+class TwoFactorManageRateThrottle(_IPScopedThrottle):
+    """Ativar, desativar e regerar códigos — mexe na segurança da conta."""
+    scope = 'twofa_manage'
+
+
 class PasswordResetRateThrottle(_IPScopedThrottle):
     scope = 'password_reset'
 
