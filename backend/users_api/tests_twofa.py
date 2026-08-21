@@ -64,6 +64,7 @@ class Base2FATest(TestCase):
         codigos = r.data['recovery_codes']
         self.client.force_authenticate(None)
         self.client.logout()
+        self.segredo_ativo = segredo
         return segredo, codigos
 
 
@@ -531,3 +532,88 @@ class CacheForaDoArTest(Base2FATest):
         self.assertEqual(r.status_code, 503)
         self.assertNotIn('_auth_user_id', self.client.session)
         self.assertEqual(self.client.get(reverse('me')).status_code, 401)
+
+
+class ObrigatoriedadeTest(Base2FATest):
+    """2FA exigido pelo administrador: entra, mas não usa nada até configurar."""
+
+    def travado(self, resposta):
+        """A recusa veio do GATE do 2FA (e não de falta de permissão)?
+
+        Distinguir importa: as duas dão 403, e um teste que só olhasse o número
+        passaria mesmo se o gate não existisse.
+        """
+        try:
+            return bool(resposta.json().get('two_factor_setup_required'))
+        except Exception:
+            return False
+
+    def setUp(self):
+        super().setUp()
+        from .models import UserPermissions
+        self.perms, _ = UserPermissions.objects.get_or_create(user=self.user)
+        self.perms.require_two_factor = True
+        self.perms.save(update_fields=['require_two_factor'])
+
+    def test_login_funciona_mas_o_sistema_fica_travado(self):
+        r = self.login()
+        self.assertEqual(r.status_code, 200)
+        # Entrou (sem 2FA ativo ainda, o login é de uma etapa)...
+        self.assertNotIn('challenge', r.data)
+        self.assertTrue(r.data['require_two_factor'])
+        # ...mas qualquer endpoint do sistema está barrado — pelo GATE, não por
+        # falta de permissão.
+        bloqueado = self.client.get(reverse('user-list'))
+        self.assertEqual(bloqueado.status_code, 403)
+        self.assertTrue(self.travado(bloqueado))
+
+    def test_exigir_2fa_nao_pode_virar_desafio_no_login(self):
+        """Exigir a configuração não é o mesmo que ter segundo fator.
+
+        Os dois estados moram em campos com nomes parecidos, e confundi-los fez
+        a tela de login pedir um código de aplicativo a quem ainda nem tinha
+        aplicativo — um beco sem saída.
+        """
+        r = self.login()
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn('two_factor_required', r.data)   # nada de desafio
+        self.assertNotIn('challenge', r.data)
+        self.assertTrue(r.data['require_two_factor'])     # mas a exigência está lá
+        self.assertFalse(r.data['two_factor_enabled'])
+
+    def test_o_caminho_para_cumprir_a_exigencia_continua_aberto(self):
+        self.login()
+        # Precisa poder se ver, configurar, confirmar e sair.
+        self.assertEqual(self.client.get(reverse('me')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('2fa-status')).status_code, 200)
+        segredo = self.iniciar_setup()
+        r = self.client.post(reverse('2fa-confirm'), {'code': pyotp.TOTP(segredo).now()}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        # Cumprida a exigência, o gate sai da frente (o que sobra é a permissão
+        # normal daquela conta, que este usuário de teste não tem para a lista).
+        self.assertFalse(self.travado(self.client.get(reverse('user-list'))))
+
+    def test_quem_ja_tem_2fa_nao_e_incomodado(self):
+        self.ativar_2fa()
+        desafio = self.login().data['challenge']
+        self.client.post(reverse('login-2fa'),
+                         {'challenge': desafio, 'code': self.codigo_novo(self.segredo_ativo)},
+                         format='json')
+        self.assertEqual(self.client.get(reverse('me')).status_code, 200)
+
+    def test_sem_exigencia_ninguem_e_travado(self):
+        self.perms.require_two_factor = False
+        self.perms.save(update_fields=['require_two_factor'])
+        self.login()
+        self.assertEqual(self.client.get(reverse('me')).status_code, 200)
+        self.assertFalse(self.travado(self.client.get(reverse('user-list'))))
+
+    def test_logout_nunca_fica_preso(self):
+        self.login()
+        self.assertEqual(self.client.post(reverse('logout')).status_code, 200)
+
+    def test_a_exigencia_aparece_no_me_para_o_front_saber(self):
+        self.login()
+        me = self.client.get(reverse('me')).data
+        self.assertTrue(me['require_two_factor'])
+        self.assertFalse(me['two_factor_enabled'])

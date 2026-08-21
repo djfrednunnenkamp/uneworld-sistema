@@ -4,10 +4,9 @@ Segundo fator por **aplicativo autenticador** (TOTP, RFC 6238) — Google
 Authenticator, Microsoft Authenticator, Authy, 1Password, Bitwarden e qualquer
 outro que leia um QR `otpauth://`. **Não há 2FA por SMS.**
 
-O recurso é **opcional e por usuário**: quem não ativa continua entrando como
-sempre. A modelagem já permite exigir 2FA de um perfil no futuro (o estado vive
-em `TwoFactorConfig`, separado do usuário), mas essa obrigatoriedade **não está
-implementada** — ninguém é forçado a ativar.
+O recurso é **opcional por padrão**: quem não ativa continua entrando como
+sempre. Um administrador pode, porém, **exigir** o segundo fator de uma conta
+específica (ver *Exigir 2FA de um usuário* abaixo).
 
 ---
 
@@ -156,6 +155,34 @@ segredo, hashes e códigos não passam por ele.
 
 O QR é desenhado **no navegador** (`qrcode`, já era dependência) a partir da URI
 `otpauth://` — o segredo não passa por serviço de terceiro para virar imagem.
+
+---
+
+## Exigir 2FA de um usuário
+
+Em **Usuários › editar › Travas do usuário**, o administrador liga *"Exigir
+autenticação de dois fatores"* (`UserPermissions.require_two_factor`).
+
+A partir daí, para aquela conta:
+
+1. o login por senha **funciona** — é preciso entrar para poder configurar;
+2. o front mostra a tela **"Proteja a sua conta para continuar"** no lugar do
+   sistema (`TwoFactorGate`), com o assistente de configuração e a opção de sair;
+3. o back **recusa toda chamada de API** com `403` e
+   `two_factor_setup_required: true` (`core.middleware.TwoFactorRequiredMiddleware`).
+   Ficam liberados só `/api/users/me/`, `/api/users/2fa/…`, `/api/users/login/…`
+   e `/api/users/logout/` — o mínimo para cumprir a exigência e para sair;
+4. ao confirmar o código, a exigência está cumprida e o sistema abre.
+
+A trava é do **servidor**: contornar a tela não dá acesso a nada.
+
+Dois campos parecidos, significados diferentes — não confundir:
+
+| Campo | Onde aparece | Significa |
+|---|---|---|
+| `two_factor_required` | resposta do **login** | falta a segunda etapa AGORA (vem com `challenge`) |
+| `require_two_factor` | dados do **usuário** | o admin exige que esta conta configure o 2FA |
+| `two_factor_enabled` | dados do **usuário** | já está configurado |
 
 ---
 

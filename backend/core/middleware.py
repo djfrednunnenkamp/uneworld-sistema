@@ -64,3 +64,64 @@ class SlidingSessionMiddleware:
             if now - session.get('_uw_renewed_at', 0) > self.RENEW_WINDOW:
                 session['_uw_renewed_at'] = now  # marca modified → regrava e renova a expiração
         return response
+
+
+class TwoFactorRequiredMiddleware:
+    """Segundo fator OBRIGATÓRIO: a conta entra, mas não usa o sistema até configurar.
+
+    Quando um administrador marca `require_two_factor` numa conta, a pessoa
+    continua conseguindo fazer login (ela precisa entrar para poder configurar),
+    mas TODA chamada de API é recusada até o 2FA estar ativo. A trava vive aqui,
+    e não só na tela, porque tela se contorna: bastaria chamar o endpoint direto.
+
+    Fica de fora o mínimo necessário para cumprir a exigência e para sair:
+
+      * `/api/users/me/`      — o front precisa saber quem é e o que falta;
+      * `/api/users/2fa/…`    — é onde o 2FA é configurado e confirmado;
+      * `/api/users/login/…`  — inclusive a segunda etapa;
+      * `/api/users/logout/`  — ninguém pode ficar preso dentro da conta;
+      * o que não é `/api/`   — arquivos estáticos, mídia, admin do Django.
+
+    A resposta traz `two_factor_setup_required` para o front distinguir isto de
+    uma falta de permissão comum.
+    """
+
+    LIBERADOS = (
+        '/api/users/me/',
+        '/api/users/2fa/',
+        '/api/users/login/',
+        '/api/users/logout/',
+    )
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        caminho = request.path or ''
+        if caminho.startswith('/api/') and not caminho.startswith(self.LIBERADOS):
+            user = getattr(request, 'user', None)
+            if user is not None and user.is_authenticated and self._precisa_configurar(user):
+                from django.http import JsonResponse
+                return JsonResponse({
+                    'error': 'Configure a autenticação de dois fatores para usar o sistema.',
+                    'two_factor_setup_required': True,
+                }, status=403)
+        return self.get_response(request)
+
+    @staticmethod
+    def _precisa_configurar(user):
+        """Exigido pelo admin e ainda não ativado.
+
+        Uma consulta só, e apenas para quem está sob a exigência — o `select_related`
+        do `request.user` não traz estas tabelas, e não vale pagar duas consultas
+        por request de todo mundo para checar algo que quase ninguém tem ligado.
+        """
+        from users_api.models import UserPermissions
+
+        exigido = (UserPermissions.objects
+                   .filter(user_id=user.pk, require_two_factor=True)
+                   .exists())
+        if not exigido:
+            return False
+        from users_api.models import TwoFactorConfig
+        return not TwoFactorConfig.objects.filter(user_id=user.pk, is_enabled=True).exists()

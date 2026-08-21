@@ -73,6 +73,12 @@ class UserPermissions(models.Model):
     # O admin (com permissão) continua podendo alterar.
     lock_photo   = models.BooleanField('Travar foto do usuário', default=False)
     lock_profile = models.BooleanField('Travar perfil do usuário', default=False)
+    # Segundo fator OBRIGATÓRIO para esta pessoa (decisão do admin). Ligado, ela
+    # entra mas não usa o sistema enquanto não configurar o aplicativo
+    # autenticador — a trava é aplicada no BACK (core.middleware), não só na tela.
+    # Fica aqui, e não em TwoFactorConfig, porque é uma exigência sobre a conta:
+    # vale mesmo para quem nunca abriu a configuração do 2FA.
+    require_two_factor = models.BooleanField('Exigir autenticação de dois fatores', default=False)
 
     # Visão Geral (Dashboard)
     dashboard_view_passengers  = models.BooleanField(default=False)

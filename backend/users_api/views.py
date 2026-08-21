@@ -183,6 +183,11 @@ def serialize_user(u, perms=None, terms=None):
         'avatar_crop':  perms.avatar_crop or {},
         'lock_photo':   perms.lock_photo,
         'lock_profile': perms.lock_profile,
+        # Exigência do admin. O nome é o MESMO que se usa para gravar — e é
+        # diferente do `two_factor_required` que o LOGIN devolve, que significa
+        # outra coisa ("agora falta a segunda etapa"). Dois significados com um
+        # nome só fizeram a tela de login pedir código para quem não tem 2FA.
+        'require_two_factor': bool(perms.require_two_factor),
         'storage_limit_bytes': perms.storage_limit_bytes,
         'is_staff':     u.is_staff,
         'is_superuser': u.is_superuser,
@@ -796,7 +801,8 @@ def user_update(request, pk):
     else:
         get_user_permissions(user).save()
     if (('phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
-            or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data)
+            or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
+            or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
         perms = get_user_permissions(user)
         fields = []
@@ -818,6 +824,9 @@ def user_update(request, pk):
             perms.lock_photo = bool(data.get('lock_photo')); fields.append('lock_photo')
         if 'lock_profile' in data:
             perms.lock_profile = bool(data.get('lock_profile')); fields.append('lock_profile')
+        if 'require_two_factor' in data:
+            perms.require_two_factor = bool(data.get('require_two_factor'))
+            fields.append('require_two_factor')
         perms.save(update_fields=fields)
     # Se virou conta interna (staff/superusuário), deixa de ser usuário de agência →
     # remove os vínculos de agência (senão continuava aparecendo na agência).

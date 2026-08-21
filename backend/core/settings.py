@@ -107,6 +107,9 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # DEPOIS da autenticação: precisa de request.user resolvido para saber se
+    # aquela conta está sob exigência de segundo fator.
+    'core.middleware.TwoFactorRequiredMiddleware',
     'audit.middleware.AuditMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
