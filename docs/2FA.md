@@ -171,7 +171,12 @@ A partir daí, para aquela conta:
 3. o back **recusa toda chamada de API** com `403` e
    `two_factor_setup_required: true` (`core.middleware.TwoFactorRequiredMiddleware`).
    Ficam liberados só `/api/users/me/`, `/api/users/2fa/…`, `/api/users/login/…`
-   e `/api/users/logout/` — o mínimo para cumprir a exigência e para sair;
+   e `/api/users/logout/` — o mínimo para cumprir a exigência e para sair —
+   mais **duas leituras (GET)** de que a própria tela depende:
+   `/api/config/branding/` (logo, favicon, título da aba e cores) e
+   `/api/agenda/preferences/` (tema claro/escuro). Sem elas o aviso de segurança
+   aparecia sem logo e com o tema errado, com cara de página quebrada; ler a
+   identidade visual não é "usar o sistema", e gravar continua barrado;
 4. ao confirmar o código, a exigência está cumprida e o sistema abre.
 
 A trava é do **servidor**: contornar a tela não dá acesso a nada.

@@ -617,3 +617,31 @@ class ObrigatoriedadeTest(Base2FATest):
         me = self.client.get(reverse('me')).data
         self.assertTrue(me['require_two_factor'])
         self.assertFalse(me['two_factor_enabled'])
+
+
+class BloqueioNaoQuebraATelaTest(Base2FATest):
+    """A tela de bloqueio precisa da marca para não parecer página quebrada."""
+
+    def setUp(self):
+        super().setUp()
+        from .models import UserPermissions
+        perms, _ = UserPermissions.objects.get_or_create(user=self.user)
+        perms.require_two_factor = True
+        perms.save(update_fields=['require_two_factor'])
+        self.login()
+
+    def test_a_marca_e_o_tema_continuam_carregando(self):
+        for rota in ('/api/config/branding/', '/api/agenda/preferences/'):
+            r = self.client.get(rota)
+            self.assertNotEqual(r.status_code, 403, f'{rota} não pode ser barrada')
+
+    def test_mas_só_para_ler(self):
+        """Ler a identidade visual não é usar o sistema; gravar seria."""
+        r = self.client.patch('/api/agenda/preferences/', {'theme': 'dark'}, format='json')
+        self.assertEqual(r.status_code, 403)
+        self.assertTrue(r.json().get('two_factor_setup_required'))
+
+    def test_o_resto_do_sistema_segue_barrado(self):
+        r = self.client.get(reverse('user-list'))
+        self.assertEqual(r.status_code, 403)
+        self.assertTrue(r.json().get('two_factor_setup_required'))

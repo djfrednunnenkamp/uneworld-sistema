@@ -93,12 +93,23 @@ class TwoFactorRequiredMiddleware:
         '/api/users/logout/',
     )
 
+    # Leituras que a PRÓPRIA tela de bloqueio precisa para existir direito.
+    # Barrá-las não protegia nada e fazia a tela aparecer sem logo, sem favicon
+    # e sem o tema da pessoa — o aviso de segurança com cara de página quebrada.
+    # Só GET: ler a identidade visual não é "usar o sistema"; gravar seria.
+    LIBERADOS_GET = (
+        '/api/config/branding/',      # logo, favicon, título da aba e cores
+        '/api/agenda/preferences/',   # tema claro/escuro da própria conta
+    )
+
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
         caminho = request.path or ''
-        if caminho.startswith('/api/') and not caminho.startswith(self.LIBERADOS):
+        liberado = (caminho.startswith(self.LIBERADOS)
+                    or (request.method == 'GET' and caminho.startswith(self.LIBERADOS_GET)))
+        if caminho.startswith('/api/') and not liberado:
             user = getattr(request, 'user', None)
             if user is not None and user.is_authenticated and self._precisa_configurar(user):
                 from django.http import JsonResponse
