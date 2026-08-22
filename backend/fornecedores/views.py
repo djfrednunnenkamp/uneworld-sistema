@@ -21,6 +21,7 @@ from .importer import (
     CANON_COLUMNS, CANON_LABELS,
 )
 from .normalize import format_cpf, format_cnpj, CATEGORY_LABELS
+from dashboard.jobs import run_job
 
 VIEW_PERMS = ['fornecedores_view', 'fornecedores_edit', 'fornecedores_create']
 
@@ -115,10 +116,21 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             raw_rows, _mapping = self._read_rows(request)
             if raw_rows is None:
                 return Response({'error': self._read_error}, status=400)
-        try:
-            summary = apply_rows(raw_rows, mode, request.user)
-        except ImportError_ as e:
-            return Response({'error': str(e)}, status=400)
+        usuario = request.user
+        total_linhas = len(raw_rows)
+
+        def tarefa(progress):
+            summary = apply_rows(raw_rows, mode, usuario, progress=progress)
+            self._registrar_evento_de_importacao(summary, filename, mode, usuario)
+            return {'resumo': summary}
+
+        # Mesmo desenho de agências: job no servidor, progresso linha a linha e
+        # o resumo no evento de conclusão. Erro dentro da tarefa vira o evento
+        # de 'error' do job (a resposta já saiu antes de o trabalho começar).
+        job_id = run_job('import_fornecedores', f'Importando {total_linhas} fornecedores', tarefa)
+        return Response({'job_id': job_id, 'total': total_linhas}, status=202)
+
+    def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):
         # Log resumido da importação (o campo-a-campo de cada registro já é
         # auditado pelos signals; aqui fica o evento agregado com o arquivo).
         log_event('upload', model_name='Fornecedor', model_label='Fornecedor',
@@ -129,8 +141,7 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                       'atualizados': summary['updated'], 'ignorados': summary['skipped'],
                       'duplicados': summary['duplicated'], 'erros': summary['errors'],
                   }},
-                  user=request.user)
-        return Response(summary)
+                  user=usuario)
 
     def _read_rows(self, request):
         """Lê as linhas cruas de um upload (multipart 'file') ou de {rows:[...]}.

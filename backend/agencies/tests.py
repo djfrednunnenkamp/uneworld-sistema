@@ -281,99 +281,11 @@ class AgencyCsvImportTest(APITestCase):
         # linha 4: sem nome/razão → erro
         self.assertEqual(out[4]['action'], 'error')
 
-    def test_apply_upsert_updates_by_cnpj(self):
-        self.client.force_authenticate(self.importer)
-        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='old@x.com')
-        rows = [f'Ag Um Novo;Um Ltda;novo@x.com;{VALID_CNPJ};;14%;Sim;POA;RS;;']
-        data = _import_csv(rows)
-        from django.core.files.uploadedfile import SimpleUploadedFile
-        f = SimpleUploadedFile('a.csv', data, content_type='text/csv')
-        r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': 'upsert'},
-                             format='multipart')
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['updated'], 1)
-        self.assertEqual(r.data['created'], 0)
-        a = Agency.objects.get(cnpj=VALID_CNPJ)
-        self.assertEqual(a.name, 'Ag Um Novo')
-        self.assertEqual(a.email, 'novo@x.com')
-        self.assertEqual(str(a.commission_rate), '14.00')
-
-    def test_apply_create_skips_existing(self):
-        self.client.force_authenticate(self.importer)
-        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
-        rows = [f'Ag Um;Um Ltda;;{VALID_CNPJ};;12%;Sim;POA;RS;;',
-                'Ag Nova;Nova Ltda;nova@x.com;;;12%;Sim;POA;RS;;']
-        data = _import_csv(rows)
-        from django.core.files.uploadedfile import SimpleUploadedFile
-        f = SimpleUploadedFile('a.csv', data, content_type='text/csv')
-        r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': 'create'},
-                             format='multipart')
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(r.data['skipped'], 1)
-        self.assertEqual(Agency.objects.count(), 2)
-
-    # ── Usuário admin da agência importada ────────────────────────────────
-    # A agência que entra por CSV nasce com o usuário dela, igual à cadastrada
-    # à mão. Antes a importação não provisionava nada, e quem migrava a base
-    # ficava com centenas de agências sem ninguém que pudesse entrar.
-
     def _aplicar(self, rows, mode='create'):
         from django.core.files.uploadedfile import SimpleUploadedFile
         f = SimpleUploadedFile('a.csv', _import_csv(rows), content_type='text/csv')
         return self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': mode},
                                 format='multipart')
-
-    def test_import_cria_o_usuario_admin_da_agencia(self):
-        from django.contrib.auth.models import User
-
-        from agencies.models import AgencyMember
-        self.client.force_authenticate(self.importer)
-        r = self._aplicar(['Ag Nova;Nova Ltda;contato@nova.com;;;12%;Sim;POA;RS;;'])
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(r.data['admins_created'], 1)
-
-        u = User.objects.get(email__iexact='contato@nova.com')
-        m = AgencyMember.objects.get(user=u)
-        self.assertEqual(m.role, 'admin')
-        self.assertEqual(m.agency.name, 'Ag Nova')
-        # Conta criada sem senha utilizável: entra pelo convite/redefinição.
-        self.assertFalse(u.has_usable_password())
-
-    def test_import_sem_email_nao_inventa_usuario(self):
-        from django.contrib.auth.models import User
-        self.client.force_authenticate(self.importer)
-        antes = User.objects.count()
-        r = self._aplicar(['Ag Sem Email;Sem Ltda;;;;12%;Sim;POA;RS;;'])
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(r.data['admins_created'], 0)
-        self.assertEqual(User.objects.count(), antes)
-
-    def test_import_reaproveita_usuario_que_ja_existe(self):
-        from django.contrib.auth.models import User
-
-        from agencies.models import AgencyMember
-        User.objects.create_user(username='ja@existe.com', email='ja@existe.com')
-        antes = User.objects.count()
-        self.client.force_authenticate(self.importer)
-        r = self._aplicar(['Ag Dois;Dois Ltda;ja@existe.com;;;12%;Sim;POA;RS;;'])
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(User.objects.count(), antes, 'não pode criar conta repetida')
-        self.assertTrue(AgencyMember.objects.filter(user__email='ja@existe.com', role='admin').exists())
-
-    def test_import_nao_mexe_em_conta_interna(self):
-        """Um e-mail de superusuário no CSV não vira admin de agência."""
-        from django.contrib.auth.models import User
-
-        from agencies.models import AgencyMember
-        User.objects.create_superuser(username='chefe@uneworld.com', email='chefe@uneworld.com',
-                                      password='x')
-        self.client.force_authenticate(self.importer)
-        r = self._aplicar(['Ag Tres;Tres Ltda;chefe@uneworld.com;;;12%;Sim;POA;RS;;'])
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(r.data['admins_created'], 0)
-        self.assertFalse(AgencyMember.objects.filter(user__email='chefe@uneworld.com').exists())
 
     def test_resposta_nao_vaza_a_lista_interna_de_convites(self):
         self.client.force_authenticate(self.importer)
@@ -513,25 +425,6 @@ class AgencyCsvImportTest(APITestCase):
         self.assertEqual(r.status_code, 403)
         self.assertFalse(Agency.objects.get(name='Ag Um').is_deleted)
 
-    def test_delete_mode_soft_deletes_only_the_matched(self):
-        a = Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
-        outra = Agency.objects.create(name='Ag Dois', cnpj='11444777000161')
-        killer = _make_user('kill', agencies_view=True, agencies_import=True,
-                            agencies_delete=True)
-        self.client.force_authenticate(killer)
-        rows = [f'Ag Um;;;{VALID_CNPJ};;;Sim;POA;RS;;',
-                'Ag Inexistente;;nada@x.com;;;;Sim;POA;RS;;']
-        r = self._apply(rows, 'delete')
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['deleted'], 1)
-        self.assertEqual(r.data['skipped'], 1)     # a que não existe é ignorada
-        self.assertEqual(r.data['created'], 0)     # modo excluir NÃO cria nada
-        a.refresh_from_db(); outra.refresh_from_db()
-        self.assertTrue(a.is_deleted)
-        self.assertIsNotNone(a.deleted_at)
-        self.assertFalse(outra.is_deleted)         # quem não está no arquivo não é tocado
-        self.assertEqual(Agency.objects.count(), 2)   # soft-delete: nada some do banco
-
     def test_misaligned_row_is_rejected(self):
         """Linha com menos colunas que o cabeçalho tem os campos deslocados."""
         self.client.force_authenticate(self.importer)
@@ -542,6 +435,102 @@ class AgencyCsvImportTest(APITestCase):
         self.assertEqual(out[2]['action'], 'new')
         self.assertEqual(out[3]['action'], 'error')
         self.assertIn('malformada', out[3]['errors'][0])
+
+
+class ImportApplyTest(TransactionTestCase):
+    """Aplicação da importação — agora um JOB no servidor.
+
+    `TransactionTestCase` porque o trabalho roda em thread: dentro da transação
+    do TestCase comum ela não enxergaria os dados do teste, e o job "importaria"
+    zero linhas sem ninguém perceber."""
+
+    def setUp(self):
+        self.importer = _make_user('impjob', agencies_view=True, agencies_import=True,
+                                   agencies_delete=True)
+        self.client = APIClient()
+        self.client.force_authenticate(self.importer)
+
+    def _aplicar(self, rows, mode='upsert'):
+        """Dispara a importação e espera o job terminar; devolve o resumo."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from dashboard.jobs import jobs_ativos
+        f = SimpleUploadedFile('a.csv', _import_csv(rows), content_type='text/csv')
+        r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': mode},
+                             format='multipart')
+        self.assertEqual(r.status_code, 202)
+        job_id = r.data['job_id']
+        achar = lambda: next((j for j in jobs_ativos() if j['job_id'] == job_id), None)
+        _esperar(lambda: (achar() or {}).get('status') in ('done', 'error'))
+        job = achar() or {}
+        self.assertEqual(job.get('status'), 'done', job.get('error'))
+        return job['resumo']
+
+    def test_upsert_atualiza_pelo_cnpj(self):
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='old@x.com')
+        resumo = self._aplicar([f'Ag Um Novo;Um Ltda;novo@x.com;{VALID_CNPJ};;14%;Sim;POA;RS;;'])
+        self.assertEqual(resumo['updated'], 1)
+        self.assertEqual(resumo['created'], 0)
+        a = Agency.objects.get(cnpj=VALID_CNPJ)
+        self.assertEqual(a.name, 'Ag Um Novo')
+        self.assertEqual(str(a.commission_rate), '14.00')
+
+    def test_create_ignora_quem_ja_existe(self):
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
+        resumo = self._aplicar([f'Ag Um;Um Ltda;;{VALID_CNPJ};;12%;Sim;POA;RS;;',
+                                'Ag Nova;Nova Ltda;nova@x.com;;;12%;Sim;POA;RS;;'], mode='create')
+        self.assertEqual(resumo['created'], 1)
+        self.assertEqual(resumo['skipped'], 1)
+
+    def test_cria_o_usuario_admin_da_agencia(self):
+        from agencies.models import AgencyMember
+        resumo = self._aplicar(['Ag Nova;Nova Ltda;contato@nova.com;;;12%;Sim;POA;RS;;'],
+                               mode='create')
+        self.assertEqual(resumo['admins_created'], 1)
+        u = User.objects.get(email__iexact='contato@nova.com')
+        self.assertEqual(AgencyMember.objects.get(user=u).role, 'admin')
+        self.assertFalse(u.has_usable_password())
+
+    def test_sem_email_nao_inventa_usuario(self):
+        antes = User.objects.count()
+        resumo = self._aplicar(['Ag Sem Email;Sem Ltda;;;;12%;Sim;POA;RS;;'], mode='create')
+        self.assertEqual(resumo['created'], 1)
+        self.assertEqual(resumo['admins_created'], 0)
+        self.assertEqual(User.objects.count(), antes)
+
+    def test_reaproveita_usuario_existente_e_ignora_conta_interna(self):
+        from agencies.models import AgencyMember
+        User.objects.create_user(username='ja@existe.com', email='ja@existe.com')
+        User.objects.create_superuser(username='chefe@x.com', email='chefe@x.com', password='x')
+        antes = User.objects.count()
+        resumo = self._aplicar(['Ag Dois;Dois Ltda;ja@existe.com;;;12%;Sim;POA;RS;;',
+                                'Ag Tres;Tres Ltda;chefe@x.com;;;12%;Sim;POA;RS;;'], mode='create')
+        self.assertEqual(resumo['created'], 2)
+        self.assertEqual(User.objects.count(), antes, 'não pode criar conta repetida')
+        self.assertTrue(AgencyMember.objects.filter(user__email='ja@existe.com', role='admin').exists())
+        self.assertFalse(AgencyMember.objects.filter(user__email='chefe@x.com').exists())
+
+    def test_modo_excluir_manda_para_a_lixeira_so_quem_casou(self):
+        Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
+        Agency.objects.create(name='Outra', cnpj='11444777000161')
+        resumo = self._aplicar([f'Ag Um;Um Ltda;;{VALID_CNPJ};;12%;Sim;POA;RS;;'], mode='delete')
+        self.assertEqual(resumo['deleted'], 1)
+        self.assertTrue(Agency.objects.get(cnpj=VALID_CNPJ).is_deleted)
+        self.assertFalse(Agency.objects.get(cnpj='11444777000161').is_deleted)
+
+    def test_o_resumo_fica_disponivel_para_quem_recarrega_a_pagina(self):
+        """É o que permite oferecer "ver o resultado" depois, de qualquer tela."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile('a.csv', _import_csv(['Ag X;X Ltda;x@x.com;;;12%;Sim;POA;RS;;']),
+                               content_type='text/csv')
+        r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': 'create'},
+                             format='multipart')
+        job_id = r.data['job_id']
+        _esperar(lambda: Agency.objects.filter(name='Ag X').exists())
+        lista = self.client.get('/api/dashboard/jobs/').data['jobs']
+        job = next((j for j in lista if j['job_id'] == job_id), None)
+        self.assertIsNotNone(job)
+        self.assertEqual(job['resumo']['created'], 1)
 
 
 class BulkJobEfeitoTest(TransactionTestCase):

@@ -243,7 +243,7 @@ def analyze_rows(raw_rows):
 
 
 @transaction.atomic
-def apply_rows(raw_rows, mode, user):
+def apply_rows(raw_rows, mode, user, progress=None):
     """Aplica a importação. mode ∈ {'create','upsert'}:
       - create → cria só os novos (ignora existentes)
       - upsert → cria novos e atualiza os que casaram por identificador forte
@@ -258,7 +258,15 @@ def apply_rows(raw_rows, mode, user):
     editable = {'name', 'status', 'category', 'person_type', 'airline_abbr', 'city', 'country',
                 'cpf', 'cnpj', 'company_name', 'supplier_network'}
 
-    for r in results:
+    # `progress` existe para a barra da lateral: sem ela, a tela só conseguia
+    # medir o ENVIO das linhas (que é instantâneo) e ficava em 100% durante todo
+    # o trabalho de verdade, que é este laço.
+    if progress:
+        progress(0, len(results) or 1)
+
+    for indice, r in enumerate(results, start=1):
+        if progress and (indice % 20 == 0 or indice == len(results)):
+            progress(indice, len(results))
         n, action = r['normalized'], r['action']
         if action == 'error':
             summary['errors'] += 1

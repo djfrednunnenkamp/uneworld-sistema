@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from audit.tracking import log_event
 from core.pagination import StandardResultsPagination
+from dashboard.jobs import run_job
 from core.soft_delete import SoftDeleteViewSetMixin
 from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
@@ -326,7 +327,16 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
 
     @action(detail=False, methods=['post'], url_path='import/apply')
     def import_apply(self, request):
-        """Aplicação transacional da importação (create|upsert|delete)."""
+        """Aplica a importação (create|upsert|delete) como JOB no servidor.
+
+        Antes era uma requisição só, e a tela media o ENVIO das linhas — que é
+        instantâneo. A barra ia a 100% e ficava lá durante todo o trabalho de
+        verdade, sem contar nada; e quem recarregasse a página perdia o
+        acompanhamento. Agora o progresso é contado linha a linha (ver
+        importer.apply_rows) e o resumo volta no evento de conclusão do job,
+        que é o que a tela usa para oferecer "ver o resultado" no fim.
+
+        A gravação continua transacional: erro geral desfaz tudo."""
         mode = (request.data.get('mode') or 'upsert').strip()
         if mode not in ('create', 'upsert', 'delete'):
             mode = 'upsert'
@@ -342,20 +352,29 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
             raw_rows, _mapping = self._read_rows(request)   # aceita re-upload do arquivo
             if raw_rows is None:
                 return Response({'error': self._read_error}, status=400)
-        try:
-            summary = apply_rows(raw_rows, mode, request.user)
-        except ImportError_ as e:
-            return Response({'error': str(e)}, status=400)
+        usuario = request.user
+        total_linhas = len(raw_rows)
+        verbo = 'Excluindo' if mode == 'delete' else 'Importando'
 
-        # Convites dos admins provisionados na importação. Saem AQUI, com a
-        # transação já fechada, e numa thread: são envios SMTP, um por agência —
-        # dentro da transação (ou mesmo na requisição) mil agências deixariam o
-        # banco travado e a tela pendurada durante todos eles. Falha de envio não
-        # desfaz nada: a conta existe e o convite pode ser reenviado pela tela de
-        # Usuários.
-        novos_admins = summary.pop('_admins_novos', [])
-        if novos_admins:
-            self._enviar_convites_em_segundo_plano(novos_admins, request.user)
+        def tarefa(progress):
+            summary = apply_rows(raw_rows, mode, usuario, progress=progress)
+            # Convites dos admins provisionados na importação: envios SMTP, um
+            # por agência. Ficam fora da transação (que já fechou) e numa thread
+            # à parte — dentro dela, mil agências deixariam o banco preso
+            # durante todos os envios. Falha de envio não desfaz nada.
+            novos_admins = summary.pop('_admins_novos', [])
+            if novos_admins:
+                self._enviar_convites_em_segundo_plano(novos_admins, usuario)
+            self._registrar_evento_de_importacao(summary, filename, mode, usuario)
+            return {'resumo': summary}
+
+        # Um erro dentro da tarefa (CSV inválido, por exemplo) vira o evento de
+        # 'error' do job, com a mensagem — não dá mais para devolvê-lo aqui,
+        # porque a resposta sai antes de o trabalho começar.
+        job_id = run_job('import_agencies', f'{verbo} {total_linhas} agências', tarefa)
+        return Response({'job_id': job_id, 'total': total_linhas}, status=202)
+
+    def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):
         # Evento agregado da importação (cada agência já é auditada pelos signals).
         log_event('upload', model_name='Agency', model_label='Agência',
                   object_repr=filename or 'Importação de agências',
@@ -366,8 +385,7 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                       'ignoradas': summary['skipped'],
                       'duplicadas': summary['duplicated'], 'erros': summary['errors'],
                   }},
-                  user=request.user)
-        return Response(summary)
+                  user=usuario)
 
     @staticmethod
     def _enviar_convites_em_segundo_plano(user_ids, actor):
