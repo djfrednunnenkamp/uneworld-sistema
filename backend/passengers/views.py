@@ -14,6 +14,12 @@ from users_api.permissions import RequirePermission, has_any_perm
 from .models import Passenger, PassengerDocument
 from .serializers import PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer
 from core.search import AccentInsensitiveSearchFilter
+from core.csv_import import ImportError_
+from dashboard.jobs import run_job
+from audit.tracking import log_event
+from .importer import (
+    CANON_COLUMNS, analyze_rows, apply_rows, escrever_csv, ler_csv,
+)
 
 VIEW_PERMS = ('passengers_view_basic', 'passengers_view_full')
 
@@ -105,6 +111,10 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         if self.action in ('check_cpf', 'active'):
             # Endpoints utilitários de leitura usados durante o fluxo de criação/edição
             return [RequirePermission(*VIEW_PERMS, 'passengers_edit')()]
+        if self.action in ('import_analyze', 'import_apply', 'template'):
+            return [RequirePermission('passengers_import')()]
+        if self.action == 'export':
+            return [RequirePermission('passengers_export')()]
         if self.action in ('guides', 'guide_trips'):
             return [RequirePermission('guides_view')()]
         if self.action in ('list', 'retrieve', 'agencies'):
@@ -113,6 +123,110 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             # (CPF, RG, nascimento…) continuam mascarados pelo SensitiveFieldsMixin.
             return [RequirePermission(*VIEW_PERMS, 'contracts_view', 'contracts_edit')()]
         return super().get_permissions()
+
+    # ── Importação e exportação por CSV ───────────────────────────────────
+    # Mesmo fluxo de agências: analisar (sem gravar) → prévia na tela → aplicar
+    # como job no servidor, com progresso e resumo no fim.
+
+    @action(detail=False, methods=['post'], url_path='import/analyze',
+            parser_classes=[MultiPartParser, FormParser])
+    def import_analyze(self, request):
+        """Lê o arquivo e diz o que vai acontecer com cada linha. NÃO grava."""
+        f = request.FILES.get('file')
+        if f is None:
+            return Response({'error': 'Envie o arquivo em "file".'}, status=400)
+        try:
+            rows, mapping = ler_csv(f.read())
+        except ImportError_ as e:
+            return Response({'error': str(e)}, status=400)
+        results, counts = analyze_rows(rows)
+        return Response({'mapping': mapping, 'columns': CANON_COLUMNS,
+                         'summary': counts, 'rows': results})
+
+    @action(detail=False, methods=['post'], url_path='import/apply')
+    def import_apply(self, request):
+        """Aplica a importação como JOB no servidor (progresso linha a linha)."""
+        mode = (request.data.get('mode') or 'upsert').strip()
+        if mode not in ('create', 'upsert', 'all', 'delete'):
+            mode = 'upsert'
+        # Os modos que apagam exigem a MESMA permissão do botão de excluir da
+        # lista: sem isso, quem só pode importar esvaziaria a base por um CSV.
+        if mode in ('delete', 'all') and not has_any_perm(request.user, 'passengers_delete'):
+            return Response(
+                {'error': 'Você não tem permissão para excluir passageiros.'}, status=403)
+
+        raw_rows = request.data.get('rows')
+        filename = (request.data.get('filename') or '').strip()
+        if not isinstance(raw_rows, list) or not raw_rows:
+            f = request.FILES.get('file')
+            if f is None:
+                return Response({'error': 'Nada para importar.'}, status=400)
+            try:
+                raw_rows, _mapping = ler_csv(f.read())
+            except ImportError_ as e:
+                return Response({'error': str(e)}, status=400)
+
+        usuario = request.user
+        total_linhas = len(raw_rows)
+        verbo = 'Excluindo' if mode == 'delete' else 'Importando'
+
+        def tarefa(progress):
+            summary = apply_rows(raw_rows, mode, usuario, progress=progress)
+            self._registrar_evento_de_importacao(summary, filename, mode, usuario)
+            return {'resumo': summary}
+
+        job_id = run_job('import_passengers', f'{verbo} {total_linhas} passageiros', tarefa,
+                         scope='stats')
+        return Response({'job_id': job_id, 'total': total_linhas}, status=202)
+
+    def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):
+        # Evento agregado (cada passageiro já é auditado pelos signals).
+        log_event('upload', model_name='Passenger', model_label='Passageiro',
+                  object_repr=filename or 'Importação de passageiros',
+                  changes={'importacao': {
+                      'arquivo': filename, 'modo': mode,
+                      'total': summary['total'], 'criados': summary['created'],
+                      'atualizados': summary['updated'], 'excluidos': summary['deleted'],
+                      'ignorados': summary['skipped'],
+                      'duplicados': summary['duplicated'], 'erros': summary['errors'],
+                  }},
+                  user=usuario)
+
+    @action(detail=False, methods=['get'], url_path='export')
+    def export(self, request):
+        """Exporta os passageiros em CSV — no MESMO formato do modelo de
+        importação, para o arquivo exportado poder voltar sem edição."""
+        qs = self.filter_queryset(self.get_queryset())
+        ids = request.query_params.get('ids')
+        if ids:
+            id_list = [int(x) for x in ids.split(',') if x.strip().isdigit()]
+            qs = qs.filter(id__in=id_list)
+        # `chunk_size` porque o queryset da tela vem com prefetch de agências;
+        # sem ele o Django recusa o iterator (e carregar tudo de uma vez com
+        # milhares de passageiros seria pior).
+        conteudo = escrever_csv(qs.iterator(chunk_size=500))
+        resp = Response(conteudo, content_type='text/csv; charset=utf-8')
+        resp['Content-Disposition'] = 'attachment; filename="passageiros.csv"'
+        # BOM: sem ele o Excel abre os acentos errados.
+        resp.content = '\ufeff'.encode('utf-8') + conteudo.encode('utf-8')
+        return resp
+
+    @action(detail=False, methods=['get'], url_path='template')
+    def template(self, request):
+        """Modelo de importação: cabeçalhos + uma linha de exemplo."""
+        import csv as _csv
+        import io as _io
+        buf = _io.StringIO()
+        w = _csv.writer(buf, delimiter=';')
+        w.writerow([rotulo for _c, rotulo in CANON_COLUMNS])
+        w.writerow(['EXEMPLO — apague esta linha', 'maria@exemplo.com', '123.456.789-09', '',
+                    '31/12/1980', 'Feminino', 'Professora', 'BRASILEIRA', 'Não',
+                    '(51) 3333-4444', '(51) 99999-8888', '', '', ''])
+        conteudo = buf.getvalue()
+        resp = Response(conteudo, content_type='text/csv; charset=utf-8')
+        resp['Content-Disposition'] = 'attachment; filename="modelo_passageiros.csv"'
+        resp.content = '\ufeff'.encode('utf-8') + conteudo.encode('utf-8')
+        return resp
 
     @action(detail=True, methods=['get'], url_path='guide-trips')
     def guide_trips(self, request, pk=None):

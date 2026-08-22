@@ -99,6 +99,8 @@ class UserPermissions(models.Model):
     passengers_download_docs = models.BooleanField(default=False)
     passengers_upload_docs   = models.BooleanField(default=False)
     passengers_view_logs     = models.BooleanField(default=False)
+    passengers_import        = models.BooleanField(default=False)
+    passengers_export        = models.BooleanField(default=False)
 
     # Listas de Passageiros
     lists_view       = models.BooleanField(default=False)
