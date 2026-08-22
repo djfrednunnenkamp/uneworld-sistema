@@ -571,6 +571,9 @@ EDITABLE = [
 ]
 
 
+from .provisioning import ensure_agency_admin_user
+
+
 @transaction.atomic
 def apply_rows(raw_rows, mode, user):
     """Aplica a importação. mode ∈ {'create','upsert','delete'}:
@@ -581,12 +584,20 @@ def apply_rows(raw_rows, mode, user):
 
     Transacional: erro geral desfaz tudo. Linhas com erro são puladas. Cada
     gravação passa pelo save() normal → auditada automaticamente (origem CSV
-    via header X-Audit-Source). Importação NÃO provisiona usuário admin da
-    agência (isso é só do fluxo de cadastro manual). Retorna o resumo.
+    via header X-Audit-Source). Retorna o resumo.
+
+    Agência criada aqui provisiona o usuário admin dela, igual ao cadastro
+    manual — mesma função, mesmas regras (precisa de e-mail, não mexe em conta
+    interna, não duplica quem já tem membro). O que muda é o CONVITE: ele não
+    é enviado aqui dentro. São e-mails de verdade, e mandar um por agência
+    dentro da transação deixaria o banco travado durante todos os envios. Os
+    usuários criados voltam em `_admins_novos` para quem chamou mandar os
+    convites depois, já com a transação fechada.
     """
     results, _counts = analyze_rows(raw_rows)
     summary = {'total': len(results), 'created': 0, 'updated': 0, 'deleted': 0,
-               'skipped': 0, 'duplicated': 0, 'errors': 0, 'error_rows': []}
+               'skipped': 0, 'duplicated': 0, 'errors': 0, 'error_rows': [],
+               'admins_created': 0, '_admins_novos': []}
 
     for r in results:
         n, action = r['normalized'], r['action']
@@ -644,5 +655,13 @@ def apply_rows(raw_rows, mode, user):
         summary['created'] += 1
         if action == 'duplicate':
             summary['duplicated'] += 1
+
+        # Mesmo provisionamento do cadastro manual: a agência importada já nasce
+        # com o usuário admin dela. Sem e-mail na linha, não há o que criar —
+        # a própria função ignora esse caso, como no cadastro manual.
+        admin = ensure_agency_admin_user(obj, user, enviar_convite=False)
+        if admin is not None:
+            summary['admins_created'] += 1
+            summary['_admins_novos'].append(admin.pk)
 
     return summary

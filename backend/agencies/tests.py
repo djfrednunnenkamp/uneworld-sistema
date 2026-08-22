@@ -301,6 +301,73 @@ class AgencyCsvImportTest(APITestCase):
         self.assertEqual(r.data['skipped'], 1)
         self.assertEqual(Agency.objects.count(), 2)
 
+    # ── Usuário admin da agência importada ────────────────────────────────
+    # A agência que entra por CSV nasce com o usuário dela, igual à cadastrada
+    # à mão. Antes a importação não provisionava nada, e quem migrava a base
+    # ficava com centenas de agências sem ninguém que pudesse entrar.
+
+    def _aplicar(self, rows, mode='create'):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile('a.csv', _import_csv(rows), content_type='text/csv')
+        return self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': mode},
+                                format='multipart')
+
+    def test_import_cria_o_usuario_admin_da_agencia(self):
+        from django.contrib.auth.models import User
+
+        from agencies.models import AgencyMember
+        self.client.force_authenticate(self.importer)
+        r = self._aplicar(['Ag Nova;Nova Ltda;contato@nova.com;;;12%;Sim;POA;RS;;'])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['created'], 1)
+        self.assertEqual(r.data['admins_created'], 1)
+
+        u = User.objects.get(email__iexact='contato@nova.com')
+        m = AgencyMember.objects.get(user=u)
+        self.assertEqual(m.role, 'admin')
+        self.assertEqual(m.agency.name, 'Ag Nova')
+        # Conta criada sem senha utilizável: entra pelo convite/redefinição.
+        self.assertFalse(u.has_usable_password())
+
+    def test_import_sem_email_nao_inventa_usuario(self):
+        from django.contrib.auth.models import User
+        self.client.force_authenticate(self.importer)
+        antes = User.objects.count()
+        r = self._aplicar(['Ag Sem Email;Sem Ltda;;;;12%;Sim;POA;RS;;'])
+        self.assertEqual(r.data['created'], 1)
+        self.assertEqual(r.data['admins_created'], 0)
+        self.assertEqual(User.objects.count(), antes)
+
+    def test_import_reaproveita_usuario_que_ja_existe(self):
+        from django.contrib.auth.models import User
+
+        from agencies.models import AgencyMember
+        User.objects.create_user(username='ja@existe.com', email='ja@existe.com')
+        antes = User.objects.count()
+        self.client.force_authenticate(self.importer)
+        r = self._aplicar(['Ag Dois;Dois Ltda;ja@existe.com;;;12%;Sim;POA;RS;;'])
+        self.assertEqual(r.data['created'], 1)
+        self.assertEqual(User.objects.count(), antes, 'não pode criar conta repetida')
+        self.assertTrue(AgencyMember.objects.filter(user__email='ja@existe.com', role='admin').exists())
+
+    def test_import_nao_mexe_em_conta_interna(self):
+        """Um e-mail de superusuário no CSV não vira admin de agência."""
+        from django.contrib.auth.models import User
+
+        from agencies.models import AgencyMember
+        User.objects.create_superuser(username='chefe@uneworld.com', email='chefe@uneworld.com',
+                                      password='x')
+        self.client.force_authenticate(self.importer)
+        r = self._aplicar(['Ag Tres;Tres Ltda;chefe@uneworld.com;;;12%;Sim;POA;RS;;'])
+        self.assertEqual(r.data['created'], 1)
+        self.assertEqual(r.data['admins_created'], 0)
+        self.assertFalse(AgencyMember.objects.filter(user__email='chefe@uneworld.com').exists())
+
+    def test_resposta_nao_vaza_a_lista_interna_de_convites(self):
+        self.client.force_authenticate(self.importer)
+        r = self._aplicar(['Ag Quatro;Quatro Ltda;quatro@x.com;;;12%;Sim;POA;RS;;'])
+        self.assertNotIn('_admins_novos', r.data)
+
     def test_export_requires_permission_and_roundtrips(self):
         Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='um@x.com',
                               city='Porto Alegre', state='RS')

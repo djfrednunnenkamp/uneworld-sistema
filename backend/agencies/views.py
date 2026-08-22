@@ -346,6 +346,16 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
             summary = apply_rows(raw_rows, mode, request.user)
         except ImportError_ as e:
             return Response({'error': str(e)}, status=400)
+
+        # Convites dos admins provisionados na importação. Saem AQUI, com a
+        # transação já fechada, e numa thread: são envios SMTP, um por agência —
+        # dentro da transação (ou mesmo na requisição) mil agências deixariam o
+        # banco travado e a tela pendurada durante todos eles. Falha de envio não
+        # desfaz nada: a conta existe e o convite pode ser reenviado pela tela de
+        # Usuários.
+        novos_admins = summary.pop('_admins_novos', [])
+        if novos_admins:
+            self._enviar_convites_em_segundo_plano(novos_admins, request.user)
         # Evento agregado da importação (cada agência já é auditada pelos signals).
         log_event('upload', model_name='Agency', model_label='Agência',
                   object_repr=filename or 'Importação de agências',
@@ -358,6 +368,27 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                   }},
                   user=request.user)
         return Response(summary)
+
+    @staticmethod
+    def _enviar_convites_em_segundo_plano(user_ids, actor):
+        """Manda os convites de senha fora da requisição (ver import_apply)."""
+        import threading
+
+        from django.contrib.auth.models import User
+        from django.db import connection
+
+        from .provisioning import enviar_convite_admin
+
+        def _worker():
+            try:
+                for u in User.objects.filter(pk__in=user_ids):
+                    enviar_convite_admin(u, actor)
+            finally:
+                # Thread própria = conexão própria com o banco; sem fechar, ela
+                # ficaria aberta para sempre.
+                connection.close()
+
+        threading.Thread(target=_worker, daemon=True, name='convites-import').start()
 
     def _read_rows(self, request):
         """Lê as linhas cruas de um upload (multipart 'file') ou de {rows:[...]}.
