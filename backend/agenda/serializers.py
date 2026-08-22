@@ -15,8 +15,8 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
                   'lamina_favorite_patterns', 'lamina_recent_patterns', 'lamina_favorite_recommended',
                   'lamina_favorite_themes',
                   'itinerary_tab_order', 'contract_tab_order', 'drive_columns',
-                  'nav_order', 'nav_hidden', 'table_columns', 'gallery_columns',
-                  'voucher_tab_colors']
+                  'nav_order', 'nav_hidden', 'nav_groups', 'table_columns', 'gallery_columns',
+                  'voucher_tab_colors', 'lamina_prompt']
 
     def validate_gallery_columns(self, value):
         # Nº de colunas fixas da grade da Galeria. 0 = legado (o front cai no
@@ -39,6 +39,68 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
         for k, c in value.items():
             if k in allowed and isinstance(c, str) and hexre.match(c.strip()):
                 out[k] = '#' + c.strip().lstrip('#').upper()
+        return out
+
+    # Chaves aceitas do pop-up "Prompt da lâmina com IA" e os valores válidos de
+    # cada uma. É uma LISTA FECHADA de propósito: a preferência é de interface, não
+    # um saco de JSON livre — chave desconhecida é descartada em silêncio (o front
+    # pode ganhar opções novas sem quebrar o que já está salvo).
+    LAMINA_PROMPT_OPCOES = {
+        # 'retrato' = feed 4:5 e 'story' = reels/stories 9:16 (nomes de origem,
+        # mantidos para não invalidar o que os usuários já têm salvo).
+        'formato':    {'a4', 'retrato', 'feed34', 'quadrado', 'story', 'personalizado'},
+        'direcao':    {'editorial', 'premium', 'promocional', 'imersivo', 'colagem',
+                       'cultural', 'minimalista', 'vibrante'},
+        'composicao': {'unica', 'principal_secundarias', 'mosaico', 'auto'},
+        'densidade':  {'essencial', 'equilibrada', 'detalhada'},
+        'chamada':    {'destino', 'data', 'preco', 'diferencial', 'auto'},
+        'paleta':     {'institucional', 'institucional_destino', 'foto', 'personalizada'},
+        'incModo':    {'auto', 'manual', 'todas'},
+        'precoModo':  {'nenhum', 'original', 'brl'},
+        'taxaTipo':   {'avista', 'parcelado'},
+    }
+    LAMINA_PROMPT_CONTEUDO = {'nome', 'datas', 'destinos', 'saidas', 'tipo', 'destaques',
+                              'inclusoes', 'hospedagem', 'transporte', 'campanha',
+                              'preco', 'taxas', 'condicoes', 'logo', 'agencia', 'rodape'}
+
+    def validate_lamina_prompt(self, value):
+        import re
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('Formato inválido.')
+        hexre = re.compile(r'^#?([0-9a-fA-F]{6})$')
+        out = {}
+        for chave, aceitos in self.LAMINA_PROMPT_OPCOES.items():
+            v = value.get(chave)
+            if isinstance(v, str) and v in aceitos:
+                out[chave] = v
+        for chave in ('cor1', 'cor2'):
+            c = value.get(chave)
+            if isinstance(c, str) and hexre.match(c.strip()):
+                out[chave] = '#' + c.strip().lstrip('#').upper()
+        # Agência para quem a lâmina é personalizada (id do cadastro). Guardamos
+        # só o id — nome, contatos e logo vêm do cadastro na hora de montar o texto,
+        # então uma agência editada/apagada nunca deixa dado velho no prompt.
+        ag = value.get('agencia')
+        if isinstance(ag, int) and not isinstance(ag, bool) and ag > 0:
+            out['agencia'] = ag
+        conteudo = value.get('conteudo')
+        if isinstance(conteudo, dict):
+            out['conteudo'] = {k: bool(v) for k, v in conteudo.items() if k in self.LAMINA_PROMPT_CONTEUDO}
+        # Medida do formato "Personalizado": largura/altura na unidade escolhida
+        # (px, mm, cm ou polegada) + DPI + o resultado em pixels que o pop-up de
+        # tamanho já calculou. Medida incompleta ou fora de faixa é descartada.
+        tam = value.get('tamanho')
+        if isinstance(tam, dict) and tam.get('unidade') in {'px', 'mm', 'cm', 'in'}:
+            try:
+                larg, alt = float(tam.get('larg')), float(tam.get('alt'))
+                w, h = int(tam.get('w')), int(tam.get('h'))
+                dpi = int(tam.get('dpi') or 300)
+            except (TypeError, ValueError):
+                pass
+            else:
+                if larg > 0 and alt > 0 and 1 <= w <= 60000 and 1 <= h <= 60000 and 1 <= dpi <= 2400:
+                    out['tamanho'] = {'unidade': tam['unidade'], 'larg': round(larg, 3),
+                                      'alt': round(alt, 3), 'w': w, 'h': h, 'dpi': dpi}
         return out
 
     def validate_lamina_recent_colors(self, value):

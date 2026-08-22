@@ -70,6 +70,11 @@ class CalendarPreference(models.Model):
     # Itens da barra lateral que o usuário escondeu (lista de rotas). A permissão
     # ainda manda; isto é uma ocultação puramente pessoal e reversível.
     nav_hidden           = models.JSONField('Itens escondidos da barra lateral', default=list, blank=True)
+    # Mostrar os cabeçalhos de bloco na barra lateral (CADASTROS, PACOTES…).
+    # Ligado por padrão: os blocos ajudam quem está aprendendo o sistema. Quem já
+    # sabe onde tudo fica prefere a lista corrida, que cabe mais itens na tela —
+    # e essa é uma preferência de olho, não de permissão.
+    nav_groups           = models.BooleanField('Mostrar blocos na barra lateral', default=True)
     # Colunas das tabelas de lista (ordem + visibilidade) por tabela:
     # {"contracts":[{"key":"payer","on":true},...], "passengers":[...], ...}.
     # A 1ª coluna de cada tabela é fixa e não entra aqui. Vazio = padrão.
@@ -80,6 +85,13 @@ class CalendarPreference(models.Model):
     # Cores das abas dos Vouchers, por status: {"geral":"#RRGGBB","em_edicao":..,
     # "publicado":..,"finalizado":..}. Chave ausente/vazia = cor padrão do tema.
     voucher_tab_colors   = models.JSONField('Cores das abas dos vouchers', default=dict, blank=True)
+    # Escolhas do pop-up "Prompt da lâmina com IA" (roteiro › Imagens e vídeos):
+    # formato, direção de arte, composição, densidade, chamada, paleta/cores,
+    # blocos de conteúdo, modo das inclusões e modo de preço. São do USUÁRIO, não
+    # do roteiro — quem configurou uma vez abre qualquer roteiro já do seu jeito.
+    # Vazio = padrões do sistema. O que depende do roteiro (cidades em destaque,
+    # inclusões escolhidas, oferta) e os textos livres NÃO ficam aqui.
+    lamina_prompt        = models.JSONField('Configurações do prompt da lâmina', default=dict, blank=True)
     digest_send_hour     = models.IntegerField('Horário de envio do resumo do calendário', default=8)
     send_hour            = models.IntegerField('Horário de envio das notificações diárias', default=8)
     last_digest_sent     = models.DateField('Último resumo enviado em', null=True, blank=True)
@@ -102,6 +114,7 @@ class EmailLog(models.Model):
         ('deadline',       'Prazo de confirmação'),
         ('task',           'Pendência'),
         ('birthday',       'Aniversário de passageiro'),
+        ('reservation',    'Reserva de assentos'),
         ('reset_password', 'Redefinição de senha'),
         ('invite',         'Convite'),
         ('other',          'Outro'),

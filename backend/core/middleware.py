@@ -1,0 +1,66 @@
+"""Middlewares transversais de desempenho.
+
+TextOnlyGZipMiddleware — compressão restrita ao que de fato comprime.
+
+SlidingSessionMiddleware — mantém o timeout de INATIVIDADE da sessão (o prazo
+renova enquanto a pessoa usa) sem o custo de SESSION_SAVE_EVERY_REQUEST=True,
+que regravava a sessão no banco em TODO request autenticado (1 UPDATE por GET).
+
+Como funciona: guarda na própria sessão o instante da última renovação e só
+marca a sessão como modificada (o que faz o SessionMiddleware regravá-la e
+empurrar a expiração) quando passaram mais de RENEW_WINDOW segundos. Na prática
+a sessão expira após SESSION_COOKIE_AGE de inatividade, com folga máxima de
+RENEW_WINDOW — mesmo comportamento, ~99% menos escritas.
+
+Precisa ficar DEPOIS de SessionMiddleware na lista MIDDLEWARE (a fase de
+resposta roda em ordem inversa, então este marca a sessão antes de o
+SessionMiddleware decidir salvar).
+"""
+import time
+
+from django.middleware.gzip import GZipMiddleware
+
+
+class TextOnlyGZipMiddleware(GZipMiddleware):
+    """GZip só para conteúdo que realmente comprime (JSON/HTML/CSS/JS/SVG/texto).
+
+    O GZipMiddleware do Django não olha o Content-Type: ele comprime também os
+    downloads de arquivo (FileResponse de PDF, imagem, vídeo, .docx). Nesses
+    casos o resultado é PIOR — medido: 300 KB de vídeo viram 300.183 bytes —
+    e, por serem respostas em streaming, o Django ainda REMOVE o Content-Length
+    (a barra de progresso do download some) e joga o arquivo inteiro pelo zlib
+    dentro do mesmo processo que atende a API.
+
+    Aqui a compressão só é tentada quando o Content-Type é textual. O ganho que
+    importa (JSON de listagem: medido 49,8 KB → 2,8 KB) é preservado.
+    """
+
+    COMPRESSIBLE_PREFIXES = ('text/', 'application/json', 'application/javascript',
+                             'application/xml', 'application/manifest+json')
+    COMPRESSIBLE_SUFFIXES = ('+json', '+xml')
+
+    def process_response(self, request, response):
+        ctype = (response.get('Content-Type') or '').split(';')[0].strip().lower()
+        if not ctype:
+            return response
+        ok = (ctype.startswith(self.COMPRESSIBLE_PREFIXES)
+              or ctype.endswith(self.COMPRESSIBLE_SUFFIXES))
+        if not ok:
+            return response
+        return super().process_response(request, response)
+
+
+class SlidingSessionMiddleware:
+    RENEW_WINDOW = 300  # segundos entre renovações da expiração deslizante
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        session = getattr(request, 'session', None)
+        if session is not None and not session.is_empty():
+            now = int(time.time())
+            if now - session.get('_uw_renewed_at', 0) > self.RENEW_WINDOW:
+                session['_uw_renewed_at'] = now  # marca modified → regrava e renova a expiração
+        return response

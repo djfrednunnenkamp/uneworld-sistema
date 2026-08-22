@@ -1,5 +1,7 @@
+from django.db import models
 from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
+from itineraries.models import Itinerary
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -146,11 +148,10 @@ def _autocheck_guia(enrollment):
 
 
 def _cleanup_empty_rooms(pl):
-    """Apaga acomodações (Room) que não têm nenhuma inscrição ativa."""
-    occupied = set(
-        pl.list_enrollments.exclude(accommodation='').values_list('accommodation', flat=True)
-    )
-    Room.objects.filter(passenger_list=pl).exclude(name__in=occupied).delete()
+    """Apaga acomodações (Room) sem ninguém dentro. A regra vive em trips/rooms.py
+    (a sincronização das reservas também precisa dela)."""
+    from .rooms import cleanup_empty_rooms
+    cleanup_empty_rooms(pl)
 
 
 def _as_int(value):
@@ -209,21 +210,47 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
     )
 
     def get_queryset(self):
-        from itineraries.models import Itinerary
         from django.db.models import Q
         from django.utils import timezone
         today = timezone.localdate()
         return (Itinerary.objects
                 .filter(status='ativo', is_deleted=False)
                 .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
+                # Tudo que o RoteiroSerializer usa por item (capa, cabines,
+                # aeroportos, categoria) — era ~4 queries por roteiro.
+                .select_related('category')
+                .prefetch_related('images', 'accommodation_lines__ship_cabin',
+                                  'departures__airport')
                 .order_by('name'))
 
 
 class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = PassengerList.objects.select_related(
         'default_airport', 'departure_country', 'departure_state', 'departure_city', 'bus_map'
+    ).annotate(
+        # Contagem de inscritos no SQL — o property `enrolled_count` fazia 1
+        # COUNT por lista na listagem (200/página). Mesma regra do property:
+        # lixeira não conta; bloqueios (passenger nulo) contam.
+        _enrolled_count=models.Count(
+            'list_enrollments', distinct=True,
+            filter=models.Q(list_enrollments__passenger__isnull=True)
+            | models.Q(list_enrollments__passenger__is_deleted=False)),
+    ).order_by(
+        # OBRIGATÓRIO junto do annotate() agregado acima: uma agregação faz o
+        # Django DESCARTAR o Meta.ordering do modelo, e o queryset ficaria sem
+        # ORDER BY nenhum — no Postgres isso torna LIMIT/OFFSET indefinido (a
+        # paginação passaria a repetir/pular listas). Repete o Meta.ordering.
+        '-created_at',
     ).prefetch_related(
-        'suppliers', 'additionals', 'roteiros', 'default_airports',
+        'suppliers', 'additionals', 'default_airports',
+        # Tudo que o RoteiroSerializer aninhado consome — sem isto eram ~4
+        # queries por roteiro vinculado (capa, cabines, aeroportos, categoria).
+        Prefetch('roteiros', queryset=Itinerary.objects.select_related('category')),
+        'roteiros__images',
+        'roteiros__accommodation_lines__ship_cabin',
+        'roteiros__departures__airport',
+        # Pílulas de usuários notificados (nome + foto) sem 1 query por usuário.
+        'notification_users__permissions',
         # Bloqueios de disponibilidade dos roteiros (capacidade/acomodações
         # derivadas) — evita N+1 na listagem/detalhe.
         'roteiros__inventory_blocks',
@@ -286,6 +313,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('lists_passengers_edit')()]
         if self.action == 'manage_room':
             return [RequirePermission('lists_edit')()]
+        if self.action == 'notify_reservation':
+            return [RequirePermission('lists_passengers_add')()]
         if self.action == 'import_csv':
             return [RequirePermission('lists_csv_upload')()]
         if self.action == 'log_download':
@@ -443,10 +472,16 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             ).exclude(doc_number='').order_by('-expiry_date', 'id')
 
             entries = list(pl.list_enrollments.select_related(
-                'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport'
+                'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport',
+                'reservation', 'reservation__created_by',
             ).prefetch_related(
                 'additionals', 'crew_roles', 'passenger__agencies', 'passenger__special_needs',
                 Prefetch('passenger__documents', queryset=passport_docs_qs, to_attr='passport_docs'),
+                # Fallback do documento sugerido (passaporte OU RG) — sem isto o
+                # serializer fazia 1 query por passageiro sem documento escolhido.
+                Prefetch('passenger__documents',
+                         queryset=PassengerDocument.objects.filter(doc_type__in=['passport', 'rg']),
+                         to_attr='id_docs'),
             ).all())
 
             # Resolve códigos de país dos passaportes em UMA única consulta
@@ -462,6 +497,42 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             )
 
             contracts_by_passenger = self._contracts_by_passenger(request.user, pl)
+
+            # Conflitos de data de TODOS os passageiros numa única consulta —
+            # o serializer fazia 1 query por inscrição (o maior N+1 desta tela).
+            date_conflicts = {}
+            if pl.start_date and pl.end_date:
+                pids = [e.passenger_id for e in entries if e.passenger_id]
+                if pids:
+                    others = (ListEnrollment.objects
+                              .filter(passenger_id__in=pids,
+                                      passenger_list__is_deleted=False,
+                                      passenger_list__start_date__lte=pl.end_date,
+                                      passenger_list__end_date__gte=pl.start_date)
+                              .exclude(passenger_list_id=pl.id)
+                              .select_related('passenger_list'))
+                    for oe in others:
+                        opl = oe.passenger_list
+                        date_conflicts.setdefault(oe.passenger_id, []).append({
+                            'list_id': opl.id, 'list_name': opl.name,
+                            'start_date': str(opl.start_date), 'end_date': str(opl.end_date)})
+
+            # "Reserva feita por agência?" em 2 consultas para a lista inteira
+            # (era 1-2 queries por linha com reserva).
+            res_user_ids = {e.reservation.created_by_id for e in entries
+                            if e.reservation_id and e.reservation and e.reservation.created_by_id}
+            agency_reserved_user_ids = set()
+            if res_user_ids:
+                from django.contrib.auth import get_user_model
+                from django.db.models import Q as DQ
+                from agencies.models import AgencyMember
+                internal = set(get_user_model().objects
+                               .filter(id__in=res_user_ids)
+                               .filter(DQ(is_staff=True) | DQ(is_superuser=True))
+                               .values_list('id', flat=True))
+                members = set(AgencyMember.objects.filter(user_id__in=res_user_ids)
+                              .values_list('user_id', flat=True))
+                agency_reserved_user_ids = members - internal
 
             # Confirmação de voo do voucher, por passageiro (entry_key + URL).
             voucher_by_passenger = {}
@@ -485,6 +556,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     'country_codes': country_codes,
                     'contracts_by_passenger': contracts_by_passenger,
                     'voucher_by_passenger': voucher_by_passenger,
+                    'date_conflicts': date_conflicts,
+                    'agency_reserved_user_ids': agency_reserved_user_ids,
                 }
             ).data)
 
@@ -579,11 +652,84 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             passenger_list=pl, passenger=p,
             agency=agency_obj, responsible_user=resp_user,
             accommodation=accommodation, enrollment_status=estatus, notes=notes,
+            # O "Prazo" do pop-up vale para passageiro individual também — sem
+            # gravá-lo, o lembrete de prazo do agendador nunca via essas linhas.
+            pending_until=pending_until,
+            pending_until_created_by=(request.user if pending_until else None),
+            pending_reason=pending_reason,
             # Embarque padrão = aeroporto preferido da lista (pré-preenche o EMB).
             departure_airport=pl.default_airport,
         )
         _autocheck_guia(e)   # guia de cadastro já entra com a função "Guia" marcada
         return Response(ListEnrollmentSerializer(e).data, status=201)
+
+    # ── Aviso de reserva ao responsável ──────────────────────────────────────
+
+    @action(detail=True, methods=['post'], url_path='notify-reservation')
+    def notify_reservation(self, request, pk=None):
+        """Avisa por e-mail o RESPONSÁVEL de cada assento recém-reservado.
+
+        O pop-up "Adicionar acomodação e passageiros" cria um passageiro por
+        requisição; se o e-mail saísse de dentro do POST, um responsável com 4
+        assentos receberia 4 e-mails. Por isso o front manda aqui, ao final do
+        lote, os ids criados — e aqui eles são AGRUPADOS por responsável: um
+        e-mail por pessoa, dizendo quantos assentos foram reservados e em que
+        roteiro. Falha de envio nunca derruba a reserva (já está gravada)."""
+        from agenda.email_service import send_reservation_notice
+
+        pl  = self.get_object()
+        ids = request.data.get('enrollment_ids') or []
+        if not isinstance(ids, list) or not ids:
+            return Response({'error': 'enrollment_ids é obrigatório.'}, status=400)
+
+        entries = list(
+            pl.list_enrollments.filter(pk__in=[_as_int(i) for i in ids if _as_int(i)])
+              .exclude(responsible_user__isnull=True)
+              .exclude(enrollment_status='cancelado')
+              .select_related('passenger', 'agency', 'responsible_user')
+        )
+        if not entries:
+            return Response({'sent': 0, 'recipients': []})
+
+        itinerary = ', '.join(pl.roteiros.filter(is_deleted=False).values_list('name', flat=True))
+        period    = ' a '.join(d.strftime('%d/%m/%Y') for d in (pl.start_date, pl.end_date) if d)
+        created_by = (request.user.get_full_name() or request.user.username or '').strip()
+
+        # Agrupa por responsável (o e-mail é o destino real; sem e-mail, não há aviso).
+        by_user = {}
+        for e in entries:
+            email = (e.responsible_user.email or '').strip()
+            if not email:
+                continue
+            by_user.setdefault(email, {'user': e.responsible_user, 'items': []})['items'].append(e)
+
+        sent = []
+        for email, grp in by_user.items():
+            items = grp['items']
+            # Bloqueio/provisório ocupa 1 assento por linha (é assim que são criados).
+            rows = [{
+                'name': (e.passenger.full_name if e.passenger
+                         else (e.block_agency or 'Assento sem passageiro')),
+                'status': e.enrollment_status,
+                'prazo': e.pending_until,
+                'accommodation': e.accommodation,
+                'notes': e.pending_reason or e.notes,
+            } for e in items]
+            accoms = {e.accommodation for e in items if e.accommodation}
+            agencies = {(e.agency.name if e.agency else e.block_agency) for e in items}
+            agencies.discard('')
+            ok = send_reservation_notice(
+                email, rows,
+                responsible_name=(grp['user'].get_full_name() or '').strip(),
+                list_name=pl.name, itinerary=itinerary, period=period,
+                agency=', '.join(sorted(a for a in agencies if a)),
+                accommodation=(accoms.pop() if len(accoms) == 1 else ''),
+                seats=len(items), created_by=created_by,
+            )
+            if ok:
+                sent.append(email)
+
+        return Response({'sent': len(sent), 'recipients': sent})
 
     @action(detail=True, methods=['post'], url_path='import-csv',
             parser_classes=[MultiPartParser, FormParser])

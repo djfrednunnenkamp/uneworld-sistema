@@ -7,15 +7,23 @@ from core.storages import public_media_storage
 
 
 def airline_logo_path(instance, filename):
-    """Nome único (uuid) para a logo da companhia — evita cache velho ao trocar."""
-    return f'airlines/{uuid.uuid4().hex}.png'
+    """Nome único (uuid) para a logo da companhia — evita cache velho ao trocar.
+    .webp: o upload passa pelo pipeline central (core.images)."""
+    return f'airlines/{uuid.uuid4().hex}.webp'
+
+
+def ai_logo_path(instance, filename):
+    """Nome único (uuid) para a logo do conector de IA. .webp: o upload passa
+    pelo pipeline central de imagem (core/images.py)."""
+    return f'ai/{uuid.uuid4().hex}.webp'
 
 
 def branding_logo_path(instance, filename):
     """Nome único (uuid) para cada logo do branding — evita reusar o mesmo nome
     (o front envia sempre 'logo.png'), o que fazia o navegador mostrar a logo
-    ANTIGA em cache após deletar e reenviar."""
-    return f'branding/{uuid.uuid4().hex}.png'
+    ANTIGA em cache após deletar e reenviar. .webp: o upload passa pelo pipeline
+    central (core.images)."""
+    return f'branding/{uuid.uuid4().hex}.webp'
 
 
 class ConfigProfession(models.Model):
@@ -106,8 +114,28 @@ class ConfigGender(models.Model):
         return self.name
 
 
+# Tipos de forma de pagamento. O tipo é o que diz ao sistema QUE configuração
+# aquela forma tem por trás: "Cartão de crédito" abre bandeiras/gateways/taxas.
+# Para dar configuração ao Pix amanhã, basta um painel novo atrelado à chave —
+# a lista de formas em si continua sendo só nome + tipo.
+PAYMENT_KINDS = [
+    ('cartao_credito', 'Cartão de crédito'),
+    ('cartao_debito',  'Cartão de débito'),
+    ('pix',            'Pix'),
+    ('boleto',         'Boleto'),
+    ('transferencia',  'Transferência bancária'),
+    ('dinheiro',       'Dinheiro'),
+    ('cheque',         'Cheque'),
+    ('link',           'Link de pagamento'),
+    ('outro',          'Outro'),
+]
+
+
 class ConfigPaymentMethod(models.Model):
     name = models.CharField('Nome', max_length=100, unique=True)
+    # Em branco = forma antiga, sem tipo declarado: continua funcionando como
+    # sempre, só não abre painel nenhum.
+    kind = models.CharField('Tipo', max_length=30, choices=PAYMENT_KINDS, blank=True, default='')
 
     class Meta:
         ordering = ['name']
@@ -493,6 +521,30 @@ class Airline(models.Model):
         return ' — '.join(p for p in parts if p)
 
 
+class AIConnector(models.Model):
+    """Uma IA que a equipe usa junto com o sistema (ChatGPT, Claude, Gemini…).
+
+    Os pop-ups de "… com IA" geram um PROMPT para o usuário colar numa IA de fora
+    — este catálogo é o atalho: mostra as IAs cadastradas com logo e nome e abre o
+    site da escolhida numa aba nova. Nada é enviado para elas pelo sistema; é só
+    um link. Cadastrado em Configurações › Conectores de IA."""
+    name        = models.CharField('Nome', max_length=120, db_index=True)
+    url         = models.URLField('Link do site', max_length=500)
+    logo        = models.ImageField('Logo', upload_to=ai_logo_path, storage=public_media_storage,
+                                    null=True, blank=True)
+    is_favorite = models.BooleanField('Favorito', default=False, db_index=True)
+    is_active   = models.BooleanField('Ativo', default=True, db_index=True)
+    order       = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering            = ['-is_favorite', 'order', 'name']
+        verbose_name        = 'Conector de IA'
+        verbose_name_plural = 'Conectores de IA'
+
+    def __str__(self):
+        return self.name
+
+
 class Airport(models.Model):
     name        = models.CharField('Nome', max_length=200, db_index=True)
     iata_code   = models.CharField('Código IATA', max_length=10, blank=True, db_index=True)
@@ -672,10 +724,22 @@ class TermsAndConditions(models.Model):
 class SystemSettings(models.Model):
     """Singleton de configurações globais do sistema."""
     deadline_notification_emails = models.JSONField('E-mails de notificação de prazos', default=list, blank=True)
+    # Usuários que recebem SEMPRE os avisos das listas de passageiros (prazos),
+    # independentemente dos e-mails cadastrados em cada lista. É o "padrão do
+    # grupo": entra em todo aviso, sem precisar repetir lista por lista.
+    # Configurado pela engrenagem em Listas de Passageiros.
+    list_notification_users = models.ManyToManyField(
+        'auth.User', blank=True, related_name='+',
+        verbose_name='Usuários que sempre recebem avisos das listas')
 
     # Opções globais de pagamento à vista (desconto único + forma sugerida). Usadas
     # quando o pagamento é à vista, independentemente do modelo de pagamento.
     A_VISTA_DISCOUNT_MODE_CHOICES = [('percent', '% do total'), ('valor', 'Valor em R$')]
+    # Exigir o endereço no cadastro do passageiro. Ligado por padrão: contrato e
+    # voucher costumam pedir endereço, e cobrar depois é pior do que na hora.
+    # Desligado, o endereço vira opcional — serve para quem cadastra em massa,
+    # ou para o grupo que chega com nome e documento e o resto vem depois.
+    passenger_address_required = models.BooleanField('Endereço obrigatório no passageiro', default=True)
     a_vista_discount_mode  = models.CharField('Tipo do desconto à vista', max_length=10, choices=A_VISTA_DISCOUNT_MODE_CHOICES, default='percent')
     a_vista_discount_value = models.DecimalField('Desconto à vista (valor ou %)', max_digits=12, decimal_places=2, default=0)
     a_vista_payment_method = models.CharField('Forma de pagamento à vista', max_length=100, blank=True)
@@ -1095,3 +1159,66 @@ class DocumentTemplateConfig(models.Model):
 
     def __str__(self):
         return f'{self.document_type}:{self.model_code} v{self.version}'
+
+
+# ── Cartão: bandeiras aceitas, gateways e as taxas de cada um ────────────────
+
+class CardBrand(models.Model):
+    """Bandeira de cartão que a operadora aceita (Visa, Mastercard, Elo…).
+
+    É cadastro, e não uma lista fixa no código, porque quem aceita o quê muda de
+    operadora para operadora e de contrato de adquirência para contrato."""
+    name      = models.CharField('Bandeira', max_length=60, unique=True)
+    is_active = models.BooleanField('Aceita', default=True)
+    order     = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Bandeira de cartão'
+        verbose_name_plural = 'Bandeiras de cartão'
+
+    def __str__(self):
+        return self.name
+
+
+class PaymentGateway(models.Model):
+    """Quem processa o cartão — a adquirente/gateway (Stone, Cielo, Getnet…).
+
+    A mesma empresa pode aparecer mais de uma vez quando cobra diferente por
+    canal ("Cielo Máquina" e "Cielo Link" são contratos distintos, com tabelas
+    distintas): o que identifica aqui é a TABELA de taxas, não a marca."""
+    name      = models.CharField('Gateway', max_length=80, unique=True)
+    is_active = models.BooleanField('Em uso', default=True)
+    notes     = models.TextField('Observações', blank=True, default='')
+    order     = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Gateway de pagamento'
+        verbose_name_plural = 'Gateways de pagamento'
+
+    def __str__(self):
+        return self.name
+
+
+class GatewayFee(models.Model):
+    """A taxa que um gateway cobra por bandeira e número de parcelas.
+
+    `installments = 0` é o débito/à vista sem parcelamento — a linha "0" das
+    tabelas das adquirentes, que cobra bem menos que a de 1 parcela e não pode
+    ser confundida com ela."""
+    gateway      = models.ForeignKey(PaymentGateway, on_delete=models.CASCADE, related_name='fees', verbose_name='Gateway')
+    brand        = models.ForeignKey(CardBrand, on_delete=models.CASCADE, related_name='fees', verbose_name='Bandeira')
+    installments = models.PositiveSmallIntegerField('Parcelas')
+    percent      = models.DecimalField('Taxa (%)', max_digits=6, decimal_places=3)
+
+    class Meta:
+        ordering = ['gateway__order', 'gateway__name', 'installments', 'brand__order', 'brand__name']
+        constraints = [
+            models.UniqueConstraint(fields=['gateway', 'brand', 'installments'], name='uniq_gateway_brand_parcela'),
+        ]
+        verbose_name = 'Taxa do gateway'
+        verbose_name_plural = 'Taxas dos gateways'
+
+    def __str__(self):
+        return f'{self.gateway} · {self.brand} · {self.installments}x = {self.percent}%'

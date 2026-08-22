@@ -266,7 +266,7 @@ class ContractSerializer(serializers.ModelSerializer):
                   'payer_email', 'payer_phone', 'payer_address',
                   'seller', 'seller_data', 'agency_seller', 'agency_seller_data',
                   'package_name', 'departure_date', 'return_date', 'departure_airport', 'observations',
-                  'base_currency', 'payment_type', 'total_usd', 'total_brl', 'exchange_rate',
+                  'base_currency', 'payment_type', 'payment_gateway', 'payment_url', 'total_usd', 'total_brl', 'exchange_rate',
                   'a_vista_discount_usd', 'a_vista_discount_mode', 'a_vista_discount_value',
                   'commission_pct', 'commission_usd', 'commission_brl',
                   'round_step', 'round_mode', 'round_currency', 'signature_type',
@@ -467,11 +467,32 @@ class ContractSerializer(serializers.ModelSerializer):
                 for i, row in enumerate(guests)
             ])
         if installments is not None:
-            contract.installments.all().delete()
-            ContractInstallment.objects.bulk_create([
-                ContractInstallment(contract=contract, order=i, **row)
-                for i, row in enumerate(installments)
-            ])
+            # As parcelas NÃO podem ser apagadas e recriadas como os outros
+            # filhos: elas carregam os RECEBIMENTOS (baixa do Financeiro), e um
+            # delete levaria o dinheiro já baixado junto, em silêncio. Então
+            # atualizamos as existentes na mesma ordem, criamos o que falta e só
+            # apagamos a sobra — recusando apagar uma parcela que já recebeu.
+            atuais = list(contract.installments.order_by('order', 'id'))
+            for i, row in enumerate(installments):
+                if i < len(atuais):
+                    inst = atuais[i]
+                    for campo, valor in row.items():
+                        setattr(inst, campo, valor)
+                    inst.order = i
+                    inst.save()
+                else:
+                    ContractInstallment.objects.create(contract=contract, order=i, **row)
+            sobra = atuais[len(installments):]
+            com_recebimento = [x for x in sobra if x.payments.exists()]
+            if com_recebimento:
+                rotulos = ', '.join(
+                    'Entrada' if x.kind == 'entrada' else f'Parcela {x.installment_number or ""}'.strip()
+                    for x in com_recebimento)
+                raise serializers.ValidationError({'installments': (
+                    f'Não dá para remover {rotulos}: já há recebimento registrado nessa(s) parcela(s). '
+                    'Desfaça a baixa no Financeiro antes de reduzir o parcelamento.')})
+            for x in sobra:
+                x.delete()
 
         # Cláusulas do contrato: exatamente o que foi enviado. As "padrão"
         # (is_default) já vêm PRÉ-MARCADAS no formulário/roteiro, mas podem ser
@@ -681,6 +702,10 @@ class ContractSerializer(serializers.ModelSerializer):
             self._recalc_totals(contract)
             # Loga o create COM os filhos + cláusulas (o signal escalar sozinho não pega).
             self._log_update(contract, {}, self._audit_snapshot(contract), action='create')
+        # Contrato de reserva: os nomes que ele deu aos lugares guardados chegam
+        # à lista de passageiros agora, sem esperar revisão nenhuma.
+        from reservations.enrollment import sincronizar_contrato_seguro
+        sincronizar_contrato_seguro(contract)
         return contract
 
     def update(self, instance, validated_data):
@@ -748,4 +773,8 @@ class ContractSerializer(serializers.ModelSerializer):
             self._save_children(instance, accommodation_lines, guests, installments, clauses, adjustments)
             self._recalc_totals(instance)
             self._log_update(instance, old_snap, self._audit_snapshot(instance))
+        # Mexeu no contrato, mexeu na lista: quem trocou de quarto ou entrou no
+        # lugar de alguém aparece lá do mesmo jeito (ver reservations/enrollment).
+        from reservations.enrollment import sincronizar_contrato_seguro
+        sincronizar_contrato_seguro(instance)
         return instance

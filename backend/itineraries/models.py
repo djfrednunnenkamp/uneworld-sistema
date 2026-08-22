@@ -4,7 +4,7 @@ import uuid
 from decimal import Decimal
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
-from django.core.validators import MinValueValidator
+from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
 from django.utils.text import slugify
 
@@ -172,6 +172,52 @@ class Itinerary(models.Model):
     # o site mostra o mapa embutido. Guarda o texto cru (pode ser o <iframe> inteiro
     # ou só a URL) — a URL do src é extraída na exibição.
     map_embed_url      = models.TextField('Mapa (link/embed do Google My Maps)', blank=True, default='')
+
+    # ── Aparência do MAPA NATIVO (vale para a prévia e para o site) ──────────
+    # Antes o estilo era só uma preferência local de quem editava; agora é do
+    # ROTEIRO, senão o site não teria como saber com que cara publicar o mapa.
+    MAP_STYLE_CHOICES = [
+        ('claro',     'Claro'),
+        ('colorido',  'Colorido'),
+        ('satelite',  'Satélite'),
+        ('ilustrado', 'Ilustrado (países pintados)'),
+    ]
+    map_style           = models.CharField('Estilo do mapa', max_length=20, choices=MAP_STYLE_CHOICES,
+                                            blank=True, default='')          # vazio = claro
+    # Cores do estilo ILUSTRADO (vazias = padrão do estilo). São DUAS paletas: o
+    # sistema tem tema claro e escuro, e a mesma cor não serve para os dois — quem
+    # monta o roteiro escolhe como o mapa fica em cada tema.
+    map_land_color      = models.CharField('Cor dos países (tema claro)', max_length=20, blank=True, default='')
+    map_water_color     = models.CharField('Cor do mar (tema claro)', max_length=20, blank=True, default='')
+    map_highlight_color = models.CharField('Cor dos países destacados (tema claro)', max_length=20, blank=True, default='')
+    map_land_color_dark      = models.CharField('Cor dos países (tema escuro)', max_length=20, blank=True, default='')
+    map_water_color_dark     = models.CharField('Cor do mar (tema escuro)', max_length=20, blank=True, default='')
+    map_highlight_color_dark = models.CharField('Cor dos países destacados (tema escuro)', max_length=20, blank=True, default='')
+    # Controle fino de quem aparece destacado / com estados, ALÉM dos países do
+    # roteiro: listas de ISO alfa-2 (ex.: ['FR', 'PT']).
+    # Opacidade do destaque (0–100). Vazio = padrão do estilo: 100% no ilustrado
+    # (o país é pintado) e 30% sobre os mapas de imagem (véu, deixando ver o mapa).
+    map_highlight_opacity = models.PositiveSmallIntegerField('Opacidade do destaque (%)',
+                                                             null=True, blank=True)
+    map_extra_countries = models.JSONField('Países destacados a mais', blank=True, default=list)
+    # Vazio = usa os países destacados (roteiro + extras).
+    map_state_countries = models.JSONField('Países com estados desenhados', blank=True, default=list)
+    # O que desenhar no mapa ilustrado (o usuário liga/desliga).
+    map_show_borders     = models.BooleanField('Mostrar o contorno dos países', default=True)
+    # Rótulos/limites que vêm PRONTOS nos mapas de tile (Claro/Colorido/Satélite):
+    # nomes de país, cidade, estado etc. Desligado, o mapa fica limpo e valem só
+    # os nomes que o sistema desenha.
+    map_show_tile_labels = models.BooleanField('Mostrar os nomes do provedor do mapa', default=True)
+    map_show_country_names = models.BooleanField('Mostrar o nome dos países', default=False)
+    map_show_states      = models.BooleanField('Mostrar a divisão dos estados', default=False)
+    map_show_state_names = models.BooleanField('Mostrar o nome dos estados', default=False)
+    # Trecho de VOLTA: liga a linha do último ponto de volta ao primeiro. Quase
+    # toda viagem termina onde começou, mas nem todo mapa deve mostrar isso (num
+    # roteiro que segue em frente, a linha de volta seria mentira). Desligado por
+    # padrão para não inventar um trecho que ninguém pediu. O estilo/cor/ícone
+    # desse trecho saem do ÚLTIMO ponto, que hoje não usa esses campos por não
+    # ter um "próximo".
+    map_close_route      = models.BooleanField('Ligar o último ponto ao primeiro', default=False)
 
     # Vínculo vivo com templates (por campo): _template = template de origem;
     # _template_linked = se True, editar o template nas Configurações reaplica o
@@ -425,6 +471,58 @@ class ItineraryDay(models.Model):
         return f'{self.itinerary_id} · Dia {self.day_number}'
 
 
+class ItineraryMapPoint(models.Model):
+    """Ponto do MAPA NATIVO do roteiro. Substitui o embed do Google My Maps: o
+    usuário marca os lugares aqui dentro (clicando no mapa Leaflet), com título,
+    descrição e uma foto. Cada ponto vira um marcador; no site/prévia, passar o
+    mouse mostra um card com a foto e a descrição. Gerenciado por ações imediatas
+    (criar/editar/excluir/reordenar/foto), igual às imagens — assim o ponto já
+    nasce com id e a foto sobe na hora. Entra no published_data via serializer."""
+    itinerary   = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='map_points')
+    title       = models.CharField('Título', max_length=200, blank=True, default='')
+    description = models.TextField('Descrição', blank=True, default='')
+    latitude    = models.FloatField('Latitude', validators=[MinValueValidator(-90), MaxValueValidator(90)])
+    longitude   = models.FloatField('Longitude', validators=[MinValueValidator(-180), MaxValueValidator(180)])
+    # Foto do lugar (opcional). FileField no mesmo storage/pasta das imagens do
+    # roteiro — carregada no front pela função central de mídia (media.js).
+    image       = models.FileField('Foto', upload_to=secure_itinerary_image_path,
+                                   storage=public_media_storage, blank=True, null=True)
+    # Cor opcional do marcador (hex) — deixa o mapa organizado por região/tema.
+    color       = models.CharField('Cor do marcador', max_length=20, blank=True, default='')
+    # Ícone do pino (nome na biblioteca de ícones do front). Vazio = mostra o
+    # NÚMERO da ordem do ponto (padrão).
+    icon        = models.CharField('Ícone do marcador', max_length=64, blank=True, default='')
+    # ── TRECHO até o PRÓXIMO ponto (a linha que sai daqui) ───────────────────
+    # Ficam no ponto de PARTIDA (e não numa tabela de ligação) porque o percurso é
+    # a própria ordem dos pontos: reordenar leva o trecho junto, sem órfãos. No
+    # último ponto estes campos são ignorados.
+    LEG_STYLE_CHOICES = [
+        ('dashed', 'Tracejada'),
+        ('solid',  'Contínua'),
+        ('dotted', 'Pontilhada'),
+        ('none',   'Sem linha'),     # os pontos ficam soltos, sem ligação desenhada
+    ]
+    leg_style   = models.CharField('Estilo da linha', max_length=10, choices=LEG_STYLE_CHOICES,
+                                    blank=True, default='')      # vazio = tracejada (padrão)
+    leg_color   = models.CharField('Cor da linha', max_length=20, blank=True, default='')
+    # Ícone no meio da linha (ex.: avião/ônibus/navio). Vazio = só a linha.
+    leg_icon    = models.CharField('Ícone do trecho', max_length=64, blank=True, default='')
+    # Texto que aparece ao passar o mouse no ícone (ex.: "Deslocamento de barco").
+    leg_label   = models.CharField('Descrição do trecho', max_length=120, blank=True, default='')
+    order       = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Ponto do mapa'
+        verbose_name_plural = 'Pontos do mapa'
+        indexes = [
+            models.Index(fields=['itinerary', 'order'], name='idx_itinmap_itin_order'),
+        ]
+
+    def __str__(self):
+        return f'{self.itinerary_id} · {self.title or "ponto"}'
+
+
 class ItineraryImage(models.Model):
     """Imagens do roteiro. `kind` categoriza: galeria (carrossel), capa (pode ter
     várias), lâmina do bloqueio e lâmina do bloqueio promocional. Imagens de um DIA
@@ -445,6 +543,16 @@ class ItineraryImage(models.Model):
     # Imagem da GALERIA do roteiro (day nulo) OU de um DIA específico do dia-a-dia
     # (day preenchido). Reusa a mesma tabela/upload, sem child table extra.
     day       = models.ForeignKey('ItineraryDay', null=True, blank=True, on_delete=models.CASCADE, related_name='images')
+    # Foto de um PONTO DO MAPA (mesma ideia do `day`): reusa a tabela/upload e todo
+    # o fluxo padrão de imagem (seletor da galeria, catalogar, lightbox). Imagem com
+    # `map_point` NÃO aparece nas seções de imagem do roteiro (capa/galeria/lâmina).
+    map_point = models.ForeignKey('ItineraryMapPoint', null=True, blank=True, on_delete=models.CASCADE,
+                                  related_name='photos', verbose_name='Ponto do mapa')
+    # De qual imagem da galeria esta aqui foi copiada. É o que permite saber
+    # QUANTOS roteiros já usaram uma foto — critério de escolha da foto
+    # automática do ponto do mapa. Cópia de cópia aponta para a raiz.
+    source    = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                  related_name='copies', verbose_name='Copiada de')
     # FileField (não ImageField) pra aceitar também VÍDEO na galeria. O tipo é
     # validado na action de upload (imagem: jpg/png; vídeo: mp4/webm/mov/…).
     image     = models.FileField('Arquivo (imagem/vídeo)', upload_to=secure_itinerary_image_path, storage=public_media_storage)
@@ -908,9 +1016,8 @@ class ItineraryPricingConfig(models.Model):
     pagamento_imediato_percent = models.DecimalField('Pagamento imediato (%)', max_digits=6, decimal_places=2, null=True, blank=True)
     reserva_operadora_percent  = models.DecimalField('Reserva exclusiva da operadora (%)', max_digits=6, decimal_places=2, null=True, blank=True)
     reservation_deadline_hours = models.PositiveIntegerField('Prazo da reserva sem pagamento (horas)', null=True, blank=True)
-    # Capacidade à venda: quantos passageiros cabem/estão à venda neste roteiro.
-    # null = sem limite definido. Editado no pop-up de Configuração da aba Valores.
-    seats_for_sale = models.PositiveIntegerField('Passageiros à venda', null=True, blank=True)
+    # (A capacidade à venda NÃO mora mais aqui: vem dos bloqueios de assento —
+    #  ver itineraries/capacity.py. O campo manual `seats_for_sale` foi removido.)
     # Financeiro (Custo real): marca que a parte financeira do roteiro está
     # concluída (tudo pago). Usado no Financeiro › Custo real (abas + coluna).
     custo_real_done = models.BooleanField('Custo real concluído', default=False)
@@ -1065,10 +1172,17 @@ class ItineraryInventoryBlock(models.Model):
       podem virar single OU duplo — se 1 vira single, sobram 9 pro duplo).
     - Aéreo: `airline` (companhia, opcional) + `flight_class` (classe);
       `quantity` = nº de assentos bloqueados.
+    - Rodoviário: `terrestre_company` (empresa do ônibus, opcional);
+      `quantity` = nº de ASSENTOS do ônibus bloqueados.
     - Navio: `ship_cabin` (cabine representante do grupo categoria+capacidade, ex.:
       'Janela · Duplo'); `quantity` = nº de cabines.
+
+    ATENÇÃO: 'terrestre' e 'rodoviario' são coisas diferentes. 'terrestre' é
+    HOSPEDAGEM (quartos) de um roteiro rodoviário; 'rodoviario' é o ÔNIBUS
+    (assentos). Só assento vira capacidade de venda — ver itineraries/capacity.py.
     """
-    KIND_CHOICES = [('terrestre', 'Terrestre'), ('aereo', 'Aéreo'), ('navio', 'Navio')]
+    KIND_CHOICES = [('terrestre', 'Terrestre (quartos)'), ('rodoviario', 'Rodoviário (assentos)'),
+                    ('aereo', 'Aéreo'), ('navio', 'Navio')]
 
     itinerary    = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='inventory_blocks')
     kind         = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES)
@@ -1081,6 +1195,10 @@ class ItineraryInventoryBlock(models.Model):
     # Aéreo — companhia (opcional) + classe.
     airline      = models.ForeignKey('config_api.Airline', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     flight_class = models.ForeignKey('config_api.ConfigFlightClass', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    # Rodoviário — MAPA de ônibus do bloqueio; `quantity` = assentos (vem do mapa).
+    # A empresa continua aqui por compatibilidade com bloqueios antigos.
+    bus_map      = models.ForeignKey('config_api.BusMap', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Mapa de ônibus')
+    terrestre_company = models.ForeignKey('config_api.ConfigTerrestreCompany', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Empresa do ônibus')
 
     notes        = models.CharField('Observação', max_length=200, blank=True, default='')
     order        = models.PositiveIntegerField('Ordem', default=0)

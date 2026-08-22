@@ -1,5 +1,6 @@
 import os
 import uuid
+from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
@@ -78,6 +79,15 @@ class Contract(models.Model):
     base_currency             = models.CharField('Moeda base', max_length=3, default='USD')
     PAYMENT_TYPE_CHOICES = [('a_vista', 'À vista'), ('parcelado', 'Parcelado')]
     payment_type              = models.CharField('Forma de pagamento', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='parcelado')
+    # Quando o contrato é pago com cartão, o financeiro escolhe por qual contrato
+    # de adquirência a venda vai passar — é ele que determina a taxa descontada.
+    # Fica vazio quando o pagamento não é com cartão.
+    payment_gateway           = models.ForeignKey('config_api.PaymentGateway', on_delete=models.SET_NULL,
+                                                  null=True, blank=True, related_name='contracts',
+                                                  verbose_name='Gateway de pagamento')
+    # O endereço onde ESTE cliente paga. A adquirente gera a cobrança por venda,
+    # com o valor daquela venda — por isso o link é do contrato, não do gateway.
+    payment_url               = models.URLField('Link de pagamento', max_length=500, blank=True, default='')
     total_usd                 = models.DecimalField('Soma total (USD)', max_digits=12, decimal_places=2, null=True, blank=True)
     total_brl                 = models.DecimalField('Total em (BRL)', max_digits=12, decimal_places=2, null=True, blank=True)
     exchange_rate             = models.DecimalField('Câmbio', max_digits=10, decimal_places=4, null=True, blank=True)
@@ -115,29 +125,38 @@ class Contract(models.Model):
     SIGNATURE_CHOICES = [('fisica', 'Física (imprimir e assinar)'), ('digital', 'Digital')]
     signature_type = models.CharField('Forma de assinatura', max_length=10, choices=SIGNATURE_CHOICES, default='fisica')
 
-    # Etapa do ciclo de vida: em edição → enviado para assinatura → (assinado) →
-    # em revisão (operadora confere) → aprovado. 'assinado' fica como estado
-    # legado; ao completar a assinatura o contrato vai direto para 'revisao'.
-    # Fluxo: em edição → enviado → (assinado) → revisão → aprovar → verificação do
-    # financeiro (a_faturar) → em pagamento → pagos (faturado). A passagem de
-    # 'em_pagamento' para 'faturado' (Pagos) é AUTOMÁTICA: acontece depois que a
-    # última parcela (maior due_date) vence.
+    # Ciclo de vida (NOVO fluxo): a assinatura acontece DEPOIS das conferências.
+    #   em edição
+    #     →(enviar p/ revisão) em revisão (operadora confere os dados)
+    #     →(aprovar) verificação do financeiro (a_faturar)
+    #     →(enviar p/ assinatura) enviado → (assinado)  ← etapa "Assinatura"
+    #     →(assinatura completa) conferência do pagamento (conf_pagamento; o
+    #        financeiro confere se o pagamento entrou)
+    #     →(confirmar pagamento) em pagamento
+    #     →(automático, após a última parcela vencer) pagos (faturado)
+    # 'assinado' e 'aprovado' ficam como estados legados/intermediários.
     STAGE_CHOICES = [
         ('em_edicao', 'Em edição'),
-        ('enviado', 'Enviado para assinatura'),
-        ('assinado', 'Assinado'),
         ('revisao', 'Em revisão'),
-        ('aprovado', 'Aprovado'),        # legado — hoje aprovar já manda para 'a_faturar'
         ('a_faturar', 'Verificação do financeiro'),
+        ('enviado', 'Para assinatura'),
+        ('assinado', 'Assinado'),
+        ('conf_pagamento', 'Conferência do pagamento'),
         ('em_pagamento', 'Em pagamento'),
         ('faturado', 'Pagos'),
+        ('aprovado', 'Aprovado'),        # legado — aprovar já manda para 'a_faturar'
     ]
-    stage       = models.CharField('Etapa', max_length=12, choices=STAGE_CHOICES, default='em_edicao', db_index=True)
+    stage       = models.CharField('Etapa', max_length=16, choices=STAGE_CHOICES, default='em_edicao', db_index=True)
     # Revisão da operadora (após a assinatura completa).
     review_note = models.TextField('Observação/motivo da revisão', blank=True, default='')
     reviewed_at = models.DateTimeField('Revisado em', null=True, blank=True)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                     related_name='contracts_reviewed', verbose_name='Revisado por')
+    # Pagante / rota do pagamento — escolhido na Verificação do financeiro. Vazio =
+    # usa o padrão da agência (use_agency_pix). 'agencia' = a agência repassa; 'cliente'
+    # = o cliente paga direto na UneWorld.
+    RECEIPT_PAYER_CHOICES = [('cliente', 'Cliente → UneWorld'), ('agencia', 'Agência → UneWorld')]
+    receipt_payer = models.CharField('Pagante', max_length=10, blank=True, default='', choices=RECEIPT_PAYER_CHOICES)
     # Faturamento (após aprovado → a_faturar → faturado).
     invoice_number = models.CharField('Número da fatura', max_length=60, blank=True, default='')
     invoice_date   = models.DateField('Data da fatura', null=True, blank=True)
@@ -263,6 +282,41 @@ class ContractInstallment(models.Model):
 
     class Meta:
         ordering = ['order']
+
+    # ── Recebimento (baixa) ───────────────────────────────────────────────────
+    # A parcela não guarda "recebida sim/não": guarda RECEBIMENTOS
+    # (ContractInstallmentPayment). Assim o caso real de pagar metade agora e o
+    # resto depois cabe sem gambiarra, e o saldo continua sendo dinheiro a
+    # receber. Mesmo desenho do "Custo real" dos roteiros (ItineraryCostPayment).
+
+    def total_recebido(self):
+        "Soma dos recebimentos lançados nesta parcela (BRL)."
+        return sum((p.value_brl for p in self.payments.all()), Decimal('0'))
+
+
+class ContractInstallmentPayment(models.Model):
+    """Recebimento REAL de uma parcela — quanto entrou, quando e por quem.
+
+    Uma parcela pode ter vários: o cliente paga metade hoje e o resto na semana
+    que vem. Enquanto a soma for menor que o valor da parcela, a diferença
+    continua sendo dinheiro a receber. A soma NUNCA pode passar do valor da
+    parcela (isso seria um recebimento que não corresponde a nada devido) — quem
+    cobra essa regra é a view, que conhece o valor líquido."""
+    installment = models.ForeignKey(ContractInstallment, on_delete=models.CASCADE, related_name='payments')
+    paid_at     = models.DateField('Recebido em')
+    value_brl   = models.DecimalField('Valor recebido (BRL)', max_digits=12, decimal_places=2)
+    note        = models.CharField('Observação', max_length=300, blank=True, default='')
+    created_at  = models.DateTimeField(auto_now_add=True)
+    created_by  = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='installment_payments_created', verbose_name='Lançado por')
+
+    class Meta:
+        ordering = ['paid_at', 'id']
+        verbose_name = 'Recebimento de parcela'
+        verbose_name_plural = 'Recebimentos de parcela'
+
+    def __str__(self):
+        return f'R$ {self.value_brl} em {self.paid_at} (parcela {self.installment_id})'
 
 
 class ContractAdjustment(models.Model):

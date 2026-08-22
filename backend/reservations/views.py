@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 
 from django.utils import timezone
@@ -10,6 +11,15 @@ from users_api.permissions import RequirePermission, agency_scope_ids, has_any_p
 from .models import Reservation
 from .serializers import ReservationSerializer
 
+logger = logging.getLogger(__name__)
+
+
+def _e_da_agencia(usuario, agency_id):
+    """O responsável tem de ser gente DA agência da reserva — senão a operadora
+    poria como responsável alguém que nem acesso àquela reserva tem."""
+    from agencies.models import AgencyMember
+    return AgencyMember.objects.filter(agency_id=agency_id, user=usuario).exists()
+
 
 class ReservationViewSet(viewsets.ModelViewSet):
     """CRUD de reservas, com escopo por agência.
@@ -18,8 +28,9 @@ class ReservationViewSet(viewsets.ModelViewSet):
     vê as de todas as agências."""
     serializer_class = ReservationSerializer
     queryset = (Reservation.objects
-                .select_related('itinerary', 'agency', 'contract', 'created_by__permissions')
-                .prefetch_related('itinerary__images', 'contracts_from').all())
+                .select_related('itinerary', 'agency', 'contract', 'created_by__permissions',
+                                'responsible_user__permissions')
+                .prefetch_related('itinerary__images', 'contracts_from', 'rooms').all())
 
     def get_permissions(self):
         if self.action in ('create', 'update', 'partial_update', 'link_contract', 'record_contract'):
@@ -29,6 +40,42 @@ class ReservationViewSet(viewsets.ModelViewSet):
         if self.action == 'cancel':
             return [RequirePermission('reservas_cancel')()]
         return [RequirePermission('reservas_view', 'reservas_view_all')()]
+
+    @staticmethod
+    def expirar_vencidas():
+        """A reserva sem pagamento que passou do prazo CAI — e cair é sumir.
+
+        Ela não vira uma linha vermelha para alguém limpar depois: segurar a
+        vaga era todo o sentido dela, e passado o prazo a vaga volta para o
+        estoque, a gente sai da lista de passageiros e a reserva sai do hub. O
+        registro fica (soft-delete, status 'expirada') porque isso é história —
+        o que não pode é continuar aparecendo como se ainda valesse.
+
+        Verificação preguiçosa, o mesmo padrão dos contratos
+        (`_promote_paid_contracts`): roda ao abrir as telas que mostram ou
+        contam reservas, então não depende de ninguém ter agendado nada. Para
+        soltar o estoque mesmo com o hub fechado, há o comando
+        `manage.py expirar_reservas` (cron).
+        """
+        from .enrollment import remover_da_lista
+        vencidas = list(Reservation.objects.filter(
+            is_deleted=False, status='pendente',
+            expires_at__isnull=False, expires_at__lt=timezone.now()))
+        agora = timezone.now()
+        for res in vencidas:
+            res.status = 'expirada'
+            res.is_deleted = True
+            res.deleted_at = agora
+            res.save(update_fields=['status', 'is_deleted', 'deleted_at', 'updated_at'])
+            try:
+                remover_da_lista(res)
+            except Exception:
+                logger.exception('Falha ao tirar da lista a reserva expirada %s', res.pk)
+        return len(vencidas)
+
+    def list(self, request, *args, **kwargs):
+        self.expirar_vencidas()
+        return super().list(request, *args, **kwargs)
 
     def get_queryset(self):
         qs = super().get_queryset().filter(is_deleted=False)
@@ -51,16 +98,18 @@ class ReservationViewSet(viewsets.ModelViewSet):
         PUBLICADA. Retorna None quando não há capacidade definida (sem limite)."""
         from trips.models import ListEnrollment
         from config_api.models import ReservationSettings
+        from itineraries.capacity import seats_published
         psnap = ((itinerary.published_data or {}).get('pricing_snapshot') or {}).get('config') or {}
+        # Capacidade = assentos dos BLOQUEIOS (Valores › Disponibilidade), nunca
+        # mais um número digitado. None = sem bloqueio de assento = sem limite.
+        seats = seats_published(itinerary)
         if psnap:
             pdefs = psnap.get('reservation_defaults') or {}
-            seats = psnap.get('seats_for_sale')
             on = psnap.get('reserva_online_percent'); on = on if on is not None else pdefs.get('reserva_online_percent')
             im = psnap.get('pagamento_imediato_percent'); im = im if im is not None else pdefs.get('pagamento_imediato_percent')
         else:
             pricing = getattr(itinerary, 'pricing', None)
             rs = ReservationSettings.get()
-            seats = pricing.seats_for_sale if pricing else None
             on = pricing.reserva_online_percent if (pricing and pricing.reserva_online_percent is not None) else rs.reserva_online_percent
             im = pricing.pagamento_imediato_percent if (pricing and pricing.pagamento_imediato_percent is not None) else rs.pagamento_imediato_percent
         if seats is None:
@@ -71,8 +120,18 @@ class ReservationViewSet(viewsets.ModelViewSet):
                        passenger__isnull=False, passenger__is_deleted=False)
                .count())
         avail = max(0, int(seats) - pax)
+        # O que outras reservas JÁ seguram sai da conta — senão o servidor
+        # aceitaria de novo a mesma vaga que o hub já mostra como tomada (e a
+        # tela ficava mais rígida que a regra, o que é pior do que o contrário:
+        # ninguém confia num limite que muda de lugar).
+        from django.db.models import Sum
+        held = (Reservation.objects
+                .filter(itinerary=itinerary, is_deleted=False, status__in=('pendente', 'paga'))
+                .exclude(status='pendente', expires_at__isnull=False, expires_at__lte=timezone.now())
+                .aggregate(n=Sum('pax'))['n'] or 0)
+        livre = max(0, avail - int(held))
         pct = min(100.0, on + im) if rtype == 'pagamento_imediato' else on
-        return min(avail, round(avail * pct / 100.0))
+        return min(livre, max(0, round(avail * pct / 100.0) - int(held)))
 
     def perform_create(self, serializer):
         from config_api.models import ReservationSettings
@@ -107,17 +166,122 @@ class ReservationViewSet(viewsets.ModelViewSet):
                 raise ValidationError({'agency': 'Informe a agência da reserva.'})
             agency_id = agency.id
 
-        # Prazo efetivo da reserva sem pagamento: override do roteiro > padrão global.
-        hours = None
-        if rtype == 'sem_pagamento':
-            hours = getattr(getattr(itin, 'pricing', None), 'reservation_deadline_hours', None)
-            if hours is None:
-                hours = ReservationSettings.get().deadline_hours
-        expires = timezone.now() + timedelta(hours=hours) if hours else None
+        """Prazo e responsável — as duas coisas mudam conforme QUEM reserva.
+
+        A AGÊNCIA reservando para si não escolhe nem uma nem outra: o responsável
+        é ela mesma (quem digitou) e o prazo é o do roteiro, que é a regra de
+        venda da operadora; deixá-la esticar o próprio prazo seria deixá-la
+        segurar a vaga para sempre.
+
+        A OPERADORA reservando EM NOME de uma agência escolhe as duas: o
+        operador que digitou não é quem vai acompanhar a viagem (por isso o
+        responsável é dito), e o prazo é combinado caso a caso — por isso o
+        padrão dela é NÃO vencer, e não o prazo do roteiro."""
+        pedido_resp = serializer.validated_data.pop('responsible_user', None)
+        pedido_horas = serializer.validated_data.pop('deadline_hours_input', None)
+        pedido_data = serializer.validated_data.pop('expires_at_input', None)
+
+        if scope is not None:
+            responsavel = user
+            hours = None
+            if rtype == 'sem_pagamento':
+                hours = getattr(getattr(itin, 'pricing', None), 'reservation_deadline_hours', None)
+                if hours is None:
+                    hours = ReservationSettings.get().deadline_hours
+            expires = timezone.now() + timedelta(hours=hours) if hours else None
+        else:
+            responsavel = pedido_resp
+            if responsavel is not None and not _e_da_agencia(responsavel, agency_id):
+                raise ValidationError({'responsible_user': 'Escolha alguém da agência da reserva.'})
+            hours = pedido_horas or None
+            if pedido_data:
+                expires, hours = pedido_data, None
+            elif hours:
+                expires = timezone.now() + timedelta(hours=hours)
+            else:
+                expires = None      # sem prazo: só cai se alguém cancelar
         status_val = 'paga' if rtype == 'pagamento_imediato' else 'pendente'
 
-        serializer.save(created_by=user, agency_id=agency_id, original_pax=pax,
-                        deadline_hours=hours, expires_at=expires, status=status_val)
+        # Quartos/cabines escolhidos na tela: confere contra o BLOQUEIO antes de
+        # gravar (ver reservations/availability.py). A escolha não pode chegar ao
+        # banco sem passar por aqui — o limite é do servidor, não da tela.
+        from .availability import validate_rooms
+        rooms_in = serializer.validated_data.pop('rooms_input', None) or []
+        # Quem vai para uma acomodação que JÁ existe (ou para nenhuma) não entra
+        # na conta dos quartos: a checagem "cada pessoa em exatamente um lugar"
+        # vale para quem ocupa as unidades que esta reserva está segurando.
+        sem_unidade = len(serializer.validated_data.get('list_guests') or [])
+        linhas, erro = validate_rooms(itin, max(0, pax - sem_unidade), rooms_in) if itin else ([], None)
+        if erro:
+            raise ValidationError({'rooms': erro})
+
+        res = serializer.save(created_by=user, agency_id=agency_id, original_pax=pax,
+                              deadline_hours=hours, expires_at=expires, status=status_val,
+                              responsible_user=responsavel)
+        self._save_rooms(res, linhas)
+        # Quem organiza a viagem trabalha na LISTA de passageiros: a reserva vai
+        # para lá com os quartos montados (e os lugares ainda sem nome como
+        # bloqueio da agência), e quem reservou recebe o comprovante. Nada disso
+        # pode derrubar a reserva, que já está gravada — ver enrollment.py.
+        from .enrollment import sincronizar_e_avisar
+        sincronizar_e_avisar(res)
+
+    @staticmethod
+    def _save_rooms(res, linhas):
+        """Grava as unidades da reserva (troca tudo: é a foto do que ela segura)."""
+        from .models import ReservationRoom
+        res.rooms.all().delete()
+        ReservationRoom.objects.bulk_create([
+            ReservationRoom(
+                reservation=res, kind=l['kind'], block_id=l['block_id'],
+                accommodation_id=l['option']['id'] if l['kind'] == 'terrestre' else None,
+                ship_cabin_id=l['option']['id'] if l['kind'] == 'navio' else None,
+                label=l['option']['label'] or '', capacity=l['option']['capacity'] or 1,
+                quantity=l['quantity'], guests=l.get('guests') or [],
+            ) for l in (linhas or [])
+        ])
+
+    def perform_update(self, serializer):
+        from .availability import validate_rooms
+        rooms_in = serializer.validated_data.pop('rooms_input', None)
+        res = serializer.instance
+        itin = serializer.validated_data.get('itinerary') or res.itinerary
+        pax = serializer.validated_data.get('pax') or res.pax
+        linhas = None
+        if rooms_in is not None:
+            linhas, erro = validate_rooms(itin, pax, rooms_in, ignorar_reserva=res.id)
+            if erro:
+                raise ValidationError({'rooms': erro})
+        res = serializer.save()
+        if linhas is not None:
+            self._save_rooms(res, linhas)
+            # Mudou a divisão dos quartos → a lista tem de mudar junto (sem
+            # reenviar o comprovante: a reserva é a mesma).
+            from .enrollment import sincronizar_e_avisar
+            sincronizar_e_avisar(res, avisar=False)
+
+    @action(detail=False, methods=['get'])
+    def availability(self, request):
+        """GET /api/reservations/availability/?itinerary=<id>[&reservation=<id>]
+
+        O que ainda dá para reservar em QUARTOS e CABINES — é com isto que a tela
+        sugere a divisão das pessoas e impede pedir o que não existe."""
+        from itineraries.models import Itinerary
+        from .availability import pools_for
+        # Antes de dizer o que há: o que venceu já não segura mais nada.
+        self.expirar_vencidas()
+        itin_id = request.query_params.get('itinerary')
+        itin = Itinerary.objects.filter(pk=itin_id, is_deleted=False).first() if itin_id else None
+        if itin is None:
+            return Response({'error': 'Roteiro não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+        ignorar = request.query_params.get('reservation') or None
+        pools = pools_for(itin, ignorar_reserva=ignorar)
+        return Response({
+            'itinerary': itin.id,
+            'pools': pools,
+            'has_terrestre': any(p['kind'] == 'terrestre' for p in pools),
+            'has_navio': any(p['kind'] == 'navio' for p in pools),
+        })
 
     @staticmethod
     def _reconcile(res):
@@ -156,6 +320,10 @@ class ReservationViewSet(viewsets.ModelViewSet):
         if contract.source_reservation_id != res.id:
             contract.source_reservation = res
             contract.save(update_fields=['source_reservation'])
+        # Marca QUEM foi (não só quantos): é o que permite gerar o próximo
+        # contrato da mesma reserva sem oferecer de novo quem já está num.
+        from .contratados import marcar_contratados
+        marcar_contratados(res, contract, slots=request.data.get('slots'))
         self._reconcile(res)
         return Response(self.get_serializer(res).data)
 
@@ -191,6 +359,9 @@ class ReservationViewSet(viewsets.ModelViewSet):
         instance.is_deleted = True
         instance.deleted_at = timezone.now()
         instance.save(update_fields=['is_deleted', 'deleted_at', 'updated_at'])
+        # A reserva saiu de cena: os lugares que ela pôs na lista saem com ela.
+        from .enrollment import remover_da_lista
+        remover_da_lista(instance)
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
@@ -199,6 +370,10 @@ class ReservationViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Esta reserva não pode ser cancelada.'}, status=status.HTTP_400_BAD_REQUEST)
         obj.status = 'cancelada'
         obj.save(update_fields=['status', 'updated_at'])
+        # Reserva cancelada devolve as unidades ao estoque — e some da lista de
+        # passageiros, senão a lista continuaria dizendo que essa gente viaja.
+        from .enrollment import remover_da_lista
+        remover_da_lista(obj)
         return Response(self.get_serializer(obj).data)
 
     @action(detail=False, methods=['get'])
@@ -212,6 +387,9 @@ class ReservationViewSet(viewsets.ModelViewSet):
         from itineraries.models import Itinerary
         from trips.models import ListEnrollment
         from config_api.models import ReservationSettings
+        from itineraries.capacity import seats_published
+        # As contagens do hub não podem incluir o que já venceu.
+        self.expirar_vencidas()
         rsettings = ReservationSettings.get()
 
         def blank(itin_id):
@@ -248,7 +426,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
         #    tivesse reserva antiga) sai do hub — Itinerary.objects não filtra
         #    soft-delete, então é obrigatório o is_deleted=False aqui.
         itins = (Itinerary.objects.filter(id__in=list(rows.keys()), is_deleted=False)
-                 .select_related('pricing').prefetch_related('images'))
+                 .select_related('pricing').prefetch_related('images', 'inventory_blocks'))
         vivos = set()
         for itin in itins:
             row = rows[itin.id]
@@ -258,12 +436,12 @@ class ReservationViewSet(viewsets.ModelViewSet):
             row['cover'] = self._cover_url(itin, request)
             # Capacidade/percentuais de reserva vêm da FOTO PUBLICADA (published_data),
             # não do vivo — alterações só valem no hub após republicar. O snapshot
-            # congela o ItineraryPricingConfigSerializer (inclui seats_for_sale, os
-            # percentuais e o reservation_defaults do momento da publicação).
+            # congela os BLOQUEIOS (de onde saem os assentos) e o
+            # ItineraryPricingConfigSerializer (percentuais + reservation_defaults).
             psnap = ((itin.published_data or {}).get('pricing_snapshot') or {}).get('config') or {}
+            seats = seats_published(itin)
             if psnap:
                 pdefs = psnap.get('reservation_defaults') or {}
-                seats = psnap.get('seats_for_sale')
                 on = psnap.get('reserva_online_percent')
                 on = on if on is not None else pdefs.get('reserva_online_percent')
                 im = psnap.get('pagamento_imediato_percent')
@@ -271,7 +449,6 @@ class ReservationViewSet(viewsets.ModelViewSet):
             else:
                 # Fallback: roteiro ainda sem foto publicada de valores — usa o vivo.
                 pricing = getattr(itin, 'pricing', None)
-                seats = pricing.seats_for_sale if pricing else None
                 on = pricing.reserva_online_percent if (pricing and pricing.reserva_online_percent is not None) else rsettings.reserva_online_percent
                 im = pricing.pagamento_imediato_percent if (pricing and pricing.pagamento_imediato_percent is not None) else rsettings.pagamento_imediato_percent
             row['seats_for_sale'] = seats

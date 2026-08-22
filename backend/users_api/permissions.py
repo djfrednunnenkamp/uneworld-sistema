@@ -28,6 +28,8 @@ PERMISSION_FIELDS = [
     'agencies_view',
     'agencies_edit',
     'agencies_delete',
+    'agencies_import',
+    'agencies_export',
     'agencies_view_logs',
     # Fornecedores
     'fornecedores_view',
@@ -75,6 +77,7 @@ PERMISSION_FIELDS = [
     'financeiro_payables',
     'financeiro_cashflow',
     'financeiro_past',
+    'financeiro_settle',
     # Roteiros
     'roteiros_view',
     'roteiros_open',
@@ -205,6 +208,7 @@ PERMISSION_FIELDS = [
     'settings_hotels_view', 'settings_hotels_edit', 'settings_hotels_delete', 'settings_hotels_bulk_import', 'settings_hotels_export',
     'settings_boats_view', 'settings_boats_edit', 'settings_boats_delete', 'settings_boats_bulk_import', 'settings_boats_export',
     'settings_terrestre_companies_view', 'settings_terrestre_companies_edit', 'settings_terrestre_companies_delete', 'settings_terrestre_companies_bulk_import', 'settings_terrestre_companies_export',
+    'settings_ai_connectors_view', 'settings_ai_connectors_edit', 'settings_ai_connectors_delete', 'settings_ai_connectors_bulk_import', 'settings_ai_connectors_export',
     # Operadora — por aba
     'settings_operating_company_dados_view', 'settings_operating_company_dados_edit',
     'settings_operating_company_pix_view', 'settings_operating_company_pix_edit',
@@ -288,6 +292,7 @@ STAFF_PERMISSION_FIELDS = [
     'settings_hotels_view', 'settings_hotels_edit', 'settings_hotels_delete', 'settings_hotels_bulk_import', 'settings_hotels_export',
     'settings_boats_view', 'settings_boats_edit', 'settings_boats_delete', 'settings_boats_bulk_import', 'settings_boats_export',
     'settings_terrestre_companies_view', 'settings_terrestre_companies_edit', 'settings_terrestre_companies_delete', 'settings_terrestre_companies_bulk_import', 'settings_terrestre_companies_export',
+    'settings_ai_connectors_view', 'settings_ai_connectors_edit', 'settings_ai_connectors_delete', 'settings_ai_connectors_bulk_import', 'settings_ai_connectors_export',
     # Operadora — por aba
     'settings_operating_company_dados_view', 'settings_operating_company_dados_edit',
     'settings_operating_company_pix_view', 'settings_operating_company_pix_edit',
@@ -322,9 +327,31 @@ STAFF_PERMISSION_FIELDS = [
 
 
 def get_user_permissions(user):
-    """Retorna (criando se necessário) o registro de UserPermissions do usuário."""
-    perms, _ = UserPermissions.objects.get_or_create(user=user)
+    """Retorna (criando se necessário) o registro de UserPermissions do usuário.
+
+    Memoizado na instância do usuário: dentro de uma mesma request as checagens
+    repetidas (permission class + view + serializer por linha) reutilizam a
+    MESMA linha em vez de reler o banco a cada chamada. Aproveita também o
+    `select_related('permissions')` quando o queryset já trouxe o registro."""
+    cached = getattr(user, '_uw_perms_cache', None)
+    if cached is not None:
+        return cached
+    try:
+        perms = user.permissions
+    except UserPermissions.DoesNotExist:
+        perms, _ = UserPermissions.objects.get_or_create(user=user)
+    user._uw_perms_cache = perms
     return perms
+
+
+def _prefetched_memberships(user):
+    """Lista de AgencyMember quando o queryset fez prefetch de
+    'agency_memberships'; None quando não há prefetch (aí o chamador consulta o
+    banco como sempre). Evita 1-3 queries por usuário nas listagens."""
+    cache = getattr(user, '_prefetched_objects_cache', None)
+    if cache is not None and 'agency_memberships' in cache:
+        return list(cache['agency_memberships'])
+    return None
 
 
 def permissions_dict(user):
@@ -356,7 +383,11 @@ def agency_scope_ids(user):
         return None
     if user.is_superuser or user.is_staff:
         return None
-    ids = list(user.agency_memberships.values_list('agency_id', flat=True))
+    members = _prefetched_memberships(user)
+    if members is not None:
+        ids = [m.agency_id for m in members]
+    else:
+        ids = list(user.agency_memberships.values_list('agency_id', flat=True))
     return ids or None
 
 
@@ -369,6 +400,9 @@ def is_operadora_user(user):
         return False
     if user.is_superuser or user.is_staff:
         return False
+    members = _prefetched_memberships(user)
+    if members is not None:
+        return any(m.agency.agency_type == 'operadora' for m in members)
     return user.agency_memberships.filter(agency__agency_type='operadora').exists()
 
 
@@ -418,6 +452,9 @@ def agency_admin_ids(user):
         return []
     if user.is_superuser or user.is_staff:
         return []
+    members = _prefetched_memberships(user)
+    if members is not None:
+        return [m.agency_id for m in members if m.role == 'admin']
     return list(user.agency_memberships.filter(role='admin').values_list('agency_id', flat=True))
 
 

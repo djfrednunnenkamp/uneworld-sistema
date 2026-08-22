@@ -3,12 +3,16 @@ Rastreamento automático de mudanças via sinais Django.
 Registra qualquer create/update/delete nos modelos listados em TRACKED_MODELS.
 """
 import logging
+import time as _time
 from django.db import transaction
 from django.db.models.signals import pre_save, post_save, post_delete
-from django.dispatch import receiver
 from .middleware import get_current_user, get_current_ip, get_current_source
 
 _log = logging.getLogger('audit')
+
+# Snapshot de avatar reutilizado entre logs próximos (ver _snapshot_actor_avatar).
+_AVATAR_CACHE = {}
+_AVATAR_TTL = 300  # segundos
 
 
 def _snapshot_actor_avatar(user):
@@ -25,8 +29,15 @@ def _snapshot_actor_avatar(user):
         if not name:
             return None
         from .models import AuditActorAvatar
+        # Cache curto por caminho da foto: todo log gravado pagava 1 SELECT aqui
+        # (e são muitos logs — cada escrita e cada page-view). O snapshot é
+        # imutável por source_name, então reusar por alguns minutos é seguro.
+        hit = _AVATAR_CACHE.get(name)
+        if hit and hit[0] > _time.monotonic():
+            return hit[1]
         existing = AuditActorAvatar.objects.filter(source_name=name).first()
         if existing:
+            _AVATAR_CACHE[name] = (_time.monotonic() + _AVATAR_TTL, existing)
             return existing
         import os
         from django.db import IntegrityError
@@ -42,6 +53,7 @@ def _snapshot_actor_avatar(user):
         except IntegrityError:
             # Corrida: outro log criou a mesma foto ao mesmo tempo — reaproveita.
             return AuditActorAvatar.objects.filter(source_name=name).first()
+        _AVATAR_CACHE[name] = (_time.monotonic() + _AVATAR_TTL, snap)
         return snap
     except Exception:
         _log.exception('Falha ao congelar avatar de auditoria')
@@ -397,7 +409,18 @@ def log_bulk_delete(instances, *, model_name, model_label):
 
 # ── Captura estado antes do save ────────────────────────────────────────────
 
-@receiver(pre_save)
+_FK_NAMES_CACHE = {}  # sender -> [nomes de FK] (para select_related do snapshot)
+
+
+def _fk_field_names(sender):
+    names = _FK_NAMES_CACHE.get(sender)
+    if names is None:
+        names = [f.name for f in sender._meta.concrete_fields
+                 if f.is_relation and f.related_model is not None]
+        _FK_NAMES_CACHE[sender] = names
+    return names
+
+
 def capture_pre_save(sender, instance, **kwargs):
     if sender.__name__ not in TRACKED_MODELS:
         return
@@ -405,14 +428,22 @@ def capture_pre_save(sender, instance, **kwargs):
         instance._audit_old = None
         return
     try:
-        instance._audit_old = obj_to_dict(sender.objects.get(pk=instance.pk))
+        # select_related de TODAS as FKs: o obj_to_dict do snapshot resolve o
+        # display de cada FK — sem isto era 1 SELECT por FK, em todo save de
+        # modelo rastreado (o custo dominante de qualquer escrita).
+        qs = sender.objects.all()
+        fks = _fk_field_names(sender)
+        if fks:
+            qs = qs.select_related(*fks)
+        old = qs.get(pk=instance.pk)
+        instance._audit_old = obj_to_dict(old)
+        instance._audit_old_inst = old
     except sender.DoesNotExist:
         instance._audit_old = None
 
 
 # ── Loga após save ───────────────────────────────────────────────────────────
 
-@receiver(post_save)
 def log_save(sender, instance, created, **kwargs):
     if sender.__name__ not in TRACKED_MODELS:
         return
@@ -440,6 +471,21 @@ def log_save(sender, instance, created, **kwargs):
                 changes['_file'] = m
     else:
         old = getattr(instance, '_audit_old', None) or {}
+        # FKs cujo id NÃO mudou: reaproveita o objeto relacionado já carregado
+        # no snapshot (select_related) — evita 1 SELECT por FK não-cacheada ao
+        # serializar o estado novo. O conteúdo do log não muda.
+        old_inst = getattr(instance, '_audit_old_inst', None)
+        if old_inst is not None:
+            for f in instance._meta.concrete_fields:
+                if not (f.is_relation and f.related_model is not None):
+                    continue
+                try:
+                    if (not f.is_cached(instance)
+                            and getattr(instance, f.attname) == getattr(old_inst, f.attname)
+                            and f.is_cached(old_inst)):
+                        f.set_cached_value(instance, f.get_cached_value(old_inst))
+                except Exception:
+                    pass
         new = obj_to_dict(instance)
         changes = {
             k: {'antes': old.get(k), 'depois': v}
@@ -484,7 +530,6 @@ def log_save(sender, instance, created, **kwargs):
 
 # ── Loga após delete ─────────────────────────────────────────────────────────
 
-@receiver(post_delete)
 def log_delete(sender, instance, **kwargs):
     if sender.__name__ not in TRACKED_MODELS:
         return
@@ -520,3 +565,24 @@ def log_delete(sender, instance, **kwargs):
         changes=changes,
         ip_address=get_current_ip(),
     )
+
+
+# ── Registro dos sinais ──────────────────────────────────────────────────────
+
+def connect_audit_signals():
+    """Conecta os sinais de auditoria POR MODELO rastreado (sender=Model).
+
+    Antes eles eram registrados sem sender (receiver global): além do custo de
+    despachar em todo save/delete de QUALQUER modelo, um post_delete global
+    desliga o fast-delete do ORM para o projeto inteiro — toda exclusão em
+    cascata carregava as linhas em memória para deletar uma a uma. Com o
+    registro por modelo, apenas os modelos rastreados pagam esse custo (que é
+    o comportamento desejado: o log por linha deles é intencional)."""
+    from django.apps import apps
+    for model in apps.get_models():
+        if model.__name__ not in TRACKED_MODELS:
+            continue
+        label = model._meta.label
+        pre_save.connect(capture_pre_save, sender=model, dispatch_uid=f'audit_pre_save_{label}')
+        post_save.connect(log_save, sender=model, dispatch_uid=f'audit_post_save_{label}')
+        post_delete.connect(log_delete, sender=model, dispatch_uid=f'audit_post_delete_{label}')

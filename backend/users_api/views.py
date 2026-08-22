@@ -14,6 +14,7 @@ from core.throttling import LoginRateThrottle, PasswordResetRateThrottle, Invite
 from core.file_cleanup import delete_fieldfile
 from .models import PasswordResetToken, InviteToken
 from .email_service import send_reset_password, send_invite
+from fornecedores.normalize import only_digits, validate_cpf, format_cpf
 from .permissions import PERMISSION_FIELDS, permissions_dict, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
 
 
@@ -36,9 +37,9 @@ def _has_visible_text(html):
     return bool(re.sub(r'<[^>]*>', '', html or '').strip())
 
 
-def _needs_terms_acceptance(perms):
+def _needs_terms_acceptance(perms, terms=None):
     from config_api.models import TermsAndConditions
-    terms = TermsAndConditions.get()
+    terms = terms or TermsAndConditions.get()
     if not _has_visible_text(terms.content):
         return False  # ainda não há termos cadastrados — nada pra aceitar
     if not perms.terms_accepted_at:
@@ -55,9 +56,73 @@ def _valid_job_role_id(v):
     return v if ConfigJobRole.objects.filter(id=v).exists() else None
 
 
-def serialize_user(u, perms=None):
+# ── Identidade da pessoa (CPF) ───────────────────────────────────────────────
+# O e-mail da operadora é do CARGO: quem sai devolve o endereço e quem entra o
+# assume. Por isso o e-mail não identifica ninguém — o CPF identifica.
+
+def parse_cpf(bruto):
+    """(cpf_em_digitos, erro). Vazio devolve ('', None) — quem exige é o chamador."""
+    d = only_digits(bruto or '')
+    if not d:
+        return '', None
+    if len(d) != 11:
+        return '', 'CPF incompleto.'
+    if not validate_cpf(d):
+        return '', 'CPF inválido.'
+    return d, None
+
+
+def dono_do_cpf(cpf, excluir_user_id=None):
+    """Quem já usa este CPF: (usuário ativo, usuário na lixeira). Um CPF na
+    lixeira não bloqueia por acidente — significa que a pessoa já teve conta, e
+    o certo é restaurar aquela, não abrir outra."""
+    from .models import UserPermissions
+    qs = UserPermissions.objects.filter(cpf=cpf).select_related('user')
+    if excluir_user_id:
+        qs = qs.exclude(user_id=excluir_user_id)
+    ativo = qs.filter(is_deleted=False).first()
+    lixeira = qs.filter(is_deleted=True).first()
+    return (ativo.user if ativo else None), (lixeira.user if lixeira else None)
+
+
+def erro_de_cpf_repetido(cpf, excluir_user_id=None):
+    """Response de conflito quando o CPF já é de alguém, ou None se está livre."""
+    ativo, lixeira = dono_do_cpf(cpf, excluir_user_id)
+    if ativo:
+        nome = f'{ativo.first_name} {ativo.last_name}'.strip() or ativo.email or ativo.username
+        return Response({'error': f'Este CPF já é do usuário {nome}.'}, status=400)
+    if lixeira:
+        nome = f'{lixeira.first_name} {lixeira.last_name}'.strip() or lixeira.username
+        perms = get_user_permissions(lixeira)
+        return Response({
+            'error': (f'Este CPF é de {nome}, que está em Excluídos. '
+                      f'Restaure aquela conta em vez de criar outra — o histórico da pessoa fica junto.'),
+            'code': 'cpf_na_lixeira',
+            'deleted_user': {'id': lixeira.id, 'name': nome, 'former_email': perms.former_email},
+        }, status=409)
+    return None
+
+
+def liberar_email(user, perms):
+    """Tira o e-mail da conta para que outra pessoa possa assumi-lo.
+
+    O endereço vai para `former_email` (a lixeira precisa continuar legível) e o
+    username, que é obrigatório e único no Django, vira um marcador interno.
+    Sem isso o e-mail ficaria preso a uma conta que ninguém mais usa — e o
+    login, que busca por e-mail, veria duas contas com o mesmo endereço."""
+    import uuid
+    if user.email:
+        perms.former_email = user.email
+    user.email = ''
+    user.username = f'excluido-{user.id}-{uuid.uuid4().hex[:8]}'
+    user.save(update_fields=['email', 'username'])
+    perms.save(update_fields=['former_email'])
+
+
+def serialize_user(u, perms=None, terms=None):
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
+    admin_ids = agency_admin_ids(u)
     return {
         # Usuário de agência: front usa isto para travar/auto-preencher a agência
         # (ex.: no contrato ele não escolhe agência, já é a dele).
@@ -69,8 +134,8 @@ def serialize_user(u, perms=None):
                       for am in u.agency_memberships.select_related('agency').all()]
                      if scope is not None else []),
         # Admin de agência: pode gerenciar os usuários da(s) agência(s) dele.
-        'agency_admin_ids': agency_admin_ids(u),
-        'is_agency_admin':  bool(agency_admin_ids(u)),
+        'agency_admin_ids': admin_ids,
+        'is_agency_admin':  bool(admin_ids),
         # Conta de operadora (agência tipo 'operadora'): front mostra a galeria só
         # com as lâminas; backend também restringe (GalleryImageViewSet).
         'is_operadora':     is_operadora_user(u),
@@ -81,6 +146,10 @@ def serialize_user(u, perms=None):
         'last_name':    u.last_name,
         'full_name':    f"{u.first_name} {u.last_name}".strip() or u.username,
         'phone':        perms.phone,
+        # Identidade da pessoa (o e-mail é do cargo, não dela). `former_email`
+        # só existe em conta excluída — é o endereço que ela devolveu ao sair.
+        'cpf':          format_cpf(perms.cpf) if perms.cpf else '',
+        'former_email': perms.former_email,
         'is_seller':    perms.is_seller,
         'is_promoter':  perms.is_promoter,
         'seller_commission_percent': perms.seller_commission_percent,
@@ -106,7 +175,7 @@ def serialize_user(u, perms=None):
         'profile_name': perms.profile.name if perms.profile_id else None,
         'is_deleted':   perms.is_deleted,
         'deleted_at':   perms.deleted_at,
-        'needs_terms_acceptance': _needs_terms_acceptance(perms),
+        'needs_terms_acceptance': _needs_terms_acceptance(perms, terms=terms),
         # Exclusão definitiva (purge) liberada por .env — o front só mostra o
         # botão quando isto é True E o usuário é superusuário.
         'allow_hard_delete': bool(getattr(settings, 'ALLOW_HARD_DELETE', False)),
@@ -288,57 +357,39 @@ def _avatar_op(request, perms, target):
     f = request.FILES.get('avatar') or request.FILES.get('file')
     if not f:
         return Response({'error': 'Nenhuma imagem enviada.'}, status=status.HTTP_400_BAD_REQUEST)
-    if f.size > _AVATAR_MAX_BYTES:
-        return Response({'error': 'Imagem muito grande (máximo 5 MB).'}, status=status.HTTP_400_BAD_REQUEST)
 
-    import io
-    from PIL import Image, ImageOps, UnidentifiedImageError
+    # Pipeline CENTRAL de imagem (core.images): valida o conteúdo real (não a
+    # extensão), corrige a orientação do EXIF, remove EXIF/GPS/ICC e converte
+    # para WebP. Avatar não tem transparência → achata sobre branco.
+    from core import images as imgsvc
+    from django.core.exceptions import ValidationError as DjangoValidationError
     try:
-        # 1) verifica que é uma imagem íntegra do formato esperado.
-        probe = Image.open(f)
-        fmt = (probe.format or '').upper()
-        if fmt not in _AVATAR_ALLOWED:
-            return Response({'error': 'Formato não suportado. Use JPG, PNG, WEBP ou GIF.'}, status=status.HTTP_400_BAD_REQUEST)
-        probe.verify()                       # detecta arquivo corrompido/falsificado
-        # 2) reabre (verify invalida o objeto), normaliza orientação e fundo.
-        f.seek(0)
-        img = Image.open(f)
-        img = ImageOps.exif_transpose(img)
-        if img.mode in ('RGBA', 'LA', 'P'):
-            img = img.convert('RGBA')
-            bg = Image.new('RGB', img.size, (255, 255, 255))
-            bg.paste(img, mask=img.split()[-1])
-            img = bg
-        else:
-            img = img.convert('RGB')
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
-        return Response({'error': 'Arquivo de imagem inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        processed = imgsvc.process_image(
+            f, preset='avatar', max_dim=512, flatten_bg=(255, 255, 255),
+            max_bytes=_AVATAR_MAX_BYTES,
+        )
+    except DjangoValidationError as e:
+        return Response({'error': (e.messages[0] if e.messages else 'Arquivo de imagem inválido.')},
+                        status=status.HTTP_400_BAD_REQUEST)
 
-    # 3) redimensiona (avatar não precisa ser grande) e re-encoda como JPEG.
-    img.thumbnail((512, 512))
-    buf = io.BytesIO()
-    img.save(buf, format='JPEG', quality=85, optimize=True)
-    buf.seek(0)
-
-    from django.core.files.base import ContentFile
-    if perms.avatar:
-        delete_fieldfile(perms.avatar, 'avatar do usuário')
-    perms.avatar.save(f'{target.id}.jpg', ContentFile(buf.read()), save=False)
+    # SUBSTITUIÇÃO SEGURA: grava a nova, e só depois de o save() do registro
+    # persistir a referência é que o arquivo antigo é apagado (ver abaixo).
+    avatar_antigo = perms.avatar if perms.avatar else None
+    perms.avatar.save(f'{target.id}.webp', processed.content, save=False)
     update_fields = ['avatar']
 
     # Não-destrutivo: guarda a imagem ORIGINAL (para reabrir/desfazer) + o recorte.
     from passengers.validators import sanitize_image, parse_crop
-    from django.core.exceptions import ValidationError as DjangoValidationError
     orig = request.FILES.get('original')
+    original_antigo = None
     if orig:
         try:
             cf = sanitize_image(orig, fmt='JPEG', max_dim=1600, bg=(255, 255, 255), max_bytes=_AVATAR_MAX_BYTES)
         except DjangoValidationError:
             cf = None
         if cf is not None:
-            if perms.avatar_original:
-                delete_fieldfile(perms.avatar_original, 'avatar original do usuário')
-            perms.avatar_original.save(f'{target.id}_orig.jpg', cf, save=False)
+            original_antigo = perms.avatar_original if perms.avatar_original else None
+            perms.avatar_original.save(f'{target.id}_orig.webp', cf, save=False)
             update_fields.append('avatar_original')
     crop = parse_crop(request.data.get('crop'))
     if crop:
@@ -346,6 +397,12 @@ def _avatar_op(request, perms, target):
         update_fields.append('avatar_crop')
 
     perms.save(update_fields=update_fields)
+    # Referências novas já persistidas → só agora os arquivos antigos saem do
+    # storage (nunca antes: uma falha no meio deixaria o usuário sem foto).
+    if avatar_antigo and avatar_antigo.name != perms.avatar.name:
+        delete_fieldfile(avatar_antigo, 'avatar do usuário')
+    if original_antigo and original_antigo.name != perms.avatar_original.name:
+        delete_fieldfile(original_antigo, 'avatar original do usuário')
     log_event('upload', model_name='UserPermissions', model_label='Foto de perfil',
               object_id=target.id, object_repr=f'Foto de perfil — {user_display(target)}', user=request.user)
     return Response(serialize_user(target))
@@ -385,12 +442,60 @@ def user_list(request):
         users = (User.objects
                  .filter(agency_memberships__agency_id__in=admin_ids, is_superuser=False, is_staff=False)
                  .distinct().order_by('username'))
+    # Carrega de uma vez o que serialize_user consulta por usuário (permissões,
+    # perfil/cargo, agências) e os Termos, que valem para todos.
+    users = (users
+             .select_related('permissions__profile', 'permissions__job_role')
+             .prefetch_related('agency_memberships__agency'))
+    from config_api.models import TermsAndConditions
+    terms = TermsAndConditions.get()
     result = []
     for u in users:
         perms = get_user_permissions(u)
         if bool(perms.is_deleted) == show_deleted:
-            result.append(serialize_user(u, perms))
+            result.append(serialize_user(u, perms, terms=terms))
     return Response(result)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def user_lookup_cpf(request):
+    """Consulta ANTES de cadastrar: este CPF já é de alguém?
+
+    É o primeiro passo do "Novo usuário" — o e-mail não serve para essa
+    pergunta (ele muda de dono quando alguém sai da vaga), então quem responde
+    é o CPF. Três respostas possíveis:
+      - livre                → pode cadastrar do zero
+      - já existe, ativo     → é a mesma pessoa; edite o cadastro dela
+      - já existe, excluído  → ela já trabalhou aqui; restaure em vez de duplicar
+
+    Quem não pode gerenciar aquela conta recebe só o "existe", sem nome nem
+    e-mail: a consulta não pode virar um jeito de descobrir quem trabalha na
+    operadora digitando CPFs.
+    """
+    if not (has_any_perm(request.user, 'manage_users', 'users_edit') or agency_admin_ids(request.user)):
+        return Response({'error': 'Sem permissão.'}, status=403)
+
+    cpf, erro = parse_cpf(request.query_params.get('cpf'))
+    if not cpf:
+        return Response({'error': erro or 'Informe o CPF.'}, status=400)
+
+    ativo, lixeira = dono_do_cpf(cpf)
+    achado = ativo or lixeira
+    if not achado:
+        return Response({'found': False, 'cpf': format_cpf(cpf)})
+
+    perms = get_user_permissions(achado)
+    pode_ver = (has_any_perm(request.user, 'manage_users', 'users_edit')
+                or can_manage_agency_user(request.user, achado))
+    if not pode_ver:
+        return Response({'found': True, 'visible': False, 'deleted': bool(lixeira),
+                         'cpf': format_cpf(cpf)})
+    return Response({
+        'found': True, 'visible': True, 'deleted': bool(lixeira),
+        'cpf': format_cpf(cpf),
+        'user': serialize_user(achado, perms),
+    })
 
 
 @api_view(['POST'])
@@ -412,6 +517,15 @@ def user_create(request):
         return Response({'error': 'E-mail é obrigatório.'}, status=400)
     if User.objects.filter(email__iexact=email).exists():
         return Response({'error': 'E-mail já cadastrado.'}, status=400)
+
+    # CPF é obrigatório em conta NOVA: é ele que diz quem é a pessoa. O e-mail,
+    # na operadora, é do cargo — muda de dono quando alguém sai.
+    cpf, erro_cpf = parse_cpf(data.get('cpf'))
+    if not cpf:
+        return Response({'error': erro_cpf or 'CPF é obrigatório.'}, status=400)
+    conflito = erro_de_cpf_repetido(cpf)
+    if conflito:
+        return conflito
 
     user = User.objects.create_user(
         username=email, password=None, email=email,
@@ -476,6 +590,11 @@ def user_create(request):
         target_agency = req_ag if req_ag in actor_admin_ids else actor_admin_ids[0]
         AgencyMember.objects.get_or_create(agency_id=target_agency, user=user, defaults={'role': 'operator'})
 
+    # O CPF já foi validado lá em cima — grava junto com o resto do perfil.
+    perms_cpf = get_user_permissions(user)
+    perms_cpf.cpf = cpf
+    perms_cpf.save(update_fields=['cpf'])
+
     if 'phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data or 'show_on_site' in data:
         perms = get_user_permissions(user)
         fields = []
@@ -530,6 +649,48 @@ def user_update(request, pk):
 
     data = request.data
     if has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit:
+        # ── CPF ───────────────────────────────────────────────────────────────
+        # É a IDENTIDADE da pessoa, então é campo FIXO: uma vez gravado, não
+        # muda. Um CPF que se pode trocar não identifica ninguém — bastaria
+        # editá-lo para uma conta virar outra pessoa, levando junto todo o
+        # histórico dela.
+        #
+        # Só é COBRADO quando se edita o CADASTRO (nome, e-mail ou o próprio
+        # CPF) — é assim que as contas antigas, que nasceram sem ele, vão
+        # ficando identificadas, sem travar ninguém de uma vez. Uma ação pontual
+        # (bloquear, trocar o cargo, mexer em permissão) passa direto: senão
+        # bastaria um usuário sem CPF para o botão de bloquear parar de
+        # funcionar.
+        #
+        # A única porta é o superusuário CORRIGIR um CPF digitado errado, e
+        # ainda assim de propósito (`cpf_corrigir: true`) — sem isso, o erro de
+        # digitação só se resolveria apagando a conta e perdendo o histórico.
+        perms_atual = get_user_permissions(user)
+        editando_cadastro = any(k in data for k in ('cpf', 'email', 'first_name', 'last_name'))
+        if 'cpf' in data or (editando_cadastro and not perms_atual.cpf):
+            cpf, erro_cpf = parse_cpf(data.get('cpf') if 'cpf' in data else perms_atual.cpf)
+            if not cpf:
+                return Response({'error': erro_cpf or 'CPF é obrigatório.'}, status=400)
+            if cpf != perms_atual.cpf:
+                if perms_atual.cpf:
+                    if not (request.user.is_superuser and data.get('cpf_corrigir')):
+                        return Response({'error': (
+                            'O CPF identifica a pessoa e não pode ser alterado. '
+                            'Se foi digitado errado, um superusuário corrige pela opção '
+                            '“Corrigir CPF”.')}, status=400)
+                    from audit.tracking import log_event
+                    anterior = perms_atual.cpf
+                    log_event('update', model_name='UserPermissions', model_label='Usuário',
+                              object_id=user.id,
+                              object_repr=f'{user.first_name} {user.last_name}'.strip() or user.email or user.username,
+                              changes={'cpf': {'antes': format_cpf(anterior), 'depois': format_cpf(cpf)}},
+                              user=request.user)
+                conflito = erro_de_cpf_repetido(cpf, excluir_user_id=user.pk)
+                if conflito:
+                    return conflito
+                perms_atual.cpf = cpf
+                perms_atual.save(update_fields=['cpf'])
+
         if 'first_name' in data: user.first_name = data['first_name']
         if 'last_name'  in data: user.last_name  = data['last_name']
         if 'email' in data:
@@ -813,6 +974,9 @@ def user_delete(request, pk):
     perms.save(update_fields=['is_deleted', 'deleted_at'])
     user.is_active = False
     user.save(update_fields=['is_active'])
+    # O e-mail volta para a operadora: quem assumir a vaga usa o mesmo endereço.
+    # Quem continua identificando esta conta é o CPF, que fica onde está.
+    liberar_email(user, perms)
     _log_user_action(request.user, user, 'delete')
     return Response(status=204)
 
@@ -851,9 +1015,35 @@ def user_restore(request, pk):
     except User.DoesNotExist:
         return Response({'error': 'Usuário não encontrado.'}, status=404)
     perms = get_user_permissions(user)
+    # Ao excluir, a conta devolveu o e-mail. Para voltar ela precisa de um: o
+    # antigo, se ninguém o assumiu, ou um novo informado por quem restaura.
+    if not user.email:
+        alvo = (request.data.get('email') or perms.former_email or '').strip().lower()
+        if not alvo:
+            return Response({'error': 'Informe o e-mail para restaurar esta conta.'}, status=400)
+        dono = User.objects.filter(email__iexact=alvo).exclude(pk=user.pk).first()
+        if dono:
+            nome = f'{dono.first_name} {dono.last_name}'.strip() or dono.email
+            return Response({
+                'error': (f'O e-mail {alvo} agora é de {nome}. '
+                          f'Restaure informando outro e-mail para esta pessoa.'),
+                'code': 'email_ocupado',
+            }, status=409)
+        user.email = alvo
+        user.username = alvo
+        user.save(update_fields=['email', 'username'])
+        perms.former_email = ''
+    # Voltar do zero: dois ativos não podem ser a mesma pessoa.
+    if perms.cpf:
+        ativo, _ = dono_do_cpf(perms.cpf, excluir_user_id=user.pk)
+        if ativo:
+            nome = f'{ativo.first_name} {ativo.last_name}'.strip() or ativo.email
+            return Response({'error': f'Já existe um usuário ativo com este CPF ({nome}).'}, status=400)
     perms.is_deleted = False
     perms.deleted_at = None
-    perms.save(update_fields=['is_deleted', 'deleted_at'])
+    user.is_active = True
+    user.save(update_fields=['is_active'])
+    perms.save(update_fields=['is_deleted', 'deleted_at', 'former_email'])
     _log_user_action(request.user, user, 'restore')
     return Response(serialize_user(user, perms))
 

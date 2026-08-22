@@ -2,6 +2,8 @@ import csv
 import io
 import re
 import requests
+from decimal import Decimal, InvalidOperation
+
 from django.db import transaction
 from django.db.models import Q, Count
 from django.http import StreamingHttpResponse, HttpResponse
@@ -24,7 +26,9 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigHighlight, ConfigSpecialDate,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
-                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings)
+                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
+                     CardBrand, PaymentGateway, GatewayFee,
+)
 from users_api.permissions import RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
 from dashboard.jobs import run_job
@@ -1235,11 +1239,12 @@ class HotelMediaViewSet(viewsets.ModelViewSet):
         if not f:
             raise DRFValidationError({'file': ['Envie um arquivo de imagem ou vídeo.']})
         try:
-            kind_str = validate_media_file(f)   # valida e define o tipo pela extensão real
+            # Imagem volta convertida em WebP (core.images); vídeo segue no fluxo próprio.
+            kind_str, processed = validate_media_file(f)
         except DjangoValidationError as e:
             raise DRFValidationError({'file': e.messages})
         kind = ConfigHotelMedia.VIDEO if kind_str == 'video' else ConfigHotelMedia.IMAGE
-        serializer.save(kind=kind)
+        serializer.save(kind=kind, file=processed)
 
     @action(detail=False, methods=['post'], url_path='reorder')
     def reorder(self, request):
@@ -1347,11 +1352,12 @@ class BoatMediaViewSet(viewsets.ModelViewSet):
         if not f:
             raise DRFValidationError({'file': ['Envie um arquivo de imagem ou vídeo.']})
         try:
-            kind_str = validate_media_file(f)   # valida e define o tipo pela extensão real
+            # Imagem volta convertida em WebP (core.images); vídeo segue no fluxo próprio.
+            kind_str, processed = validate_media_file(f)
         except DjangoValidationError as e:
             raise DRFValidationError({'file': e.messages})
         kind = ConfigBoatMedia.VIDEO if kind_str == 'video' else ConfigBoatMedia.IMAGE
-        serializer.save(kind=kind)
+        serializer.save(kind=kind, file=processed)
 
     @action(detail=False, methods=['post'], url_path='reorder')
     def reorder(self, request):
@@ -1405,7 +1411,7 @@ class ContinentViewSet(viewsets.ModelViewSet):
 class PaymentMethodSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigPaymentMethod
-        fields = ['id', 'name']
+        fields = ['id', 'name', 'kind']
 
 
 class PaymentMethodViewSet(viewsets.ModelViewSet):
@@ -1413,6 +1419,179 @@ class PaymentMethodViewSet(viewsets.ModelViewSet):
     serializer_class = PaymentMethodSerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_payment_methods')
+
+
+# ── Cartão: bandeiras, gateways e taxas ─────────────────────────────────────
+
+def _texto_do_csv(request):
+    """(texto, None) ou (None, Response de erro). As planilhas das adquirentes
+    costumam vir em latin-1, não em UTF-8."""
+    arquivo = request.FILES.get('file')
+    if not arquivo:
+        return None, Response({'error': 'Envie o arquivo CSV.'}, status=status.HTTP_400_BAD_REQUEST)
+    bruto = arquivo.read()
+    try:
+        return bruto.decode('utf-8-sig'), None
+    except UnicodeDecodeError:
+        return bruto.decode('latin-1'), None
+
+
+class CardBrandSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = CardBrand
+        fields = ['id', 'name', 'is_active', 'order']
+
+
+class CardBrandViewSet(viewsets.ModelViewSet):
+    queryset = CardBrand.objects.all()
+    serializer_class = CardBrandSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_payment_methods')
+
+
+class GatewayFeeSerializer(serializers.ModelSerializer):
+    brand_name = serializers.CharField(source='brand.name', read_only=True)
+
+    class Meta:
+        model  = GatewayFee
+        fields = ['id', 'gateway', 'brand', 'brand_name', 'installments', 'percent']
+
+
+class PaymentGatewaySerializer(serializers.ModelSerializer):
+    """O gateway já vem com as taxas: é a tabela inteira que interessa, e quem
+    lê (a tela de configuração e o site) sempre quer as duas coisas juntas."""
+    fees = GatewayFeeSerializer(many=True, read_only=True)
+    fee_count = serializers.SerializerMethodField()
+
+    def get_fee_count(self, obj):
+        return obj.fees.count()
+
+    class Meta:
+        model  = PaymentGateway
+        fields = ['id', 'name', 'is_active', 'notes', 'order', 'fees', 'fee_count']
+
+
+class PaymentGatewayViewSet(viewsets.ModelViewSet):
+    queryset = PaymentGateway.objects.prefetch_related('fees__brand').all()
+    serializer_class = PaymentGatewaySerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_payment_methods')
+
+    @action(detail=True, methods=['put'], url_path='fees')
+    def set_fees(self, request, pk=None):
+        """Troca a tabela inteira de um gateway.
+
+        Substituir tudo (em vez de mexer linha a linha) é o que casa com a
+        origem do dado: a adquirente manda a tabela nova por inteiro quando o
+        contrato muda, e uma tabela meio velha meio nova não existe no mundo
+        real. Corpo: [{'brand': <id|nome>, 'installments': n, 'percent': x}, …]"""
+        gw = self.get_object()
+        linhas = request.data if isinstance(request.data, list) else request.data.get('fees') or []
+        objetos, erros = [], []
+        for i, linha in enumerate(linhas, start=1):
+            marca = linha.get('brand')
+            brand = (CardBrand.objects.filter(pk=marca).first() if str(marca).isdigit()
+                     else CardBrand.objects.filter(name__iexact=str(marca or '').strip()).first())
+            if brand is None:
+                erros.append(f'Linha {i}: bandeira "{marca}" não existe.')
+                continue
+            try:
+                parcelas = int(linha.get('installments'))
+                pct = Decimal(str(linha.get('percent')))
+            except (TypeError, ValueError, InvalidOperation):
+                erros.append(f'Linha {i}: parcelas/percentual inválidos.')
+                continue
+            objetos.append(GatewayFee(gateway=gw, brand=brand, installments=parcelas, percent=pct))
+        if erros:
+            return Response({'error': ' '.join(erros)}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            gw.fees.all().delete()
+            GatewayFee.objects.bulk_create(objetos)
+        return Response(PaymentGatewaySerializer(gw).data)
+
+    @action(detail=True, methods=['post'], url_path='import-csv',
+            parser_classes=[MultiPartParser, FormParser])
+    def import_csv_deste(self, request, pk=None):
+        """Importa a tabela de UM gateway — o arquivo que a adquirente mandou
+        para este contrato.
+
+        O nome dentro do arquivo não precisa bater com o nome daqui: quem
+        escolheu o gateway foi o usuário, ao abrir esta tela. Com uma tabela só,
+        ela é a tabela deste gateway, ponto. Com várias, aí sim é preciso saber
+        qual — e o erro diz quais vieram, em vez de escolher por conta própria.
+        """
+        gw = self.get_object()
+        texto, erro = _texto_do_csv(request)
+        if erro:
+            return erro
+
+        from .card_fees import ler_tabela_de_taxas
+        tabelas, avisos = ler_tabela_de_taxas(texto)
+        if not tabelas:
+            return Response({'error': 'Não encontrei nenhuma tabela de taxas neste arquivo.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if len(tabelas) > 1:
+            escolhida = next((t for t in tabelas
+                              if t['name'].strip().lower() == gw.name.strip().lower()), None)
+            if escolhida is None:
+                nomes = ', '.join(f'"{t["name"]}"' for t in tabelas)
+                return Response({'error': f'O arquivo tem {len(tabelas)} tabelas ({nomes}) e nenhuma '
+                                          f'se chama "{gw.name}". Use o "Importar" da lista de gateways.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            tabelas = [escolhida]
+
+        with transaction.atomic():
+            gw.fees.all().delete()
+            linhas = []
+            for f in tabelas[0]['fees']:
+                brand, _ = CardBrand.objects.get_or_create(name=f['brand'], defaults={'order': 0})
+                linhas.append(GatewayFee(gateway=gw, brand=brand,
+                                         installments=f['installments'], percent=f['percent']))
+            GatewayFee.objects.bulk_create(linhas)
+        return Response({'taxas': len(linhas), 'avisos': avisos,
+                         'gateway': PaymentGatewaySerializer(gw).data})
+
+    @action(detail=False, methods=['post'], url_path='import-csv',
+            parser_classes=[MultiPartParser, FormParser])
+    def import_csv(self, request):
+        """Importa o CSV que as adquirentes mandam (ver config_api/card_fees.py).
+
+        Cada tabela do arquivo vira um gateway e substitui a tabela dele —
+        importar de novo o mesmo arquivo dá exatamente o mesmo resultado. As
+        bandeiras que ainda não existem são criadas: obrigar a cadastrá-las
+        antes seria pedir para digitar o que o arquivo já diz."""
+        texto, erro = _texto_do_csv(request)
+        if erro:
+            return erro
+
+        from .card_fees import ler_tabela_de_taxas
+        tabelas, avisos = ler_tabela_de_taxas(texto)
+        if not tabelas:
+            return Response({'error': 'Não encontrei nenhuma tabela de taxas neste arquivo.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        criados, atualizados, total = 0, 0, 0
+        with transaction.atomic():
+            for ordem, t in enumerate(tabelas):
+                gw, novo = PaymentGateway.objects.get_or_create(
+                    name=t['name'], defaults={'order': ordem})
+                criados += 1 if novo else 0
+                atualizados += 0 if novo else 1
+                gw.fees.all().delete()
+                linhas = []
+                for f in t['fees']:
+                    brand, _ = CardBrand.objects.get_or_create(
+                        name=f['brand'], defaults={'order': 0})
+                    linhas.append(GatewayFee(gateway=gw, brand=brand,
+                                             installments=f['installments'], percent=f['percent']))
+                GatewayFee.objects.bulk_create(linhas)
+                total += len(linhas)
+        return Response({
+            'gateways_criados': criados, 'gateways_atualizados': atualizados,
+            'taxas': total, 'avisos': avisos,
+            'gateways': PaymentGatewaySerializer(
+                PaymentGateway.objects.prefetch_related('fees__brand').all(), many=True).data,
+        })
 
 
 class PaymentPlanSerializer(serializers.ModelSerializer):
@@ -2081,6 +2260,68 @@ class AirportViewSet(viewsets.ModelViewSet):
 from .airline_logos import normalize_logo_bytes, normalized_kiwi_logo, save_airline_logo
 
 
+# ── Conectores de IA (Configurações) ─────────────────────────────────────────
+
+class AIConnectorSerializer(serializers.ModelSerializer):
+    logo = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = AIConnector
+        fields = ['id', 'name', 'url', 'logo', 'is_favorite', 'is_active', 'order']
+
+    def get_logo(self, obj):
+        return obj.logo.url if obj.logo else None
+
+
+class AIConnectorViewSet(viewsets.ModelViewSet):
+    """Catálogo das IAs que a equipe usa (ChatGPT, Claude, Gemini…). Só guarda
+    nome, link e logo — o sistema não conversa com nenhuma delas; os pop-ups de
+    "… com IA" apenas oferecem o atalho para abrir o site."""
+    queryset         = AIConnector.objects.all()
+    serializer_class = AIConnectorSerializer
+    pagination_class = ConfigListPagination
+    get_permissions  = _settings_perm('settings_ai_connectors')
+
+    def get_queryset(self):
+        qs = AIConnector.objects.all()
+        q = self.request.query_params.get('q', '').strip()
+        if q:
+            qs = qs.filter(Q(name__icontains=q) | Q(url__icontains=q))
+        if self.request.query_params.get('active') in ('1', 'true', 'True'):
+            qs = qs.filter(is_active=True)
+        return qs
+
+    @action(detail=True, methods=['post'], url_path='logo', parser_classes=[MultiPartParser, FormParser])
+    def set_logo(self, request, pk=None):
+        """Define/remove a logo. A imagem passa pelo pipeline central
+        (core/images.py): conteúdo validado, metadados removidos e saída WebP."""
+        obj = self.get_object()
+        if str(request.data.get('clear', '')).lower() in ('1', 'true'):
+            if obj.logo:
+                obj.logo.delete(save=True)
+            return Response(AIConnectorSerializer(obj, context=self.get_serializer_context()).data)
+        f = request.FILES.get('logo') or request.FILES.get('file')
+        if not f:
+            return Response({'error': 'Envie a imagem.'}, status=status.HTTP_400_BAD_REQUEST)
+        from core import images as imgsvc
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            processed = imgsvc.process_image(f, preset='logo', max_dim=320)
+        except DjangoValidationError as e:
+            return Response({'error': (e.messages[0] if e.messages else 'Imagem inválida.')},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # Substituição segura: grava a nova e só então descarta a antiga.
+        antiga = obj.logo if obj.logo else None
+        nome_antigo = antiga.name if antiga else ''
+        obj.logo.save('logo.webp', processed.content, save=True)
+        if nome_antigo and nome_antigo != obj.logo.name:
+            try:
+                antiga.storage.delete(nome_antigo)
+            except Exception:
+                logger.warning('Logo antiga %s não removida', nome_antigo, exc_info=True)
+        return Response(AIConnectorSerializer(obj, context=self.get_serializer_context()).data)
+
+
 class AirlineSerializer(serializers.ModelSerializer):
     logo = serializers.SerializerMethodField()
 
@@ -2208,10 +2449,29 @@ class BusMapViewSet(viewsets.ModelViewSet):
 # ── Configurações globais do sistema ─────────────────────────────────────────
 
 class SystemSettingsSerializer(serializers.ModelSerializer):
+    # Quem sempre recebe os avisos das listas. Grava por id; devolve também os
+    # dados (nome/e-mail) para a tela não precisar de uma segunda requisição.
+    list_notification_users_data = serializers.SerializerMethodField()
+
+    def get_list_notification_users_data(self, obj):
+        saida = []
+        for u in obj.list_notification_users.all():
+            perms = getattr(u, 'permissions', None)
+            saida.append({
+                'id': u.id,
+                'name': (u.get_full_name() or u.username),
+                'email': u.email,
+                # A tela mostra a foto do usuário na pílula — vai junto para não
+                # precisar de uma segunda requisição só por causa do avatar.
+                'avatar_url': (perms.avatar.url if perms and perms.avatar else None),
+            })
+        return saida
+
     class Meta:
         model  = SystemSettings
-        fields = ['deadline_notification_emails',
-                  'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method']
+        fields = ['deadline_notification_emails', 'list_notification_users', 'list_notification_users_data',
+                  'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
+                  'passenger_address_required']
 
 @api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
@@ -2230,7 +2490,11 @@ def system_settings(request):
     # padrões de desconto à vista, que o formulário de contrato precisa ler.
     data = SystemSettingsSerializer(obj).data
     if not is_admin:
-        data = {k: data.get(k) for k in ('a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method')}
+        # `passenger_address_required` entra aqui porque QUEM CADASTRA passageiro
+        # precisa dela para saber se cobra o endereço — e cadastrar passageiro
+        # não é privilégio de admin.
+        data = {k: data.get(k) for k in ('a_vista_discount_mode', 'a_vista_discount_value',
+                                         'a_vista_payment_method', 'passenger_address_required')}
     return Response(data)
 
 
@@ -2368,27 +2632,29 @@ def branding_logo_set(request, slot):
     from passengers.validators import validate_document_file, sanitize_image, parse_crop
     from django.core.exceptions import ValidationError as DjangoValidationError
     try:
-        validate_document_file(up, allowed_exts={'.png', '.jpg', '.jpeg', '.webp'}, allow_images=True)
+        # Pipeline central: valida o conteúdo real e devolve WebP sem metadados.
+        up = validate_document_file(up, allow_images=True, preset='logo')
     except DjangoValidationError as e:
         return Response({'error': (e.messages[0] if e.messages else 'Imagem inválida.')}, status=status.HTTP_400_BAD_REQUEST)
-    old = getattr(obj, field)
-    if old:
-        old.delete(save=False)
+    # SUBSTITUIÇÃO SEGURA: guarda a referência antiga e só apaga o arquivo depois
+    # que o novo estiver gravado (ver o obj.save() no fim desta função).
+    antiga = getattr(obj, field) or None
+    antiga_nome = antiga.name if antiga else ''
     setattr(obj, field, up)
     update_fields = [field]
 
     # Não-destrutivo: guarda a ORIGINAL (para reabrir/desfazer) + o recorte.
     orig = request.FILES.get('original')
+    antiga_orig_nome = ''
     if orig:
         try:
-            cf = sanitize_image(orig, fmt='PNG', max_dim=1600)
+            cf = sanitize_image(orig, max_dim=1600)
         except DjangoValidationError:
             cf = None
         if cf is not None:
             oldo = getattr(obj, ofield, None)
-            if oldo:
-                oldo.delete(save=False)
-            getattr(obj, ofield).save('logo_orig.png', cf, save=False)
+            antiga_orig_nome = oldo.name if oldo else ''
+            getattr(obj, ofield).save('logo_orig.webp', cf, save=False)
             update_fields.append(ofield)
     crop = parse_crop(request.data.get('crop'))
     if crop:
@@ -2396,7 +2662,27 @@ def branding_logo_set(request, slot):
         update_fields.append('branding_crops')
 
     obj.save(update_fields=update_fields)
+    # Referência nova já persistida → agora sim é seguro descartar os arquivos
+    # antigos do storage (evita órfão no S3 sem arriscar perder a logo).
+    _descartar_arquivo(obj, field, antiga_nome)
+    _descartar_arquivo(obj, ofield, antiga_orig_nome)
     return Response({'url': request.build_absolute_uri(getattr(obj, field).url)})
+
+
+def _descartar_arquivo(obj, field, nome_antigo):
+    """Apaga do storage um arquivo que acabou de ser SUBSTITUÍDO. Só roda depois
+    que a referência nova já está no banco; falha aqui não é fatal (um órfão é
+    melhor do que uma imagem perdida)."""
+    if not nome_antigo:
+        return
+    atual = getattr(obj, field, None)
+    if atual and atual.name == nome_antigo:
+        return                      # não trocou de arquivo: não apaga nada
+    try:
+        obj._meta.get_field(field).storage.delete(nome_antigo)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning('Não foi possível remover %s', nome_antigo, exc_info=True)
 
 
 # ── Dados da operadora (UneWorld) — pré-preenche contratos ──────────────────
@@ -2462,7 +2748,8 @@ def operating_company(request):
             from django.core.exceptions import ValidationError as DjangoValidationError
             from passengers.validators import validate_document_file
             try:
-                sig = validate_document_file(sig, allowed_exts={'.png', '.jpg', '.jpeg', '.webp'}, allow_images=True)
+                # Pipeline central: assinatura vira WebP com transparência.
+                sig = validate_document_file(sig, allow_images=True, preset='logo')
             except DjangoValidationError as e:
                 return Response({'error': 'Assinatura inválida: ' + ' '.join(e.messages)}, status=400)
             obj.ceo_signature = sig

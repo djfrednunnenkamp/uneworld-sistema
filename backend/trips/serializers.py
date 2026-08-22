@@ -10,13 +10,13 @@ class DestinationSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'country', 'description', 'image']
 
     def validate_image(self, value):
-        # Mesma validação segura dos demais uploads (tamanho, magic bytes,
-        # anti image-bomb, re-processamento que remove metadados/payloads).
+        # Pipeline central de imagem (core.images): valida o conteúdo real,
+        # remove metadados e devolve a imagem convertida em WebP.
         if value:
             from passengers.validators import validate_document_file
             from django.core.exceptions import ValidationError as DjangoValidationError
             try:
-                validate_document_file(value, allowed_exts={'.jpg', '.jpeg', '.png', '.webp'}, allow_images=True)
+                return validate_document_file(value, allow_images=True)
             except DjangoValidationError as e:
                 raise serializers.ValidationError(e.messages)
         return value
@@ -107,7 +107,11 @@ class RoteiroSerializer(serializers.ModelSerializer):
         # Grupos de cabine (categoria + capacidade) que TÊM preço definido no
         # roteiro (linhas de acomodação de navio) — para a lista só oferecer esses.
         out, seen = [], set()
-        for l in obj.accommodation_lines.select_related('ship_cabin').all():
+        cache = getattr(obj, '_prefetched_objects_cache', None) or {}
+        lines = cache.get('accommodation_lines')
+        if lines is None:
+            lines = obj.accommodation_lines.select_related('ship_cabin').all()
+        for l in lines:
             if not (l.ship_cabin_id or l.accommodation_label):
                 continue   # é hotel, não cabine
             cat = (l.ship_cabin.category if l.ship_cabin_id else
@@ -124,9 +128,15 @@ class RoteiroSerializer(serializers.ModelSerializer):
         # (ItineraryDeparture), na ordem, sem repetir. É de onde o grupo sai.
         from itineraries.models import ItineraryDeparture
         seen, out = set(), []
-        for d in (ItineraryDeparture.objects
-                  .filter(itinerary=obj, airport__isnull=False)
-                  .select_related('airport').order_by('order', 'id')):
+        cache = getattr(obj, '_prefetched_objects_cache', None) or {}
+        if 'departures' in cache:
+            deps = sorted((d for d in cache['departures'] if d.airport_id),
+                          key=lambda d: (d.order, d.id))
+        else:
+            deps = (ItineraryDeparture.objects
+                    .filter(itinerary=obj, airport__isnull=False)
+                    .select_related('airport').order_by('order', 'id'))
+        for d in deps:
             a = d.airport
             if a.id in seen:
                 continue
@@ -169,6 +179,18 @@ class AirportBriefSerializer(serializers.Serializer):
 
 
 class PassengerListSerializer(serializers.ModelSerializer):
+    # Usuários desta lista com nome/e-mail/foto — a tela mostra a pílula com a
+    # foto e não precisa cruzar com o cadastro de usuários.
+    notification_users_data = serializers.SerializerMethodField()
+
+    def get_notification_users_data(self, obj):
+        saida = []
+        for u in obj.notification_users.all():
+            perms = getattr(u, 'permissions', None)
+            saida.append({'id': u.id, 'name': (u.get_full_name() or u.username), 'email': u.email,
+                          'avatar_url': (perms.avatar.url if perms and perms.avatar else None)})
+        return saida
+
     suppliers_data      = SupplierSerializer(source='suppliers',         many=True, read_only=True)
     additionals_data    = ListAdditionalSerializer(source='additionals', many=True, read_only=True)
     roteiros_data       = RoteiroSerializer(source='roteiros',           many=True, read_only=True)
@@ -181,7 +203,9 @@ class PassengerListSerializer(serializers.ModelSerializer):
     guides              = serializers.SerializerMethodField()
     default_airports    = serializers.PrimaryKeyRelatedField(queryset=Airport.objects.all(),       many=True, required=False)
     default_airports_data  = serializers.SerializerMethodField()
-    enrolled_count      = serializers.IntegerField(read_only=True)
+    # Annotation da listagem quando existe (1 COUNT no SQL para a página toda);
+    # fora dela, o property do modelo (mesma regra).
+    enrolled_count      = serializers.SerializerMethodField()
     start_date_br       = serializers.SerializerMethodField()
     end_date_br         = serializers.SerializerMethodField()
     default_airport_data   = serializers.SerializerMethodField()
@@ -207,9 +231,14 @@ class PassengerListSerializer(serializers.ModelSerializer):
             'departure_city',    'departure_city_data',
             'bus_map', 'bus_map_data',
             'status', 'notes',
-            'enrolled_count', 'notification_emails', 'revision', 'created_at', 'updated_at',
+            'enrolled_count', 'notification_emails', 'notification_users', 'notification_excluded_users',
+            'notification_users_data', 'revision', 'created_at', 'updated_at',
             'is_deleted', 'deleted_at',
         ]
+
+    def get_enrolled_count(self, obj):
+        n = getattr(obj, '_enrolled_count', None)
+        return n if n is not None else obj.enrolled_count
 
     def get_roteiro_linked(self, obj):
         """True quando a lista é a lista 1:1 de um roteiro ATIVO. Se o roteiro
@@ -439,6 +468,10 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
         está e cujas DATAS se sobrepõem às desta lista — ele não pode estar em duas
         viagens ao mesmo tempo. Devolve [] (sem conflito) ou a lista dos conflitos."""
         p_id = obj.passenger_id
+        # Listagem: o mapa vem pronto do view (1 consulta para a lista toda).
+        batch = self.context.get('date_conflicts')
+        if batch is not None:
+            return batch.get(p_id, [])
         pl = obj.passenger_list
         if not p_id or not pl or not pl.start_date or not pl.end_date:
             return []
@@ -573,17 +606,39 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
         # preenchido (sem gravar no banco), marcado como "auto" pra exibir
         # um aviso de verificação até alguém confirmar de fato.
         if obj.passenger_id:
-            docs = list(obj.passenger.documents.filter(doc_type__in=['passport', 'rg']))
+            docs = getattr(obj.passenger, 'id_docs', None)   # prefetch da listagem
+            if docs is None:
+                docs = list(obj.passenger.documents.filter(doc_type__in=['passport', 'rg']))
             if len(docs) == 1:
                 return self._doc_to_dict(docs[0], auto=True)
         return None
+
+    reserva_de_agencia = serializers.SerializerMethodField()
+
+    def get_reserva_de_agencia(self, obj):
+        """A reserva que trouxe esta linha foi feita por uma AGÊNCIA?
+
+        É o que decide mostrar a etiqueta "Reserva" na lista: quando a própria
+        operadora reservou, ela já sabe de onde a linha veio; quando foi uma
+        agência, a etiqueta avisa que aquele lugar está segurado por alguém de
+        fora — e é isso que se confirma depois. Sem reserva viva (virou contrato
+        ou já caiu), não há o que avisar."""
+        res = obj.reservation
+        if res is None or res.created_by_id is None:
+            return False
+        # Listagem: conjunto pré-calculado no view (2 consultas para a lista toda).
+        ids = self.context.get('agency_reserved_user_ids')
+        if ids is not None:
+            return res.created_by_id in ids
+        from users_api.permissions import agency_scope_ids
+        return agency_scope_ids(res.created_by) is not None
 
     class Meta:
         model  = ListEnrollment
         fields = [
             'id', 'passenger', 'agency', 'agency_name', 'agency_edit_id',
             'responsible_user', 'responsible_user_name',
-            'is_block', 'block_agency', 'is_provisional',
+            'is_block', 'block_agency', 'is_provisional', 'origin', 'reserva_de_agencia',
             'passenger_name', 'passenger_cpf', 'passenger_email', 'passenger_phone',
             'passenger_birth_date', 'passenger_nationality', 'passenger_gender',
             'passenger_passport', 'passenger_passports', 'passenger_rg', 'passenger_status',
@@ -608,6 +663,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'passenger_special_needs',
             'order_in_list', 'enrolled_at', 'notes',
         ]
-        read_only_fields = ['enrolled_at']
+        # `origin` é história de como a linha chegou aqui — quem edita não a reescreve.
+        read_only_fields = ['enrolled_at', 'origin']
 
 

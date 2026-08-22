@@ -23,9 +23,9 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
                      ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
-                     ItineraryInventoryBlock, ItineraryCostPayment)
+                     ItineraryInventoryBlock, ItineraryCostPayment, ItineraryMapPoint)
 from .serializers import (ItinerarySerializer, ItineraryListSerializer,
-                          ItineraryImageSerializer, ItineraryFieldTemplateSerializer,
+                          ItineraryImageSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
                           ItineraryHotelSerializer, ItineraryBoatSerializer,
                           ItineraryTerrestreDepartureSerializer, ItineraryTerrestreLegSerializer,
@@ -765,7 +765,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         'accommodation_lines__accommodation_type',
         'cities__state__country__continent', 'countries__continent', 'airports', 'keywords', 'inclusions', 'highlights',
         'itinerary_types', 'special_dates', 'continents',
-        'days__city', 'days__images', 'images', 'shared_agencies',
+        'days__city', 'days__images', 'images', 'shared_agencies', 'map_points__photos',
     )
     pagination_class = StandardResultsPagination
     filter_backends  = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
@@ -820,10 +820,53 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             except Exception:
                 pass
 
+    # Campos pesados que a LISTAGEM não usa (o ItineraryListSerializer só serializa
+    # colunas leves + 3 chaves de published_data extraídas no SQL). Sem o defer,
+    # cada linha da lista carregava published_data (dezenas de KB por roteiro
+    # publicado) + todos os textos ricos.
+    _LIST_DEFER = (
+        'published_data', 'payment_plan', 'payment_plans', 'custom_clauses',
+        'info_general', 'info_included', 'info_not_included', 'info_optionals',
+        'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
+        'info_values', 'info_extras', 'info_lamina', 'info_required_docs',
+        'info_weather', 'info_what_to_bring',
+        'flight_notes', 'hotel_notes', 'accommodation_notes', 'terrestre_notes',
+        'boat_notes',
+    )
+
+    def _slim_list_queryset(self, qs):
+        """Queryset da LISTAGEM: mantém só os prefetches que o ItineraryListSerializer
+        consome (o queryset de classe, usado no retrieve/publish, prefetch-eia dias,
+        imagens de dia e pontos de mapa — nada disso aparece na lista) e extrai as
+        3 chaves usadas de published_data direto no SQL."""
+        from django.db.models import Prefetch, Q
+        from django.db.models.fields.json import KeyTextTransform
+        return (qs
+                .prefetch_related(None)
+                .prefetch_related(
+                    'countries__continent',
+                    'cities__state__country__continent',
+                    'continents',
+                    'shared_agencies',
+                    # Só as candidatas a capa (kind='cover' ou galeria com day nulo),
+                    # sem as ~30 colunas de metadados de vídeo.
+                    Prefetch('images', queryset=ItineraryImage.objects
+                             .filter(Q(kind='cover') | Q(day__isnull=True))
+                             .only('id', 'itinerary_id', 'kind', 'day_id', 'image', 'order')),
+                )
+                .defer(*self._LIST_DEFER)
+                .annotate(
+                    _pub_name=KeyTextTransform('name', 'published_data'),
+                    _pub_start_date=KeyTextTransform('start_date', 'published_data'),
+                    _pub_end_date=KeyTextTransform('end_date', 'published_data'),
+                ))
+
     def get_queryset(self):
         from django.db.models import Q
         from users_api.permissions import agency_scope_ids
         qs = super().get_queryset()   # aplica o filtro is_deleted do mixin
+        if self.action == 'list':
+            qs = self._slim_list_queryset(qs)
         u = self.request.user
         # Usuário de agência: só enxerga roteiros PÚBLICOS (visibility='public', que
         # toda agência pode contratar) OU EXCLUSIVOS compartilhados com a agência dele.
@@ -1073,7 +1116,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                            'set_image_kind', 'update_image_meta'):
             return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit')()]
         if self.action in ('update', 'partial_update', 'restore', 'purge', 'reorder', 'draft',
-                           'pricing_config', 'import_kml_preview', 'set_pending'):
+                           'pricing_config', 'set_pending',
+                           'add_map_point', 'map_point_detail', 'map_point_image', 'reorder_map_points',
+                           'map_point_auto_photo'):
             return [RequirePermission('roteiros_edit')()]
         # Custo real / markup: também para quem cuida do Financeiro.
         if self.action == 'markup_summary':
@@ -1105,34 +1150,6 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return False
         return has_any_perm(u, 'roteiros_laminas_edit') and not has_any_perm(u, 'roteiros_edit')
 
-    @action(detail=True, methods=['post'], url_path='import-kml/preview')
-    def import_kml_preview(self, request, pk=None):
-        """POST /api/itineraries/{id}/import-kml/preview/ — analisa um KML/KMZ do
-        Google My Maps (multipart, campo `file`) e devolve a PRÉVIA dos destinos
-        (cidades) encontrados, casados com o catálogo. NÃO grava nada: a confirmação
-        acontece no formulário do roteiro (as cidades selecionadas entram no M2M
-        `cities` e são salvas junto com o roteiro, com a auditoria já existente)."""
-        from .services.kml_import_service import (
-            build_kml_preview, KmlImportError, MAX_UPLOAD_BYTES, ALLOWED_EXTS)
-        it = self.get_object()   # 404 + escopo/permissão (roteiros_edit)
-        f = request.FILES.get('file')
-        if not f:
-            return Response({'error': 'Envie um arquivo KML ou KMZ.'}, status=status.HTTP_400_BAD_REQUEST)
-        if not (f.name or '').lower().endswith(ALLOWED_EXTS):
-            return Response({'error': 'O arquivo enviado não é um KML ou KMZ válido.'},
-                            status=status.HTTP_400_BAD_REQUEST)
-        if f.size and f.size > MAX_UPLOAD_BYTES:
-            return Response({'error': 'O arquivo ultrapassa o tamanho máximo permitido.'},
-                            status=status.HTTP_400_BAD_REQUEST)
-        prefer = list(it.countries.values_list('id', flat=True))
-        try:
-            preview = build_kml_preview(f.read(), f.name, prefer_country_ids=prefer)
-        except KmlImportError as e:
-            return Response({'error': str(e), 'code': e.code}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(preview)
-
-
-    # ── Ordem manual da listagem (arrastar) — alimenta a ordem do site público ──
     @action(detail=False, methods=['post'])
     def reorder(self, request):
         ids = request.data.get('order') or []
@@ -1417,11 +1434,19 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             day = itinerary.days.filter(pk=day_id).first()
             if day is None:
                 return Response({'detail': 'Dia inválido para este roteiro.'}, status=status.HTTP_400_BAD_REQUEST)
+        # Foto de um PONTO DO MAPA: mesma rota de upload das demais imagens (o que
+        # dá ao ponto o fluxo padrão — catalogar, lightbox, exclusão).
+        map_point = None
+        mp_id = request.data.get('map_point')
+        if mp_id:
+            map_point = itinerary.map_points.filter(pk=mp_id).first()
+            if map_point is None:
+                return Response({'detail': 'Ponto do mapa inválido para este roteiro.'}, status=status.HTTP_400_BAD_REQUEST)
         ser = ItineraryImageSerializer(data=request.data, context=self.get_serializer_context())
         ser.is_valid(raise_exception=True)
         upload = ser.validated_data['image']
         kind = ser.validated_data.get('kind') or 'gallery'
-        if day is not None:
+        if day is not None or map_point is not None:
             kind = 'gallery'
         # Permissão restrita de lâminas: só pode enviar imagem de LÂMINA (blocking).
         if self._laminas_only() and kind != 'blocking':
@@ -1445,10 +1470,23 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 if kind == 'video':
                     return Response({'image': ['A seção de vídeos aceita apenas vídeos.']},
                                     status=status.HTTP_400_BAD_REQUEST)
-                validate_document_file(upload, allowed_exts={'.jpg', '.jpeg', '.png', '.webp'}, allow_images=True)
+                # Pipeline central: devolve a imagem já convertida em WebP.
+                upload = validate_document_file(upload, allow_images=True)
+                ser.validated_data['image'] = upload
         except DjangoValidationError as e:
             return Response({'image': e.messages}, status=status.HTTP_400_BAD_REQUEST)
-        save_kwargs = {'itinerary': itinerary, 'day': day, 'kind': kind}
+        # Foto de ponto do mapa é sempre imagem (nunca vídeo) — o pino mostra foto.
+        if map_point is not None and is_video:
+            return Response({'image': ['A foto do ponto do mapa precisa ser uma imagem.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        save_kwargs = {'itinerary': itinerary, 'day': day, 'map_point': map_point, 'kind': kind}
+        # Sem posição explícita, a imagem entra NO FIM da seção (ver _next_image_order).
+        if 'order' not in ser.validated_data:
+            save_kwargs['order'] = _next_image_order(itinerary, kind, day, map_point)
+        # Uma foto por ponto: a nova substitui a anterior (não acumula lixo).
+        if map_point is not None:
+            for old in list(map_point.photos.all()):
+                old.delete()
         # Imagem de lâmina (bloqueio) já é classificada como "lâmina" — não precisa
         # do pop-up de classificação.
         if kind == 'blocking':
@@ -1457,7 +1495,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if is_video:
             _start_video_processing(img, upload, request)
         else:
-            _apply_dominant_color(img)
+            _apply_dominant_color(img, source=upload)
+        if map_point is not None:
+            _touch_unpublished(itinerary)   # a foto do ponto entra no mapa publicado
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_201_CREATED)
 
@@ -1482,15 +1522,27 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='images/adopt')
     def adopt_image(self, request, pk=None):
-        """POST /api/itineraries/{id}/images/adopt/  body: {source_id, kind}.
+        """POST /api/itineraries/{id}/images/adopt/  body: {source_id, kind, map_point?}.
         Copia uma imagem/vídeo da galeria (banco ou outro roteiro) para ESTE roteiro
-        — novo arquivo + novo registro, preservando descrição/tipo/cidade/país/cor."""
+        — novo arquivo + novo registro, preservando descrição/tipo/cidade/país/cor.
+        Com `map_point`, a cópia vira a FOTO daquele ponto do mapa (e substitui a
+        anterior), em vez de entrar nas seções de imagem do roteiro."""
         import os as _os
         from django.core.files.base import ContentFile
         itinerary = self.get_object()
         src = ItineraryImage.objects.filter(pk=request.data.get('source_id')).first()
         if src is None:
             return Response({'detail': 'Imagem de origem não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        map_point = None
+        mp_id = request.data.get('map_point')
+        if mp_id:
+            map_point = itinerary.map_points.filter(pk=mp_id).first()
+            if map_point is None:
+                return Response({'detail': 'Ponto do mapa inválido para este roteiro.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            if src.is_video:
+                return Response({'detail': 'A foto do ponto do mapa precisa ser uma imagem.'},
+                                status=status.HTTP_400_BAD_REQUEST)
         kind = request.data.get('kind') or 'gallery'
         if kind not in {c[0] for c in ItineraryImage.KIND_CHOICES}:
             kind = 'gallery'
@@ -1510,11 +1562,19 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             except Exception:
                 pass
         ext = _os.path.splitext(src.image.name or '')[1] or '.jpg'
-        new = ItineraryImage(itinerary=itinerary, kind=kind, caption=src.caption,
+        if map_point is not None:
+            kind = 'gallery'   # foto de ponto não entra em capa/galeria/lâmina (é filtrada)
+            for old in list(map_point.photos.all()):
+                old.delete()   # uma foto por ponto
+        new = ItineraryImage(itinerary=itinerary, kind=kind, map_point=map_point, caption=src.caption,
+                             source=src.source or src,
+                             order=_next_image_order(itinerary, kind, None, map_point),
                              subject_type=src.subject_type, city_id=src.city_id, country_id=src.country_id,
                              dominant_color=src.dominant_color, color_bucket=src.color_bucket)
         new.image.save(f'copy{ext}', ContentFile(data), save=False)
         new.save()
+        if map_point is not None:
+            _touch_unpublished(itinerary)
         # Vídeo: a cópia precisa da própria versão normalizada + thumbnail — reprocessa
         # (idempotente). Herda os metadados do original enquanto processa.
         if new.is_video:
@@ -1553,8 +1613,13 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if self._laminas_only() and (kind != 'blocking' or img.kind != 'blocking'):
             return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
                             status=status.HTTP_403_FORBIDDEN)
+        if kind != img.kind:
+            # A posição que ela tinha na seção antiga não quer dizer nada na nova
+            # (as duas contam do zero). Entra no fim; quem arrastou para um lugar
+            # específico manda o reorder logo em seguida.
+            img.order = _next_image_order(itinerary, kind, img.day, img.map_point)
         img.kind = kind
-        img.save(update_fields=['kind'])
+        img.save(update_fields=['kind', 'order'])
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_200_OK)
 
@@ -1602,14 +1667,257 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         _audit(request, 'update', itinerary, changes={'Imagens': {'antes': '—', 'depois': 'reordenadas'}})
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    # ── Mapa nativo do roteiro (pontos com foto/descrição) ────────────────────
+    # Substitui o embed do Google My Maps. Gerenciado por ações imediatas (como as
+    # imagens): o ponto já nasce com id e a foto sobe na hora, sem depender do PUT.
+    # A leitura aninhada (map_points) e o published_data vêm do serializer.
+    @staticmethod
+    def _parse_latlng(data):
+        """Valida latitude/longitude do corpo → (lat, lng) ou levanta ValueError."""
+        lat = float(data.get('latitude'))
+        lng = float(data.get('longitude'))
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            raise ValueError('range')
+        return lat, lng
 
-def _apply_dominant_color(img):
-    """Calcula e grava a cor dominante da imagem (best-effort; ignora falhas)."""
+    @action(detail=True, methods=['post'], url_path='map-points')
+    def add_map_point(self, request, pk=None):
+        """POST /api/itineraries/{id}/map-points/ body: {latitude, longitude, title?, description?, color?}."""
+        from django.db.models import Max
+        itinerary = self.get_object()
+        try:
+            lat, lng = self._parse_latlng(request.data)
+        except (TypeError, ValueError):
+            return Response({'detail': 'Coordenadas inválidas.'}, status=status.HTTP_400_BAD_REQUEST)
+        from core.sanitize import sanitize_html   # descrição é texto rico → anti-XSS
+        nxt = (itinerary.map_points.aggregate(m=Max('order'))['m'] or 0) + 1
+        pt = ItineraryMapPoint.objects.create(
+            itinerary=itinerary,
+            title=(request.data.get('title') or '').strip()[:200],
+            description=sanitize_html(request.data.get('description') or ''),
+            latitude=lat, longitude=lng,
+            color=(request.data.get('color') or '').strip()[:20],
+            icon=(request.data.get('icon') or '').strip()[:64],
+            order=nxt,
+        )
+        _touch_unpublished(itinerary)
+        _audit(request, 'create', itinerary,
+               changes={'Ponto do mapa': {'antes': '—', 'depois': pt.title or f'{lat:.4f}, {lng:.4f}'}})
+        return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
+                        status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['patch', 'delete'], url_path=r'map-points/(?P<pt_id>[0-9]+)')
+    def map_point_detail(self, request, pk=None, pt_id=None):
+        """PATCH (título/descrição/cor/coords) ou DELETE de um ponto do mapa."""
+        itinerary = self.get_object()
+        pt = itinerary.map_points.filter(pk=pt_id).first()
+        if pt is None:
+            return Response({'detail': 'Ponto não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+        if request.method == 'DELETE':
+            title = pt.title
+            if pt.image:
+                pt.image.delete(save=False)
+            pt.delete()
+            _touch_unpublished(itinerary)
+            _audit(request, 'delete', itinerary,
+                   changes={'Ponto do mapa': {'antes': title or '—', 'depois': '—'}})
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        data = request.data
+        if 'title' in data:
+            pt.title = (data.get('title') or '').strip()[:200]
+        if 'description' in data:
+            # A descrição do ponto é texto RICO (editor grande do sistema) e vai
+            # parar no card do mapa — sanitiza como os demais campos ricos (A-12).
+            from core.sanitize import sanitize_html
+            pt.description = sanitize_html(data.get('description') or '')
+        if 'color' in data:
+            pt.color = (data.get('color') or '').strip()[:20]
+        if 'icon' in data:
+            pt.icon = (data.get('icon') or '').strip()[:64]
+        # Trecho até o próximo ponto (linha do percurso).
+        if 'leg_style' in data:
+            style = (data.get('leg_style') or '').strip()
+            valid = {c[0] for c in ItineraryMapPoint.LEG_STYLE_CHOICES}
+            pt.leg_style = style if style in valid else ''
+        if 'leg_color' in data:
+            pt.leg_color = (data.get('leg_color') or '').strip()[:20]
+        if 'leg_icon' in data:
+            pt.leg_icon = (data.get('leg_icon') or '').strip()[:64]
+        if 'leg_label' in data:
+            pt.leg_label = (data.get('leg_label') or '').strip()[:120]
+        if 'latitude' in data or 'longitude' in data:
+            try:
+                pt.latitude, pt.longitude = self._parse_latlng(data)
+            except (TypeError, ValueError):
+                return Response({'detail': 'Coordenadas inválidas.'}, status=status.HTTP_400_BAD_REQUEST)
+        pt.save()
+        _touch_unpublished(itinerary)
+        return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=['post', 'delete'], url_path=r'map-points/(?P<pt_id>[0-9]+)/image')
+    def map_point_image(self, request, pk=None, pt_id=None):
+        """POST (multipart: image) define a foto do ponto; DELETE remove a foto."""
+        itinerary = self.get_object()
+        pt = itinerary.map_points.filter(pk=pt_id).first()
+        if pt is None:
+            return Response({'detail': 'Ponto não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+        if request.method == 'DELETE':
+            if pt.image:
+                pt.image.delete(save=False)
+            pt.image = None
+            pt.save(update_fields=['image'])
+            _touch_unpublished(itinerary)
+            return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
+        upload = request.FILES.get('image')
+        if not upload:
+            return Response({'image': ['Arquivo obrigatório.']}, status=status.HTTP_400_BAD_REQUEST)
+        from passengers.validators import validate_document_file
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            # Pipeline central: devolve a imagem já convertida em WebP.
+            upload = validate_document_file(upload, allow_images=True)
+        except DjangoValidationError as e:
+            return Response({'image': e.messages}, status=status.HTTP_400_BAD_REQUEST)
+        # SUBSTITUIÇÃO SEGURA: grava a nova primeiro; só depois de a referência
+        # nova estar no banco é que a antiga é apagada do storage (se a exclusão
+        # viesse antes, uma falha no meio deixaria o ponto sem foto nenhuma).
+        anterior = pt.image if pt.image else None
+        pt.image = upload
+        pt.save(update_fields=['image'])
+        if anterior and anterior.name != pt.image.name:
+            anterior.delete(save=False)
+        _touch_unpublished(itinerary)
+        return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
+                        status=status.HTTP_201_CREATED)
+
+
+    @action(detail=True, methods=['post'], url_path=r'map-points/(?P<pt_id>[0-9]+)/auto-photo')
+    def map_point_auto_photo(self, request, pk=None, pt_id=None):
+        """POST /api/itineraries/{id}/map-points/{pt_id}/auto-photo/
+        body: {city?: id, country?: id, name?: 'Beijing'}
+
+        Escolhe sozinha a melhor foto da galeria para o ponto e anexa (uma CÓPIA,
+        como no seletor manual). A regra é a do negócio:
+          1) fotos DA CIDADE do ponto;
+          2) entre elas, a MAIS USADA (quantos roteiros já usaram aquela foto);
+          3) empate, a usada mais RECENTEMENTE;
+          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem.
+        Não mexe se o ponto já tiver foto. Sem candidata, responde 204."""
+        import os as _os
+        from django.core.files.base import ContentFile
+        from config_api.models import ConfigCity, ConfigCountry
+        from config_api.textsearch import normalize_text
+
+        itinerary = self.get_object()
+        pt = itinerary.map_points.filter(pk=pt_id).first()
+        if pt is None:
+            return Response({'detail': 'Ponto não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
+        if pt.photos.exists():
+            return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
+
+        # ── Cidade e país do ponto ──
+        city = ConfigCity.objects.filter(pk=request.data.get('city')).first() if request.data.get('city') else None
+        nome = (request.data.get('name') or pt.title or '').strip()
+        if city is None and nome:
+            # Sem id, tenta pelo nome (sem acento) — é o caso do ponto criado à mão.
+            city = (ConfigCity.objects.filter(name_ascii=normalize_text(nome))
+                    .select_related('state__country').first())
+        country = ConfigCountry.objects.filter(pk=request.data.get('country')).first() if request.data.get('country') else None
+        if country is None and city is not None:
+            country = getattr(getattr(city, 'state', None), 'country', None)
+
+        def melhor(qs):
+            """A mais usada; empate, a mais recente. `usos` = cópias + o próprio
+            uso quando a imagem já pertence a um roteiro."""
+            candidatas = [im for im in qs if im.image and not im.is_video]
+            if not candidatas:
+                return None
+            def chave(im):
+                usos = im.copies.filter(itinerary__isnull=False).count() + (1 if im.itinerary_id else 0)
+                return (usos, im.created_at or im.id)
+            return max(candidatas, key=chave)
+
+        base = (ItineraryImage.objects
+                .filter(map_point__isnull=True, day__isnull=True)
+                .exclude(itinerary_id=itinerary.id)      # já é deste roteiro: não é "da galeria"
+                .select_related('city', 'country'))
+        escolhida = melhor(base.filter(city=city)) if city else None
+        if escolhida is None and country is not None:
+            escolhida = melhor(base.filter(country=country))
+        if escolhida is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        try:
+            escolhida.image.open('rb')
+            data = escolhida.image.read()
+        except Exception:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        finally:
+            try:
+                escolhida.image.close()
+            except Exception:
+                pass
+
+        ext = _os.path.splitext(escolhida.image.name or '')[1] or '.jpg'
+        nova = ItineraryImage(itinerary=itinerary, map_point=pt, kind='gallery',
+                              source=escolhida.source or escolhida,
+                              caption=escolhida.caption, subject_type=escolhida.subject_type,
+                              city_id=escolhida.city_id, country_id=escolhida.country_id,
+                              dominant_color=escolhida.dominant_color, color_bucket=escolhida.color_bucket)
+        nova.image.save(f'auto{ext}', ContentFile(data), save=False)
+        nova.save()
+        _touch_unpublished(itinerary)
+        return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
+                        status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='map-points/reorder')
+    def reorder_map_points(self, request, pk=None):
+        """POST /api/itineraries/{id}/map-points/reorder/ body: {"order": [id1, id2, ...]}."""
+        itinerary = self.get_object()
+        order = request.data.get('order') or []
+        valid = set(itinerary.map_points.values_list('id', flat=True))
+        with transaction.atomic():
+            for pos, pid in enumerate(order):
+                if pid in valid:
+                    itinerary.map_points.filter(pk=pid).update(order=pos)
+        _touch_unpublished(itinerary)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _next_image_order(itinerary, kind, day=None, map_point=None):
+    """Próxima posição LIVRE no fim da seção (capa, galeria, vídeos, lâminas).
+
+    `order` tem default 0. Enquanto ninguém reordena isso não incomoda — tudo é
+    zero e vale a ordem de criação. Mas depois da primeira reordenação as
+    posições viram 0,1,2… e a imagem nova, com order=0, empata com a PRIMEIRA e
+    aparece lá no começo em vez de no fim, onde acabou de ser colocada.
+    """
+    from django.db.models import Max
+    ultimo = (ItineraryImage.objects
+              .filter(itinerary=itinerary, kind=kind, day=day, map_point=map_point)
+              .aggregate(m=Max('order'))['m'])
+    return 0 if ultimo is None else ultimo + 1
+
+
+def _apply_dominant_color(img, source=None):
+    """Calcula e grava a cor dominante da imagem (best-effort; ignora falhas).
+
+    `source`: file-like dos bytes que acabaram de ser processados no upload —
+    evita re-baixar do storage (era um GET no S3 do arquivo inteiro logo após
+    o PUT) só para reduzir a imagem a 90px."""
     from .imagecolor import dominant_color
     hexc, bucket = '', ''
     try:
-        img.image.open('rb')
-        hexc, bucket = dominant_color(img.image)
+        if source is not None:
+            try:
+                source.seek(0)
+            except Exception:
+                source = None
+        if source is not None:
+            hexc, bucket = dominant_color(source)
+        else:
+            img.image.open('rb')
+            hexc, bucket = dominant_color(img.image)
     except Exception:
         pass
     finally:
@@ -1912,14 +2220,16 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             if is_video:
                 validate_video_file(upload, allowed_exts=GALLERY_VIDEO_EXTENSIONS)
             else:
-                validate_document_file(upload, allowed_exts={'.jpg', '.jpeg', '.png', '.webp'}, allow_images=True)
+                # Pipeline central: devolve a imagem já convertida em WebP.
+                upload = validate_document_file(upload, allow_images=True)
+                ser.validated_data['image'] = upload
         except DjangoValidationError as e:
             return Response({'image': e.messages}, status=status.HTTP_400_BAD_REQUEST)
         img = ser.save(itinerary=None, day=None, kind='gallery')
         if is_video:
             _start_video_processing(img, upload, request)
         else:
-            _apply_dominant_color(img)
+            _apply_dominant_color(img, source=upload)
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_201_CREATED)
 

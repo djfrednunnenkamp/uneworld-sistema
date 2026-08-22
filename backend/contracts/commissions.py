@@ -40,7 +40,7 @@ CENT = Decimal('0.01')
 # (em_pagamento e faturado). Antes disso (enviado/assinado/revisão/a faturar) é
 # venda em andamento (pendente), ainda não confirmada.
 CONFIRMED_STAGES = {'em_pagamento', 'faturado'}
-PENDING_STAGES   = {'enviado', 'assinado', 'revisao', 'aprovado', 'a_faturar'}
+PENDING_STAGES   = {'enviado', 'assinado', 'revisao', 'aprovado', 'a_faturar', 'conf_pagamento'}
 PAID_STAGES      = {'faturado'}         # pagos (financeiro concluiu)
 
 # Grupos que a UI pode pedir via ?situacao=
@@ -66,7 +66,10 @@ def base_queryset(user):
     vendas do próprio usuário (seller OU created_by) — proteção contra IDOR."""
     qs = (Contract.objects.filter(is_deleted=False)
           .select_related('agency', 'seller', 'seller__permissions',
-                          'created_by', 'created_by__permissions', 'itinerary', 'itinerary__category')
+                          'created_by', 'created_by__permissions', 'itinerary', 'itinerary__category',
+                          # operator_factor lê itinerary.pricing por contrato — sem
+                          # isto era 1 query por contrato em TODA agregação da página.
+                          'itinerary__pricing')
           .prefetch_related('accommodation_lines')
           .annotate(_pax=Count('guests', distinct=True),
                     sale_date=Coalesce('contract_date', TruncDate('created_at'))))
@@ -322,6 +325,7 @@ def available_years(user):
 STAGE_LABEL_BR = {
     'em_edicao': 'Rascunho', 'enviado': 'Enviado', 'assinado': 'Assinado',
     'revisao': 'Em revisão', 'aprovado': 'Aprovado', 'a_faturar': 'A faturar',
+    'conf_pagamento': 'Conferência do pagamento',
     'em_pagamento': 'Em pagamento', 'faturado': 'Pago',
 }
 # Métricas numéricas que os gráficos/rankings podem usar.

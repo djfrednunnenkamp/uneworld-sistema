@@ -30,6 +30,7 @@ def _m(v):
 
 
 def build_review_data(contract):
+    from .card_payment import dados_do_cartao
     from .serializers import _default_exchange_rate, avista_discount_usd
 
     lines = list(contract.accommodation_lines.select_related('accommodation_type', 'ship_cabin').all())
@@ -339,7 +340,7 @@ def build_review_data(contract):
         # Comprovante de pagamento + quem pagou a UneWorld (config da agência: PIX
         # da agência → agência → Une; senão cliente → Une).
         'payment_receipt': f'/api/contracts/{contract.id}/receipt/' if contract.payment_receipt else None,
-        'receipt_payer': 'agencia' if (contract.agency_id and getattr(contract.agency, 'use_agency_pix', False)) else 'cliente',
+        'receipt_payer': contract.receipt_payer or ('agencia' if (contract.agency_id and getattr(contract.agency, 'use_agency_pix', False)) else 'cliente'),
         'agency_name': str(contract.agency) if contract.agency_id else None,
         'payer_name': payer_name,
         'package_name': contract.package_name or None,
@@ -369,5 +370,7 @@ def build_review_data(contract):
         'totals_diff_brl': totals_diff,
         'review_note': contract.review_note or '',
         'payment_plan_applied': plan,
+        # Cartão: por qual adquirente esta venda vai passar (escolha do financeiro).
+        'card': dados_do_cartao(contract),
         'flags': flags,
     }

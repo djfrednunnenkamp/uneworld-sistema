@@ -3,7 +3,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigKeyword, ConfigInclusion, ConfigHighlight, ConfigItineraryType, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
-from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage,
+from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
@@ -520,6 +520,43 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
         return sanitize_html(v)
 
 
+class ItineraryMapPointSerializer(serializers.ModelSerializer):
+    """Ponto do mapa nativo do roteiro (marcador com foto + descrição). Leitura
+    aninhada no roteiro (e no published_data); a escrita é por ações imediatas.
+
+    FOTO: hoje é uma `ItineraryImage` ligada ao ponto (`map_point`) — assim ela
+    passa pelo MESMO fluxo das outras imagens do sistema (seletor da galeria,
+    pop-up de catalogar, lightbox, exclusão). `photo` traz a imagem inteira e
+    `image` continua sendo só a URL pra exibir (o `image` antigo, FileField do
+    próprio ponto, ainda é aceito como fallback dos pontos criados antes)."""
+    image = serializers.SerializerMethodField()
+    photo = serializers.SerializerMethodField()
+
+    def _photo(self, obj):
+        # `photos` costuma vir do prefetch — ordena em Python pra não gerar query.
+        photos = sorted(obj.photos.all(), key=lambda p: (p.order, p.id))
+        return photos[0] if photos else None
+
+    def get_photo(self, obj):
+        p = self._photo(obj)
+        return ItineraryImageSerializer(p, context=self.context).data if p else None
+
+    def get_image(self, obj):
+        p = self._photo(obj)
+        f = p.image if p else obj.image
+        if not f:
+            return None
+        try:
+            return f.url
+        except Exception:
+            return None
+
+    class Meta:
+        model  = ItineraryMapPoint
+        fields = ['id', 'title', 'description', 'latitude', 'longitude', 'image', 'photo',
+                  'color', 'icon', 'leg_style', 'leg_color', 'leg_icon', 'leg_label', 'order']
+
+
 class ItinerarySerializer(serializers.ModelSerializer):
     category_name  = serializers.CharField(source='category.name', read_only=True, default=None)
     continent_name = serializers.CharField(source='continent.name', read_only=True, default=None)
@@ -551,11 +588,13 @@ class ItinerarySerializer(serializers.ModelSerializer):
     special_dates_data   = SpecialDateMiniSerializer(source='special_dates', many=True, read_only=True)
     days          = ItineraryDaySerializer(many=True, required=False)      # gravável (upsert)
     images        = serializers.SerializerMethodField()                    # só galeria (dia nulo)
+    map_points    = ItineraryMapPointSerializer(many=True, read_only=True)  # mapa nativo; escrita por actions
 
     def get_images(self, obj):
         # Só as imagens da GALERIA do roteiro (day nulo). As de cada dia vão aninhadas
-        # em days[].images. Filtra em Python sobre o prefetch (sem query extra).
-        gallery = [im for im in obj.images.all() if im.day_id is None]
+        # em days[].images e as dos PONTOS DO MAPA em map_points[].photo — nenhuma
+        # das duas entra aqui. Filtra em Python sobre o prefetch (sem query extra).
+        gallery = [im for im in obj.images.all() if im.day_id is None and im.map_point_id is None]
         return ItineraryImageSerializer(gallery, many=True, context=self.context).data
 
     def validate_custom_clauses(self, value):
@@ -640,6 +679,13 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'info_values', 'info_extras', 'info_lamina',
                   'info_required_docs', 'info_weather', 'info_what_to_bring',
                   'notes', 'map_embed_url',
+                  # Aparência do mapa nativo (estilo + cores do modo ilustrado).
+                  'map_style', 'map_land_color', 'map_water_color', 'map_highlight_color',
+                  'map_land_color_dark', 'map_water_color_dark', 'map_highlight_color_dark',
+                  'map_highlight_opacity', 'map_extra_countries', 'map_state_countries',
+                  'map_show_borders', 'map_show_country_names', 'map_show_states', 'map_show_state_names',
+                  'map_close_route',
+                  'map_show_tile_labels',
                   # Vínculo vivo com templates (por campo): FK + toggle.
                   'info_general_template', 'info_general_template_linked',
                   'info_included_template', 'info_included_template_linked',
@@ -669,7 +715,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'highlights', 'highlights_data',
                   'itinerary_types', 'itinerary_types_data',
                   'special_dates', 'special_dates_data',
-                  'days', 'images',
+                  'days', 'images', 'map_points',
                   'status', 'is_published', 'has_unpublished_changes', 'published_at',
                   'visibility', 'shared_agencies', 'shared_agencies_data',
                   'created_at', 'updated_at', 'is_deleted', 'deleted_at']
@@ -923,7 +969,14 @@ class ItineraryListSerializer(serializers.ModelSerializer):
                 for a in obj.shared_agencies.all()]
 
     def _pub(self, obj, key):
-        d = obj.published_data if (obj.is_published and obj.published_data) else None
+        if not obj.is_published:
+            return None
+        # Listagem: as 3 chaves vêm anotadas pelo SQL (KeyTextTransform) — o JSON
+        # completo de published_data (dezenas de KB por roteiro) nem é carregado.
+        ann = f'_pub_{key}'
+        if hasattr(obj, ann):
+            return getattr(obj, ann)
+        d = obj.published_data or None
         return d.get(key) if isinstance(d, dict) else None
     def get_pub_name(self, obj):       return self._pub(obj, 'name') or obj.name
     def get_pub_start_date(self, obj): return self._pub(obj, 'start_date') or obj.start_date
@@ -959,7 +1012,7 @@ class ItineraryPricingConfigSerializer(serializers.ModelSerializer):
                   'final_fee_percent', 'min_margin_percent', 'notes', 'price_overrides',
                   'contract_accommodations',
                   'reserva_online_percent', 'pagamento_imediato_percent', 'reserva_operadora_percent',
-                  'reservation_deadline_hours', 'seats_for_sale', 'reservation_defaults']
+                  'reservation_deadline_hours', 'reservation_defaults']
 
     def get_reservation_defaults(self, obj):
         from config_api.models import ReservationSettings
@@ -979,6 +1032,9 @@ class ItineraryCurrencyRateSerializer(serializers.ModelSerializer):
 
 
 class ItineraryCostItemSerializer(serializers.ModelSerializer):
+    # ATENÇÃO: item de custo NÃO tem bus_map — quem aponta para o mapa de ônibus
+    # é o BLOQUEIO (ItineraryInventoryBlock, mais abaixo). Declarar o campo aqui
+    # derruba TODO endpoint de custo com ImproperlyConfigured.
     accommodation_type_name = serializers.CharField(source='accommodation_type.name', read_only=True, default=None)
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
@@ -1026,16 +1082,20 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
 class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
     """Bloqueio / disponibilidade (aba Valores › Disponibilidade)."""
     accommodations_data = serializers.SerializerMethodField()
+    bus_map_name = serializers.CharField(source='bus_map.label', read_only=True, default=None)
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
     ship_cabin_capacity = serializers.IntegerField(source='ship_cabin.capacity', read_only=True, default=None)
     airline_name = serializers.CharField(source='airline.name', read_only=True, default=None)
     flight_class_name = serializers.CharField(source='flight_class.name', read_only=True, default=None)
+    terrestre_company_name = serializers.CharField(source='terrestre_company.name', read_only=True, default=None)
 
     class Meta:
         model = ItineraryInventoryBlock
         fields = ['id', 'itinerary', 'kind', 'quantity',
+                  'terrestre_company', 'terrestre_company_name',
                   'accommodations', 'accommodations_data',
+                  'bus_map', 'bus_map_name',
                   'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
                   'airline', 'airline_name', 'flight_class', 'flight_class_name',
                   'notes', 'order', 'is_active']

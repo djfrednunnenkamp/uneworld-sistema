@@ -145,14 +145,15 @@ def _apply_autentique_state(contract, doc, save=True, metas=None):
     contract.autentique_data = {'document_id': doc.get('id'), 'signers': new}
     became_signed = False
     fields = ['autentique_data']
-    if autentique.is_fully_signed(doc) and contract.stage not in ('revisao', 'aprovado'):
+    if autentique.is_fully_signed(doc) and contract.stage not in ('conf_pagamento', 'em_pagamento', 'faturado'):
         url = autentique.signed_file_url(doc)
         if url:
             pdf = autentique.download(url)
             fname = f'contrato_{contract.reservation_number or contract.id}_assinado.pdf'
             contract.signed_file.save(fname, ContentFile(pdf), save=False)
-            # Assinatura completa → vai direto para a revisão da operadora.
-            contract.stage = 'revisao'
+            # Assinatura completa → conferência do pagamento (o financeiro confere
+            # se o pagamento entrou antes de liberar para 'em pagamento').
+            contract.stage = 'conf_pagamento'
             contract.signed_at = timezone.now()
             fields += ['signed_file', 'stage', 'signed_at']
             became_signed = True
@@ -236,6 +237,16 @@ def enroll_contract_guests(contract, pl):
     with transaction.atomic():
         list(PassengerList.objects.select_for_update().filter(pk=pl.pk))
 
+        # Contrato NASCIDO DE RESERVA: a reserva já pôs essa gente (e os lugares
+        # ainda sem nome) na lista. Antes de inscrever, os lugares passam a
+        # responder pelo contrato e os bloqueios que sobraram somem — senão a
+        # viagem apareceria em dobro na lista. Ver reservations/enrollment.py.
+        try:
+            from reservations.enrollment import soltar_do_contrato
+            soltar_do_contrato(contract, pl)
+        except Exception:
+            logger.exception('Falha ao consumir os lugares da reserva do contrato %s', contract.pk)
+
         by_type = defaultdict(list)
         for g in contract.guests.select_related('passenger', 'accommodation_type').all():
             if g.passenger_id:
@@ -314,6 +325,8 @@ def enroll_contract_guests(contract, pl):
                     passenger_list=pl, passenger=g.passenger, accommodation=rname,
                     order_in_list=order, departure_airport=pl.default_airport,
                     agency=contract.agency,
+                    # Veio sozinho, pelo contrato — quem organiza a lista vê a marca.
+                    origin='contrato',
                 )
                 occ[rname] += 1
                 order += 1
@@ -323,10 +336,25 @@ def enroll_contract_guests(contract, pl):
     return enrolled, skipped, enrolled_ids
 
 
-def _promote_paid_contracts():
+def _promote_paid_contracts(force=False):
     """Move os contratos 'Em pagamento' para 'Pagos' (faturado) DEPOIS que a última
     parcela venceu — ou seja, quando a maior due_date das parcelas já passou.
-    Rodado ao listar contratos e pelo comando de management (cron)."""
+    Rodado ao listar contratos e pelo comando de management (cron).
+
+    A promoção só muda quando o DIA vira, mas era executada (agregação com join
+    em installments + possíveis escritas) em TODO GET da lista de contratos. O
+    `force=False` (caminho da listagem) limita a 1 execução por minuto; o cron
+    chama com force=True e SEMPRE roda — ele é a via confiável e não pode ser
+    silenciado por alguém ter aberto a tela de contratos no último minuto.
+    Se o cache estiver indisponível, a promoção roda (fail-open): perder a
+    otimização é aceitável, deixar de promover não é."""
+    if not force:
+        try:
+            from django.core.cache import cache
+            if not cache.add('contracts_promote_paid_lock', 1, timeout=60):
+                return []
+        except Exception:
+            pass   # cache fora do ar → segue sem a limitação de frequência
     from django.db.models import Max
     from django.utils import timezone
     today = timezone.localdate()
@@ -372,6 +400,12 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # eles (já restritos ao dono pelo filtro acima).
         if self.action == 'list':
             _promote_paid_contracts()   # 'Em pagamento' → 'Pagos' após vencer a última parcela
+            # A listagem usa só guests/installments/parent_contract — os demais
+            # prefetches (acomodações, ajustes, cláusulas) são do detalhe e
+            # hidratavam 3 tabelas inteiras por página de 200 contratos.
+            qs = (qs.prefetch_related(None)
+                    .select_related('parent_contract')
+                    .prefetch_related('guests__passenger', 'installments'))
             if self.request.query_params.get('status') == 'rascunho':
                 qs = qs.filter(status='rascunho')
             else:
@@ -419,13 +453,13 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # Recusar pode partir da revisão (quem revisa) OU do faturamento (quem fatura).
         if self.action == 'reject':
             return [RequirePermission('contracts_review', 'contracts_invoice')()]
-        if self.action == 'invoice':
+        if self.action in ('invoice', 'finance_approve'):
             return [RequirePermission('contracts_invoice')()]
         if self.action == 'invoice_data':
             return [RequirePermission('contracts_invoice_view', 'contracts_invoice')()]
         if self.action in ('create', 'update', 'partial_update', 'restore', 'purge', 'discard',
-                           'send_for_signature', 'upload_signed', 'upload_receipt', 'reopen', 'check_signature',
-                           'create_addendum'):
+                           'submit_review', 'send_for_signature', 'upload_signed', 'upload_receipt',
+                           'reopen', 'check_signature', 'create_addendum'):
             return [RequirePermission('contracts_edit')()]
         return [RequirePermission('contracts_view', 'contracts_edit', 'contracts_delete')()]
 
@@ -517,18 +551,37 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         qs = qs.select_related('permissions').order_by('first_name', 'last_name', 'username')
         return Response([_seller_brief(u) for u in qs])
 
+    @action(detail=True, methods=['post'], url_path='submit-review')
+    def submit_review(self, request, pk=None):
+        """Em edição → Em revisão. É o 'Enviar' do fluxo novo: NÃO abre assinatura;
+        manda o contrato para a operadora conferir os dados. A assinatura só vem
+        depois (após a verificação do financeiro)."""
+        contract = self.get_object()
+        if contract.stage != 'em_edicao':
+            return Response({'error': 'Só é possível enviar para revisão um contrato em edição.'},
+                            status=http_status.HTTP_400_BAD_REQUEST)
+        contract.stage = 'revisao'
+        contract.review_note = ''
+        contract.save(update_fields=['stage', 'review_note'])
+        return Response(ContractSerializer(contract, context={'request': request}).data)
+
     @action(detail=True, methods=['post'], url_path='send-for-signature',
             parser_classes=[MultiPartParser, FormParser])
     def send_for_signature(self, request, pk=None):
-        """Em edição → Enviado para assinatura.
+        """Verificação do financeiro → Para assinatura (etapa "Assinatura"). Só
+        acontece DEPOIS da revisão + verificação do financeiro.
 
         Física: só muda a etapa (o PDF é impresso e assinado à mão).
         Digital: cria o documento na Autentique com o PDF gerado (enviado pelo
         front em `file`) e dispara os pedidos de assinatura para o cliente e a
-        agência. O contrato vira 'Assinado' quando a Autentique avisar (webhook)
-        ou na verificação manual."""
+        agência. Ao completar a assinatura o contrato vai para 'Conferência do
+        pagamento' (webhook / verificação manual)."""
         from django.utils import timezone
         contract = self.get_object()
+        # Guard: só do financeiro liberado (a_faturar) ou reenvio (enviado).
+        if contract.stage not in ('a_faturar', 'enviado'):
+            return Response({'error': 'A assinatura só pode ser enviada após a verificação do financeiro.'},
+                            status=http_status.HTTP_400_BAD_REQUEST)
 
         if contract.signature_type == 'digital':
             if not autentique.is_configured():
@@ -665,7 +718,7 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         digital e ainda pendente na Autentique, o documento é apagado lá antes —
         assim ninguém assina uma versão que foi descartada para reedição."""
         contract = self.get_object()
-        if contract.stage == 'assinado':
+        if contract.stage in ('assinado', 'conf_pagamento'):
             return Response(
                 {'error': 'Contrato já assinado não pode voltar para edição.'},
                 status=http_status.HTTP_400_BAD_REQUEST)
@@ -748,17 +801,20 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         """Listas de passageiros para receber os passageiros deste contrato. As
         listas que TÊM o roteiro do contrato vêm primeiro. Inclui a prévia dos
         passageiros do contrato + suas acomodações."""
+        from django.db.models import Count
         from trips.models import PassengerList
         contract = self.get_object()
         it_id = contract.itinerary_id
         lists = []
-        for pl in PassengerList.objects.filter(is_deleted=False).prefetch_related('roteiros'):
+        for pl in (PassengerList.objects.filter(is_deleted=False)
+                   .prefetch_related('roteiros')
+                   .annotate(_pax=Count('list_enrollments'))):   # era 1 COUNT por lista
             has = bool(it_id) and any(r.id == it_id for r in pl.roteiros.all())
             lists.append({
                 'id': pl.id, 'name': pl.name,
                 'start_date': str(pl.start_date) if pl.start_date else None,
                 'end_date': str(pl.end_date) if pl.end_date else None,
-                'has_itinerary': has, 'pax_count': pl.list_enrollments.count(),
+                'has_itinerary': has, 'pax_count': pl._pax,
             })
         lists.sort(key=lambda r: (not r['has_itinerary'], (r['name'] or '').lower()))
         guests = [{
@@ -803,18 +859,75 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='invoice')
     def invoice(self, request, pk=None):
-        """Verificação do financeiro → Em pagamento. O financeiro confere que está
-        tudo certo e libera; a passagem para 'Pagos' (faturado) é AUTOMÁTICA depois
-        que a última parcela vence (ver _promote_paid_contracts)."""
+        """Conferência do pagamento → Em pagamento. O financeiro confere que o
+        pagamento entrou e libera; a passagem para 'Pagos' (faturado) é AUTOMÁTICA
+        depois que a última parcela vence (ver _promote_paid_contracts)."""
         from django.utils import timezone
         contract = self.get_object()
-        if contract.stage != 'a_faturar':
-            return Response({'error': 'Só é possível verificar um contrato na Verificação do financeiro.'},
+        if contract.stage != 'conf_pagamento':
+            return Response({'error': 'Só é possível confirmar o pagamento de um contrato na Conferência do pagamento.'},
                             status=http_status.HTTP_400_BAD_REQUEST)
         contract.stage = 'em_pagamento'
         contract.invoiced_at = timezone.now()   # verificado/liberado para pagamento em
         contract.invoiced_by = request.user
         contract.save(update_fields=['invoiced_at', 'invoiced_by', 'stage'])
+        return Response(ContractSerializer(contract, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], url_path='finance-approve')
+    def finance_approve(self, request, pk=None):
+        """Verificação do financeiro → Assinatura. O financeiro confere os dados e
+        escolhe o PAGANTE (rota do pagamento). A forma de assinatura (física/digital)
+        é escolhida DEPOIS, na etapa de Assinatura (não aqui)."""
+        contract = self.get_object()
+        if contract.stage != 'a_faturar':
+            return Response({'error': 'Só é possível liberar para assinatura um contrato na Verificação do financeiro.'},
+                            status=http_status.HTTP_400_BAD_REQUEST)
+        payer = (request.data.get('receipt_payer') or '').strip().lower()
+        if payer and payer not in ('cliente', 'agencia'):
+            return Response({'error': 'Pagante inválido.'}, status=http_status.HTTP_400_BAD_REQUEST)
+        if payer:
+            contract.receipt_payer = payer
+
+        # Cartão: por qual adquirente a venda passa. Só é exigido quando há
+        # gateway cadastrado — não dá para pedir uma escolha que não existe.
+        from .card_payment import dados_do_cartao
+        cartao = dados_do_cartao(contract)
+        campos = ['stage', 'receipt_payer', 'review_note']
+        if cartao and cartao['options']:
+            gid = request.data.get('payment_gateway')
+            permitidos = {o['id'] for o in cartao['options']}
+            if gid in (None, ''):
+                return Response({'error': 'Escolha o gateway de pagamento do cartão.'},
+                                status=http_status.HTTP_400_BAD_REQUEST)
+            try:
+                gid = int(gid)
+            except (TypeError, ValueError):
+                gid = None
+            if gid not in permitidos:
+                return Response({'error': 'Gateway de pagamento inválido.'},
+                                status=http_status.HTTP_400_BAD_REQUEST)
+            contract.payment_gateway_id = gid
+            campos.append('payment_gateway')
+
+            # O link de cobrança desta venda. Sem ele o cliente não tem por
+            # onde pagar — o contrato não segue para assinatura assim.
+            url = (request.data.get('payment_url') or '').strip()
+            if not url:
+                return Response({'error': 'Informe o link de pagamento deste contrato.'},
+                                status=http_status.HTTP_400_BAD_REQUEST)
+            if not url.lower().startswith(('http://', 'https://')):
+                url = f'https://{url}'
+            contract.payment_url = url
+            campos.append('payment_url')
+        elif contract.payment_gateway_id and not cartao:
+            # Deixou de ser cartão em alguma reedição: a escolha não vale mais.
+            contract.payment_gateway = None
+            contract.payment_url = ''
+            campos += ['payment_gateway', 'payment_url']
+
+        contract.stage = 'enviado'
+        contract.review_note = ''
+        contract.save(update_fields=campos)
         return Response(ContractSerializer(contract, context={'request': request}).data)
 
     @action(detail=True, methods=['post'], url_path='reject')
@@ -937,8 +1050,8 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if receipt:
             contract.payment_receipt = receipt
             fields.append('payment_receipt')
-        # Assinado (física) → vai direto para a revisão da operadora.
-        contract.stage = 'revisao'
+        # Assinado (física) → conferência do pagamento (financeiro confere).
+        contract.stage = 'conf_pagamento'
         contract.signed_at = timezone.now()
         contract.signed_verification = verification
         contract.save(update_fields=fields)
@@ -983,6 +1096,14 @@ def autentique_webhook(request):
         if not hmac.compare_digest(provided, secret):
             return Response({'error': 'Segredo inválido.'}, status=http_status.HTTP_403_FORBIDDEN)
 
+    # A varredura roda SÍNCRONA de propósito. Já foi tentado processá-la numa
+    # thread para devolver o 200 na hora, mas isso torna o webhook não-confiável:
+    # respondido o 200, a Autentique não reenvia, e o trabalho se perde se o
+    # container reiniciar no meio, se outra varredura estiver segurando o lock,
+    # ou se a thread morrer. Como não existe fila persistente nem varredura
+    # periódica de recuperação, o estado da assinatura ficaria errado até alguém
+    # clicar em "Verificar assinatura" (`check-signature`) no contrato.
+    # Webhook é chamada máquina-a-máquina: demorar é aceitável, perder não é.
     pending = Contract.objects.filter(
         signature_type='digital', is_deleted=False,
     ).exclude(autentique_document_id='').exclude(stage__in=['revisao', 'aprovado'])
