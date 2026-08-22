@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from core.pagination import StandardResultsPagination
 from core.search import AccentInsensitiveSearchFilter
 from core.soft_delete import SoftDeleteViewSetMixin
-from users_api.permissions import RequirePermission
+from users_api.permissions import RequirePermission, has_any_perm
 from audit.tracking import log_event
 
 from .models import Fornecedor
@@ -107,8 +107,14 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='import/apply')
     def import_apply(self, request):
         mode = (request.data.get('mode') or 'upsert').strip()
-        if mode not in ('create', 'upsert'):
+        if mode not in ('create', 'upsert', 'all', 'delete'):
             mode = 'upsert'
+        # Os modos que apagam exigem a MESMA permissão do botão de excluir da
+        # lista: sem isso, quem só pode importar esvaziaria a base por um
+        # caminho lateral.
+        if mode in ('delete', 'all') and not has_any_perm(request.user, 'fornecedores_delete'):
+            return Response(
+                {'error': 'Você não tem permissão para excluir fornecedores.'}, status=403)
         raw_rows = request.data.get('rows')
         filename = (request.data.get('filename') or '').strip()
         if not isinstance(raw_rows, list) or not raw_rows:

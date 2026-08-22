@@ -338,12 +338,15 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
 
         A gravação continua transacional: erro geral desfaz tudo."""
         mode = (request.data.get('mode') or 'upsert').strip()
-        if mode not in ('create', 'upsert', 'delete'):
+        if mode not in ('create', 'upsert', 'all', 'delete'):
             mode = 'upsert'
         # Excluir pelo CSV é exclusão em massa: além de agencies_import, exige a
         # MESMA permissão do botão de excluir da lista. Sem isso, quem só pode
         # importar apagaria a base inteira por um caminho lateral.
-        if mode == 'delete' and not has_any_perm(request.user, 'agencies_delete'):
+        # Os dois modos que apagam ('all' manda para a lixeira quem não veio no
+        # arquivo) exigem a MESMA permissão do botão de excluir da lista. Sem
+        # isso, quem só pode importar esvaziaria a base por um caminho lateral.
+        if mode in ('delete', 'all') and not has_any_perm(request.user, 'agencies_delete'):
             return Response(
                 {'error': 'Você não tem permissão para excluir agências.'}, status=403)
         raw_rows = request.data.get('rows')
@@ -354,7 +357,7 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                 return Response({'error': self._read_error}, status=400)
         usuario = request.user
         total_linhas = len(raw_rows)
-        verbo = 'Excluindo' if mode == 'delete' else 'Importando'
+        verbo = 'Excluindo' if mode == 'delete' else 'Importando'   # 'all' também importa
 
         def tarefa(progress):
             summary = apply_rows(raw_rows, mode, usuario, progress=progress)

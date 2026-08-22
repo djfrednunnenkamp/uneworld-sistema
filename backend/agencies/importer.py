@@ -575,11 +575,18 @@ from .provisioning import ensure_agency_admin_user
 
 
 def apply_rows(raw_rows, mode, user, progress=None):
-    """Aplica a importação. mode ∈ {'create','upsert','delete'}:
+    """Aplica a importação. mode ∈ {'create','upsert','all','delete'}:
       - create → cria só as novas (ignora existentes)
       - upsert → cria novas e atualiza as que casaram por identificador forte
+      - all    → SUBSTITUI a lista: faz o mesmo que 'upsert' e, no fim, manda
+                 para a lixeira toda agência ativa que NÃO veio no arquivo
       - delete → NÃO cria nada; manda para a lixeira as agências do arquivo que
                  casaram com um cadastro existente (soft-delete, reversível)
+
+    Os dois modos que apagam usam a LIXEIRA, e não exclusão definitiva — ao
+    contrário do "Substituir lista" das Configurações, onde o registro é só um
+    nome numa lista. Aqui uma agência carrega contratos, reservas e histórico:
+    apagar de vez por um arquivo CSV seria irreversível demais.
 
     Transacional: erro geral desfaz tudo. Linhas com erro são puladas. Cada
     gravação passa pelo save() normal → auditada automaticamente (origem CSV
@@ -614,6 +621,10 @@ def apply_rows(raw_rows, mode, user, progress=None):
         if lote[0] is not None:
             ctx, lote[0] = lote[0], None
             ctx.__exit__(type(erro) if erro else None, erro, None)
+
+    # Quem o arquivo tocou (casou ou criou). No modo 'all', todo o resto vai
+    # para a lixeira no fim.
+    tocados = set()
 
     results, _counts = analyze_rows(raw_rows)
     summary = {'total': len(results), 'created': 0, 'updated': 0, 'deleted': 0,
@@ -666,7 +677,7 @@ def apply_rows(raw_rows, mode, user, progress=None):
             commission = Decimal(n['commission_rate']) if n['commission_rate'] else None
 
             if action == 'update':
-                if mode != 'upsert':
+                if mode not in ('upsert', 'all'):
                     summary['skipped'] += 1
                     continue
                 obj = Agency.objects.filter(pk=r['existing_id'], is_deleted=False).first()
@@ -681,6 +692,7 @@ def apply_rows(raw_rows, mode, user, progress=None):
                 if obj.created_by is None:
                     obj.created_by = user
                 obj.save()
+                tocados.add(obj.pk)
                 summary['updated'] += 1
                 continue
 
@@ -689,6 +701,7 @@ def apply_rows(raw_rows, mode, user, progress=None):
             obj.commission_rate = commission
             obj.promoter_id = n['promoter_id']
             obj.save()
+            tocados.add(obj.pk)
             summary['created'] += 1
             if action == 'duplicate':
                 summary['duplicated'] += 1
@@ -702,6 +715,26 @@ def apply_rows(raw_rows, mode, user, progress=None):
                 summary['_admins_novos'].append(admin.pk)
 
         fechar_lote()
+
+        # ── 'all': o que não veio no arquivo sai da lista ──────────────────
+        if mode == 'all':
+            sobrando = list(Agency.objects.filter(is_deleted=False)
+                            .exclude(pk__in=tocados).values_list('pk', flat=True))
+            for i in range(0, len(sobrando), POR_LOTE):
+                with transaction.atomic():
+                    for pk in sobrando[i:i + POR_LOTE]:
+                        obj = Agency.objects.filter(pk=pk, is_deleted=False).first()
+                        if not obj:
+                            continue
+                        obj.is_deleted = True
+                        obj.deleted_at = timezone.now()
+                        obj.save(update_fields=['is_deleted', 'deleted_at'])
+                        summary['deleted'] += 1
+                if progress:
+                    # A barra passa a contar linhas + exclusões, e o total cresce
+                    # junto para não estourar os 100%.
+                    progress(len(results) + min(i + POR_LOTE, len(sobrando)),
+                             len(results) + len(sobrando))
     except Exception as e:
         fechar_lote(e)   # desfaz só o lote em andamento; os anteriores ficam
         raise

@@ -12,6 +12,7 @@ import csv
 import io
 
 from django.db import transaction
+from django.utils import timezone
 
 from .models import Fornecedor
 from .normalize import (
@@ -243,9 +244,17 @@ def analyze_rows(raw_rows):
 
 
 def apply_rows(raw_rows, mode, user, progress=None):
-    """Aplica a importação. mode ∈ {'create','upsert'}:
+    """Aplica a importação. mode ∈ {'create','upsert','all','delete'}:
       - create → cria só os novos (ignora existentes)
       - upsert → cria novos e atualiza os que casaram por identificador forte
+      - all    → SUBSTITUI a lista: faz o mesmo que 'upsert' e, no fim, manda
+                 para a lixeira todo fornecedor ativo que NÃO veio no arquivo
+      - delete → NÃO cria nada; manda para a lixeira os fornecedores do arquivo
+                 que casaram com um cadastro existente
+
+    Os modos que apagam usam a LIXEIRA, não exclusão definitiva: um fornecedor
+    aparece em custos e roteiros, e apagá-lo de vez por um CSV seria
+    irreversível demais.
 
     Transacional: erro geral desfaz tudo. Linhas com erro são puladas. Cada
     gravação passa pelo save() normal → auditada automaticamente (origem CSV
@@ -273,8 +282,12 @@ def apply_rows(raw_rows, mode, user, progress=None):
             ctx, lote[0] = lote[0], None
             ctx.__exit__(type(erro) if erro else None, erro, None)
 
+    # Quem o arquivo tocou (casou ou criou) — no modo 'all', o resto vai para a
+    # lixeira no fim.
+    tocados = set()
+
     results, _counts = analyze_rows(raw_rows)
-    summary = {'total': len(results), 'created': 0, 'updated': 0,
+    summary = {'total': len(results), 'created': 0, 'updated': 0, 'deleted': 0,
                'skipped': 0, 'duplicated': 0, 'errors': 0, 'error_rows': []}
     editable = {'name', 'status', 'category', 'person_type', 'airline_abbr', 'city', 'country',
                 'cpf', 'cnpj', 'company_name', 'supplier_network'}
@@ -302,8 +315,23 @@ def apply_rows(raw_rows, mode, user, progress=None):
                 summary['error_rows'].append({'line': r['line'], 'name': n.get('name', ''),
                                               'errors': r['errors']})
                 continue
+            # Modo excluir: só mexe em quem foi encontrado; o resto é ignorado.
+            if mode == 'delete':
+                if action != 'update':
+                    summary['skipped'] += 1
+                    continue
+                obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+                if not obj:
+                    summary['skipped'] += 1
+                    continue
+                obj.is_deleted = True
+                obj.deleted_at = timezone.now()
+                obj.save(update_fields=['is_deleted', 'deleted_at'])
+                summary['deleted'] += 1
+                continue
+
             if action == 'update':
-                if mode != 'upsert':
+                if mode not in ('upsert', 'all'):
                     summary['skipped'] += 1
                     continue
                 obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
@@ -315,16 +343,36 @@ def apply_rows(raw_rows, mode, user, progress=None):
                 if obj.created_by is None:
                     obj.created_by = user
                 obj.save()
+                tocados.add(obj.pk)
                 summary['updated'] += 1
                 continue
             # 'new' ou 'duplicate' → cria
             obj = Fornecedor(created_by=user, **{f: n[f] for f in editable})
             obj.save()
+            tocados.add(obj.pk)
             summary['created'] += 1
             if action == 'duplicate':
                 summary['duplicated'] += 1
 
         fechar_lote()
+
+        # ── 'all': quem não veio no arquivo sai da lista ───────────────────
+        if mode == 'all':
+            sobrando = list(Fornecedor.objects.filter(is_deleted=False)
+                            .exclude(pk__in=tocados).values_list('pk', flat=True))
+            for i in range(0, len(sobrando), POR_LOTE):
+                with transaction.atomic():
+                    for pk in sobrando[i:i + POR_LOTE]:
+                        obj = Fornecedor.objects.filter(pk=pk, is_deleted=False).first()
+                        if not obj:
+                            continue
+                        obj.is_deleted = True
+                        obj.deleted_at = timezone.now()
+                        obj.save(update_fields=['is_deleted', 'deleted_at'])
+                        summary['deleted'] += 1
+                if progress:
+                    progress(len(results) + min(i + POR_LOTE, len(sobrando)),
+                             len(results) + len(sobrando))
     except Exception as e:
         fechar_lote(e)   # desfaz só o lote em andamento; os anteriores ficam
         raise

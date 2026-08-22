@@ -297,6 +297,18 @@ class AgencyCsvImportTest(APITestCase):
     # O que se garante aqui são as REGRAS: quem pode disparar, o que a ação faz
     # e o que acontece com quem falha no meio.
 
+    def test_modos_destrutivos_da_importacao_exigem_permissao_de_excluir(self):
+        """Sem isso, quem só pode importar esvaziaria a base por um CSV."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        so_importa = _make_user('soimp', agencies_view=True, agencies_import=True)
+        self.client.force_authenticate(so_importa)
+        for modo in ('all', 'delete'):
+            f = SimpleUploadedFile('a.csv', _import_csv(['A;A Ltda;a@x.com;;;12%;Sim;POA;RS;;']),
+                                   content_type='text/csv')
+            r = self.client.post('/api/agencies/import/apply/', {'file': f, 'mode': modo},
+                                 format='multipart')
+            self.assertEqual(r.status_code, 403, modo)
+
     def test_bulk_exige_a_mesma_permissao_de_excluir_um(self):
         self.client.force_authenticate(self.viewer)   # só agencies_view
         a = Agency.objects.create(name='Ag', cnpj=VALID_CNPJ)
@@ -509,6 +521,29 @@ class ImportApplyTest(TransactionTestCase):
         self.assertEqual(User.objects.count(), antes, 'não pode criar conta repetida')
         self.assertTrue(AgencyMember.objects.filter(user__email='ja@existe.com', role='admin').exists())
         self.assertFalse(AgencyMember.objects.filter(user__email='chefe@x.com').exists())
+
+    def test_substituir_lista_manda_para_a_lixeira_quem_nao_veio_no_arquivo(self):
+        """O modo mais perigoso do sistema: a lista passa a ser o arquivo."""
+        fica = Agency.objects.create(name='Fica', cnpj=VALID_CNPJ)
+        sai1 = Agency.objects.create(name='Sai 1')
+        sai2 = Agency.objects.create(name='Sai 2')
+        resumo = self._aplicar([f'Fica;Fica Ltda;;{VALID_CNPJ};;12%;Sim;POA;RS;;',
+                                'Nova;Nova Ltda;;;;12%;Sim;POA;RS;;'], mode='all')
+        self.assertEqual(resumo['created'], 1, 'a nova entra')
+        self.assertEqual(resumo['updated'], 1, 'a que veio no arquivo é atualizada')
+        self.assertEqual(resumo['deleted'], 2, 'as duas que não vieram saem')
+        fica.refresh_from_db(); sai1.refresh_from_db(); sai2.refresh_from_db()
+        self.assertFalse(fica.is_deleted, 'quem está no arquivo NÃO pode sair')
+        self.assertTrue(sai1.is_deleted)
+        self.assertTrue(sai2.is_deleted)
+        self.assertTrue(Agency.objects.filter(name='Nova', is_deleted=False).exists())
+
+    def test_substituir_lista_usa_a_lixeira_e_nao_apaga_de_vez(self):
+        """Reversível de propósito: uma agência carrega contratos e histórico."""
+        sai = Agency.objects.create(name='Sai')
+        self._aplicar(['Nova;Nova Ltda;;;;12%;Sim;POA;RS;;'], mode='all')
+        self.assertTrue(Agency.objects.filter(pk=sai.pk).exists(), 'o registro continua no banco')
+        self.assertTrue(Agency.objects.get(pk=sai.pk).is_deleted)
 
     def test_modo_excluir_manda_para_a_lixeira_so_quem_casou(self):
         Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ)
