@@ -43,6 +43,9 @@ def _sniff_safe_content_type(file_path):
 
 
 class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelViewSet):
+    # A tela de Passageiros escuta o scope 'stats' (o mesmo do painel), e não
+    # 'passengers' — ver dashboard/signals.py.
+    ws_scope = 'stats'
     queryset = Passenger.objects.prefetch_related('agencies').all()
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]

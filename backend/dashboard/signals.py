@@ -5,6 +5,13 @@ from channels.layers import get_channel_layer
 
 
 def _broadcast(scope: str = 'all'):
+    # Dentro de um job (importação, exclusão em massa) o aviso por registro é
+    # desligado: gravar 2.000 linhas mandava 2.000 mensagens para cada tela
+    # aberta, e nenhuma delas chegava a ser útil. Quem avisa lá é o próprio job,
+    # de tempos em tempos — ver dashboard/jobs.py.
+    from .jobs import broadcasts_silenciados
+    if broadcasts_silenciados():
+        return
     layer = get_channel_layer()
     if layer is None:
         return

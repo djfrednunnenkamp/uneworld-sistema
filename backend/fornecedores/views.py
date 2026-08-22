@@ -127,7 +127,8 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # Mesmo desenho de agências: job no servidor, progresso linha a linha e
         # o resumo no evento de conclusão. Erro dentro da tarefa vira o evento
         # de 'error' do job (a resposta já saiu antes de o trabalho começar).
-        job_id = run_job('import_fornecedores', f'Importando {total_linhas} fornecedores', tarefa)
+        job_id = run_job('import_fornecedores', f'Importando {total_linhas} fornecedores', tarefa,
+                         scope='fornecedores')
         return Response({'job_id': job_id, 'total': total_linhas}, status=202)
 
     def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):

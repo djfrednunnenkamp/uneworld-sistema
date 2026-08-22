@@ -77,6 +77,11 @@ class SoftDeleteViewSetMixin:
     # dizer o que havia acontecido. Aqui o trabalho é do servidor: a tela só
     # dispara e acompanha — e, se ela sumir, o trabalho segue.
 
+    # Seção que as telas abertas devem recarregar quando este recurso muda.
+    # Bate com o `scope` que a página escuta no WebSocket. Sem isto, o padrão é
+    # o rótulo do app (agencies → 'agencies'), que já serve para a maioria.
+    ws_scope = None
+
     ACOES_EM_MASSA = {
         # ação   → (verbo no gerúndio, permissão equivalente para checagem)
         'delete':  ('Excluindo', 'destroy'),
@@ -127,7 +132,8 @@ class SoftDeleteViewSetMixin:
         def tarefa(progress):
             return self._executar_em_massa(acao, ids, usuario, progress)
 
-        job_id = run_job(f'bulk_{acao}', label, tarefa)
+        scope = self.ws_scope or model._meta.app_label
+        job_id = run_job(f'bulk_{acao}', label, tarefa, scope=scope)
         return Response({'job_id': job_id, 'total': len(ids)}, status=202)
 
     def _executar_em_massa(self, acao, ids, usuario, progress):

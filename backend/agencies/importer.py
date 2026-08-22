@@ -574,7 +574,6 @@ EDITABLE = [
 from .provisioning import ensure_agency_admin_user
 
 
-@transaction.atomic
 def apply_rows(raw_rows, mode, user, progress=None):
     """Aplica a importação. mode ∈ {'create','upsert','delete'}:
       - create → cria só as novas (ignora existentes)
@@ -594,6 +593,28 @@ def apply_rows(raw_rows, mode, user, progress=None):
     usuários criados voltam em `_admins_novos` para quem chamou mandar os
     convites depois, já com a transação fechada.
     """
+    # ── Gravação em LOTES ────────────────────────────────────────────────
+    # Cada lote é uma transação. É o commit de cada um que faz as linhas
+    # aparecerem na tela ENQUANTO a importação corre: numa transação única nada
+    # existe para quem lê até o fim, e a lista ficava vazia e o contador em zero
+    # durante todo o trabalho.
+    #
+    # O preço, dito claramente: um erro no meio não desfaz mais o que já foi
+    # gravado. Para planilha isso é preferível — o resumo diz o que entrou, e
+    # reimportar o mesmo arquivo reaproveita quem já existe em vez de duplicar.
+    POR_LOTE = 200
+    lote = [None]
+
+    def abrir_lote():
+        if lote[0] is None:
+            lote[0] = transaction.atomic()
+            lote[0].__enter__()
+
+    def fechar_lote(erro=None):
+        if lote[0] is not None:
+            ctx, lote[0] = lote[0], None
+            ctx.__exit__(type(erro) if erro else None, erro, None)
+
     results, _counts = analyze_rows(raw_rows)
     summary = {'total': len(results), 'created': 0, 'updated': 0, 'deleted': 0,
                'skipped': 0, 'duplicated': 0, 'errors': 0, 'error_rows': [],
@@ -605,71 +626,84 @@ def apply_rows(raw_rows, mode, user, progress=None):
     if progress:
         progress(0, len(results) or 1)
 
-    for indice, r in enumerate(results, start=1):
-        if progress and (indice % 20 == 0 or indice == len(results)):
-            progress(indice, len(results))
-        n, action = r['normalized'], r['action']
-        if action == 'error':
-            summary['errors'] += 1
-            summary['error_rows'].append({
-                'line': r['line'],
-                'name': n.get('name') or n.get('company_name') or '',
-                'errors': r['errors'],
-            })
-            continue
+    try:
+        for indice, r in enumerate(results, start=1):
+            # Fecha o lote anterior ANTES de seguir: no fim do corpo não
+            # funcionaria, porque quase todo caminho aqui termina em `continue`
+            # (linha com erro, ignorada, duplicada…).
+            if (indice - 1) % POR_LOTE == 0:
+                fechar_lote()
+            abrir_lote()
 
-        # Modo excluir: só mexe em quem foi encontrado; o resto é ignorado
-        # (não existe "excluir uma agência que não está cadastrada").
-        if mode == 'delete':
-            if action != 'update':
-                summary['skipped'] += 1
+            if progress and (indice % 20 == 0 or indice == len(results)):
+                progress(indice, len(results))
+            n, action = r['normalized'], r['action']
+            if action == 'error':
+                summary['errors'] += 1
+                summary['error_rows'].append({
+                    'line': r['line'],
+                    'name': n.get('name') or n.get('company_name') or '',
+                    'errors': r['errors'],
+                })
                 continue
-            obj = Agency.objects.filter(pk=r['existing_id'], is_deleted=False).first()
-            if not obj:
-                summary['skipped'] += 1
-                continue
-            obj.is_deleted = True
-            obj.deleted_at = timezone.now()
-            obj.save(update_fields=['is_deleted', 'deleted_at'])
-            summary['deleted'] += 1
-            continue
 
-        commission = Decimal(n['commission_rate']) if n['commission_rate'] else None
-
-        if action == 'update':
-            if mode != 'upsert':
-                summary['skipped'] += 1
+            # Modo excluir: só mexe em quem foi encontrado; o resto é ignorado
+            # (não existe "excluir uma agência que não está cadastrada").
+            if mode == 'delete':
+                if action != 'update':
+                    summary['skipped'] += 1
+                    continue
+                obj = Agency.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+                if not obj:
+                    summary['skipped'] += 1
+                    continue
+                obj.is_deleted = True
+                obj.deleted_at = timezone.now()
+                obj.save(update_fields=['is_deleted', 'deleted_at'])
+                summary['deleted'] += 1
                 continue
-            obj = Agency.objects.filter(pk=r['existing_id'], is_deleted=False).first()
-            if not obj:
-                obj = Agency(created_by=user)   # sumiu no meio do caminho → cria
-            for f in EDITABLE:
-                setattr(obj, f, n[f])
-            if commission is not None:
-                obj.commission_rate = commission
-            if n['promoter_id']:
-                obj.promoter_id = n['promoter_id']
-            if obj.created_by is None:
-                obj.created_by = user
+
+            commission = Decimal(n['commission_rate']) if n['commission_rate'] else None
+
+            if action == 'update':
+                if mode != 'upsert':
+                    summary['skipped'] += 1
+                    continue
+                obj = Agency.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+                if not obj:
+                    obj = Agency(created_by=user)   # sumiu no meio do caminho → cria
+                for f in EDITABLE:
+                    setattr(obj, f, n[f])
+                if commission is not None:
+                    obj.commission_rate = commission
+                if n['promoter_id']:
+                    obj.promoter_id = n['promoter_id']
+                if obj.created_by is None:
+                    obj.created_by = user
+                obj.save()
+                summary['updated'] += 1
+                continue
+
+            # 'new' ou 'duplicate' → cria
+            obj = Agency(created_by=user, **{f: n[f] for f in EDITABLE})
+            obj.commission_rate = commission
+            obj.promoter_id = n['promoter_id']
             obj.save()
-            summary['updated'] += 1
-            continue
+            summary['created'] += 1
+            if action == 'duplicate':
+                summary['duplicated'] += 1
 
-        # 'new' ou 'duplicate' → cria
-        obj = Agency(created_by=user, **{f: n[f] for f in EDITABLE})
-        obj.commission_rate = commission
-        obj.promoter_id = n['promoter_id']
-        obj.save()
-        summary['created'] += 1
-        if action == 'duplicate':
-            summary['duplicated'] += 1
+            # Mesmo provisionamento do cadastro manual: a agência importada já nasce
+            # com o usuário admin dela. Sem e-mail na linha, não há o que criar —
+            # a própria função ignora esse caso, como no cadastro manual.
+            admin = ensure_agency_admin_user(obj, user, enviar_convite=False)
+            if admin is not None:
+                summary['admins_created'] += 1
+                summary['_admins_novos'].append(admin.pk)
 
-        # Mesmo provisionamento do cadastro manual: a agência importada já nasce
-        # com o usuário admin dela. Sem e-mail na linha, não há o que criar —
-        # a própria função ignora esse caso, como no cadastro manual.
-        admin = ensure_agency_admin_user(obj, user, enviar_convite=False)
-        if admin is not None:
-            summary['admins_created'] += 1
-            summary['_admins_novos'].append(admin.pk)
+        fechar_lote()
+    except Exception as e:
+        fechar_lote(e)   # desfaz só o lote em andamento; os anteriores ficam
+        raise
 
     return summary

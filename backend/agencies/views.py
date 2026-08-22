@@ -371,7 +371,8 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
         # Um erro dentro da tarefa (CSV inválido, por exemplo) vira o evento de
         # 'error' do job, com a mensagem — não dá mais para devolvê-lo aqui,
         # porque a resposta sai antes de o trabalho começar.
-        job_id = run_job('import_agencies', f'{verbo} {total_linhas} agências', tarefa)
+        job_id = run_job('import_agencies', f'{verbo} {total_linhas} agências', tarefa,
+                         scope='agencies')
         return Response({'job_id': job_id, 'total': total_linhas}, status=202)
 
     def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):

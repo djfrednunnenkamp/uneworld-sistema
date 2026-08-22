@@ -242,7 +242,6 @@ def analyze_rows(raw_rows):
     return results, counts
 
 
-@transaction.atomic
 def apply_rows(raw_rows, mode, user, progress=None):
     """Aplica a importação. mode ∈ {'create','upsert'}:
       - create → cria só os novos (ignora existentes)
@@ -252,6 +251,28 @@ def apply_rows(raw_rows, mode, user, progress=None):
     gravação passa pelo save() normal → auditada automaticamente (origem CSV
     via header X-Audit-Source). Retorna o resumo com contagens e erros.
     """
+    # ── Gravação em LOTES ────────────────────────────────────────────────
+    # Cada lote é uma transação. É o commit de cada um que faz as linhas
+    # aparecerem na tela ENQUANTO a importação corre: numa transação única nada
+    # existe para quem lê até o fim, e a lista ficava vazia e o contador em zero
+    # durante todo o trabalho.
+    #
+    # O preço, dito claramente: um erro no meio não desfaz mais o que já foi
+    # gravado. Para planilha isso é preferível — o resumo diz o que entrou, e
+    # reimportar o mesmo arquivo reaproveita quem já existe em vez de duplicar.
+    POR_LOTE = 200
+    lote = [None]
+
+    def abrir_lote():
+        if lote[0] is None:
+            lote[0] = transaction.atomic()
+            lote[0].__enter__()
+
+    def fechar_lote(erro=None):
+        if lote[0] is not None:
+            ctx, lote[0] = lote[0], None
+            ctx.__exit__(type(erro) if erro else None, erro, None)
+
     results, _counts = analyze_rows(raw_rows)
     summary = {'total': len(results), 'created': 0, 'updated': 0,
                'skipped': 0, 'duplicated': 0, 'errors': 0, 'error_rows': []}
@@ -264,35 +285,48 @@ def apply_rows(raw_rows, mode, user, progress=None):
     if progress:
         progress(0, len(results) or 1)
 
-    for indice, r in enumerate(results, start=1):
-        if progress and (indice % 20 == 0 or indice == len(results)):
-            progress(indice, len(results))
-        n, action = r['normalized'], r['action']
-        if action == 'error':
-            summary['errors'] += 1
-            summary['error_rows'].append({'line': r['line'], 'name': n.get('name', ''),
-                                          'errors': r['errors']})
-            continue
-        if action == 'update':
-            if mode != 'upsert':
-                summary['skipped'] += 1
+    try:
+        for indice, r in enumerate(results, start=1):
+            # Fecha o lote anterior ANTES de seguir: no fim do corpo não
+            # funcionaria, porque quase todo caminho aqui termina em `continue`
+            # (linha com erro, ignorada, duplicada…).
+            if (indice - 1) % POR_LOTE == 0:
+                fechar_lote()
+            abrir_lote()
+
+            if progress and (indice % 20 == 0 or indice == len(results)):
+                progress(indice, len(results))
+            n, action = r['normalized'], r['action']
+            if action == 'error':
+                summary['errors'] += 1
+                summary['error_rows'].append({'line': r['line'], 'name': n.get('name', ''),
+                                              'errors': r['errors']})
                 continue
-            obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
-            if not obj:
-                # sumiu no meio do caminho → cria como novo
-                obj = Fornecedor(created_by=user)
-            for f in editable:
-                setattr(obj, f, n[f])
-            if obj.created_by is None:
-                obj.created_by = user
+            if action == 'update':
+                if mode != 'upsert':
+                    summary['skipped'] += 1
+                    continue
+                obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+                if not obj:
+                    # sumiu no meio do caminho → cria como novo
+                    obj = Fornecedor(created_by=user)
+                for f in editable:
+                    setattr(obj, f, n[f])
+                if obj.created_by is None:
+                    obj.created_by = user
+                obj.save()
+                summary['updated'] += 1
+                continue
+            # 'new' ou 'duplicate' → cria
+            obj = Fornecedor(created_by=user, **{f: n[f] for f in editable})
             obj.save()
-            summary['updated'] += 1
-            continue
-        # 'new' ou 'duplicate' → cria
-        obj = Fornecedor(created_by=user, **{f: n[f] for f in editable})
-        obj.save()
-        summary['created'] += 1
-        if action == 'duplicate':
-            summary['duplicated'] += 1
+            summary['created'] += 1
+            if action == 'duplicate':
+                summary['duplicated'] += 1
+
+        fechar_lote()
+    except Exception as e:
+        fechar_lote(e)   # desfaz só o lote em andamento; os anteriores ficam
+        raise
 
     return summary
