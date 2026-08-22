@@ -195,11 +195,29 @@ else:
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
             'NAME': BASE_DIR / 'db.sqlite3',
-            # SQLite só permite um escritor por vez — sem isso, duas importações em
-            # background gravando ao mesmo tempo (ex: "Importar tudo da internet" com
-            # várias seções marcadas) lançam "database is locked" quase instantaneamente.
-            # Com o timeout, a segunda thread espera a primeira liberar em vez de falhar.
-            'OPTIONS': {'timeout': 30},
+            'OPTIONS': {
+                # SQLite só permite um escritor por vez. O `timeout` faz a segunda
+                # thread ESPERAR em vez de falhar de imediato — mas esperar não
+                # bastava: no modo de journal padrão ('delete'), uma escrita longa
+                # (importar milhares de linhas, excluir em massa) bloqueia até as
+                # LEITURAS, e o sistema inteiro trava — foi o que derrubou o
+                # agendador de câmbio e o /api/users/me/ no meio de uma importação.
+                'timeout': 30,
+                # WAL: leitor não espera escritor, escritor não espera leitor. É a
+                # diferença entre "o sistema fica lento enquanto grava" e "o
+                # sistema para". `synchronous=NORMAL` é o par recomendado do WAL
+                # (o log basta para a integridade; sem ele, um fsync por escrita).
+                'init_command': (
+                    'PRAGMA journal_mode=WAL;'
+                    'PRAGMA synchronous=NORMAL;'
+                    'PRAGMA foreign_keys=ON;'
+                ),
+                # Toma o bloqueio de escrita já ao abrir a transação. Sem isto, a
+                # transação começa como leitura e "sobe" para escrita no meio — e
+                # se outra já tiver subido, o SQLite recusa na hora, sem esperar
+                # pelo timeout.
+                'transaction_mode': 'IMMEDIATE',
+            },
         }
     }
 
