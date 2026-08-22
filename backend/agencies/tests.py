@@ -2,8 +2,8 @@
 leitura. Alterar is_deleted/created_at direto pelo payload deve ser ignorado.
 A-08 — cadastro de membro de agência não anexa conta privilegiada por user_id."""
 from django.contrib.auth.models import User
-from django.test import TestCase
-from rest_framework.test import APITestCase
+from django.test import TestCase, TransactionTestCase, override_settings
+from rest_framework.test import APIClient, APITestCase
 
 from agencies.models import Agency
 from agencies.serializers import AgencySerializer
@@ -217,6 +217,18 @@ class PromoterTransferTest(APITestCase):
 VALID_CNPJ = '11222333000181'
 
 
+def _esperar(condicao, limite=10.0, passo=0.1):
+    """Espera o job (que roda em thread) terminar. Sem isto o teste checaria o
+    banco antes de a thread ter feito o trabalho."""
+    import time
+    fim = time.time() + limite
+    while time.time() < fim:
+        if condicao():
+            return True
+        time.sleep(passo)
+    return False
+
+
 def _import_csv(rows, header=('Nome;Razão Social;Email;CNPJ;CPF;Comissão;Ativo?;'
                               'Cidade;Estado;Promotor;Unidade Categoria'), bom=True):
     text = header + '\n' + '\n'.join(rows) + '\n'
@@ -368,6 +380,45 @@ class AgencyCsvImportTest(APITestCase):
         r = self._aplicar(['Ag Quatro;Quatro Ltda;quatro@x.com;;;12%;Sim;POA;RS;;'])
         self.assertNotIn('_admins_novos', r.data)
 
+    # ── Ação em massa como job do servidor ────────────────────────────────
+    # O trabalho roda no servidor justamente para não depender da aba aberta.
+    # O que se garante aqui são as REGRAS: quem pode disparar, o que a ação faz
+    # e o que acontece com quem falha no meio.
+
+    def test_bulk_exige_a_mesma_permissao_de_excluir_um(self):
+        self.client.force_authenticate(self.viewer)   # só agencies_view
+        a = Agency.objects.create(name='Ag', cnpj=VALID_CNPJ)
+        r = self.client.post('/api/agencies/bulk/', {'ids': [a.id], 'action': 'delete'}, format='json')
+        self.assertEqual(r.status_code, 403)
+        a.refresh_from_db()
+        self.assertFalse(a.is_deleted)
+
+    def test_bulk_restaurar_e_apagar_de_vez_sao_de_superusuario(self):
+        deleter = _make_user('del2', agencies_view=True, agencies_delete=True)
+        self.client.force_authenticate(deleter)
+        a = Agency.objects.create(name='Ag', is_deleted=True)
+        for acao in ('restore', 'purge'):
+            r = self.client.post('/api/agencies/bulk/', {'ids': [a.id], 'action': acao}, format='json')
+            self.assertEqual(r.status_code, 403, acao)
+
+    @override_settings(ALLOW_HARD_DELETE=False)
+    def test_bulk_purge_respeita_a_chave_do_env(self):
+        chefe = User.objects.create_superuser(username='chefe2', email='c2@x.com', password='x')
+        self.client.force_authenticate(chefe)
+        a = Agency.objects.create(name='Ag', is_deleted=True)
+        r = self.client.post('/api/agencies/bulk/', {'ids': [a.id], 'action': 'purge'}, format='json')
+        self.assertEqual(r.status_code, 403)
+        self.assertTrue(Agency.objects.filter(pk=a.id).exists())
+
+    def test_bulk_recusa_acao_desconhecida_e_lista_vazia(self):
+        deleter = _make_user('del3', agencies_view=True, agencies_delete=True)
+        self.client.force_authenticate(deleter)
+        a = Agency.objects.create(name='Ag')
+        self.assertEqual(self.client.post('/api/agencies/bulk/',
+                         {'ids': [a.id], 'action': 'sumir'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post('/api/agencies/bulk/',
+                         {'ids': [], 'action': 'delete'}, format='json').status_code, 400)
+
     def test_export_requires_permission_and_roundtrips(self):
         Agency.objects.create(name='Ag Um', cnpj=VALID_CNPJ, email='um@x.com',
                               city='Porto Alegre', state='RS')
@@ -491,3 +542,61 @@ class AgencyCsvImportTest(APITestCase):
         self.assertEqual(out[2]['action'], 'new')
         self.assertEqual(out[3]['action'], 'error')
         self.assertIn('malformada', out[3]['errors'][0])
+
+
+class BulkJobEfeitoTest(TransactionTestCase):
+    """Efeito das ações em massa.
+
+    `TransactionTestCase` (e não o TestCase de sempre) porque o trabalho roda
+    numa THREAD: com o teste dentro de uma transação aberta, a thread abre outra
+    conexão e não enxergaria nada do que o teste criou — o job apagaria zero
+    registros e o teste mentiria que está tudo bem."""
+    reset_sequences = True
+
+    def setUp(self):
+        self.deleter = _make_user('delbulk', agencies_view=True, agencies_delete=True)
+        self.chefe = User.objects.create_superuser(username='chefebulk', email='cb@x.com', password='x')
+        self.client = APIClient()
+
+    def test_bulk_manda_para_a_lixeira(self):
+        self.client.force_authenticate(self.deleter)
+        ids = [Agency.objects.create(name=f'Ag {i}').id for i in range(3)]
+        r = self.client.post('/api/agencies/bulk/', {'ids': ids, 'action': 'delete'}, format='json')
+        self.assertEqual(r.status_code, 202)
+        self.assertIn('job_id', r.data)
+        self.assertTrue(_esperar(lambda: Agency.objects.filter(pk__in=ids, is_deleted=True).count() == 3),
+                        'o job tinha que ter mandado as três para a lixeira')
+
+    def test_bulk_restaura_da_lixeira(self):
+        self.client.force_authenticate(self.chefe)
+        ids = [Agency.objects.create(name=f'Ag {i}', is_deleted=True).id for i in range(2)]
+        r = self.client.post('/api/agencies/bulk/', {'ids': ids, 'action': 'restore'}, format='json')
+        self.assertEqual(r.status_code, 202)
+        self.assertTrue(_esperar(lambda: Agency.objects.filter(pk__in=ids, is_deleted=False).count() == 2))
+
+    @override_settings(ALLOW_HARD_DELETE=True)
+    def test_bulk_apaga_de_vez_e_quem_esta_em_uso_fica(self):
+        """Uma agência presa a um contrato não sai — e não derruba as outras."""
+        from contracts.models import Contract
+        self.client.force_authenticate(self.chefe)
+        livre = Agency.objects.create(name='Livre', is_deleted=True)
+        presa = Agency.objects.create(name='Presa', is_deleted=True)
+        Contract.objects.create(agency=presa)
+        r = self.client.post('/api/agencies/bulk/',
+                             {'ids': [livre.id, presa.id], 'action': 'purge'}, format='json')
+        self.assertEqual(r.status_code, 202)
+        self.assertTrue(_esperar(lambda: not Agency.objects.filter(pk=livre.id).exists()))
+        self.assertTrue(Agency.objects.filter(pk=presa.id).exists(), 'a que está em uso fica')
+
+    def test_job_continua_visivel_para_quem_recarrega_a_pagina(self):
+        """É isto que faz a barra de progresso voltar depois de um F5."""
+        self.client.force_authenticate(self.deleter)
+        ids = [Agency.objects.create(name=f'Ag {i}').id for i in range(2)]
+        r = self.client.post('/api/agencies/bulk/', {'ids': ids, 'action': 'delete'}, format='json')
+        job_id = r.data['job_id']
+        _esperar(lambda: Agency.objects.filter(pk__in=ids, is_deleted=True).count() == 2)
+        lista = self.client.get('/api/dashboard/jobs/').data['jobs']
+        meu = next((j for j in lista if j['job_id'] == job_id), None)
+        self.assertIsNotNone(meu, 'o job precisa continuar na lista para a tela que voltar')
+        self.assertEqual(meu['total'], 2)
+        self.assertEqual(meu['status'], 'done')
