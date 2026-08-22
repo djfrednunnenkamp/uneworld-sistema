@@ -15,7 +15,7 @@ from core.file_cleanup import delete_fieldfile
 from .models import PasswordResetToken, InviteToken
 from .email_service import send_reset_password, send_invite
 from fornecedores.normalize import only_digits, validate_cpf, format_cpf
-from .permissions import PERMISSION_FIELDS, permissions_dict, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
+from .permissions import PERMISSION_FIELDS, permissions_dict, permissions_ligadas, memberships_com_agencia, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
 
 
 def _password_error(new_pw, user=None):
@@ -160,7 +160,10 @@ def _two_factor_ligado(u):
     return TwoFactorConfig.objects.filter(user_id=u.pk, is_enabled=True).exists()
 
 
-def serialize_user(u, perms=None, terms=None):
+def serialize_user(u, perms=None, terms=None, enxuto=False):
+    """`enxuto=True` troca o dicionário de 465 permissões por `perms_on`, a lista
+    das ligadas — é o que a LISTAGEM manda (ver `permissions_ligadas`). O front
+    reexpande, então o formato que a tela enxerga é o mesmo dos dois jeitos."""
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
     admin_ids = agency_admin_ids(u)
@@ -172,7 +175,7 @@ def serialize_user(u, perms=None, terms=None):
         # Agências do usuário (id+nome) — usado no filtro de Agência da lista de
         # Usuários. Só para usuário de agência (interno não entra no filtro).
         'agencies': ([{'id': am.agency_id, 'name': am.agency.display_name}
-                      for am in u.agency_memberships.select_related('agency').all()]
+                      for am in memberships_com_agencia(u)]
                      if scope is not None else []),
         # Só o ESTADO do segundo fator (ligado/desligado). Segredo, códigos e
         # hashes moram em TwoFactorConfig e não passam por aqui — este campo
@@ -219,7 +222,8 @@ def serialize_user(u, perms=None, terms=None):
         'date_joined':  u.date_joined,
         'last_login':   u.last_login,
         'updated_at':   perms.updated_at,
-        'permissions':  permissions_dict(u),
+        **({'perms_on': permissions_ligadas(u)} if enxuto
+           else {'permissions': permissions_dict(u)}),
         # Perfil de permissão vinculado (link vivo). null = permissões personalizadas.
         'profile_id':   perms.profile_id,
         'profile_name': perms.profile.name if perms.profile_id else None,
@@ -532,7 +536,7 @@ def user_list(request):
     for u in users:
         perms = get_user_permissions(u)
         if bool(perms.is_deleted) == show_deleted:
-            result.append(serialize_user(u, perms, terms=terms))
+            result.append(serialize_user(u, perms, terms=terms, enxuto=True))
     return Response(result)
 
 

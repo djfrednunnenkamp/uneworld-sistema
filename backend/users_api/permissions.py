@@ -354,6 +354,32 @@ def _prefetched_memberships(user):
     return None
 
 
+def memberships_com_agencia(user):
+    """As agências do usuário (objetos AgencyMember, com `.agency` pronto).
+
+    Aproveita o prefetch da listagem quando ele existe. Escrever
+    `user.agency_memberships.select_related('agency')` à mão DESCARTA o
+    prefetch — cada chamada monta um queryset novo e vai ao banco. Numa lista
+    de 2.100 usuários isso eram 2.100 consultas e ~2,5s só nisso."""
+    membros = _prefetched_memberships(user)
+    if membros is not None:
+        return membros
+    return list(user.agency_memberships.select_related('agency').all())
+
+
+def permissions_ligadas(user):
+    """Só os nomes das permissões LIGADAS — a forma enxuta para listagens.
+
+    São 465 permissões; mandar o dicionário inteiro de cada usuário custava
+    ~17 KB por linha (35 MB na lista de usuários deste sistema) para dizer
+    quase sempre a mesma coisa: as ~22 que estão ligadas. O front reexpande
+    para o dicionário completo (`api/index.js`), então quem consome não muda."""
+    if user.is_superuser:
+        return list(PERMISSION_FIELDS)
+    perms = get_user_permissions(user)
+    return [key for key in PERMISSION_FIELDS if getattr(perms, key, False)]
+
+
 def permissions_dict(user):
     """Dict {permissão: bool} pronto para enviar ao frontend. Superusuário = tudo True."""
     if user.is_superuser:
