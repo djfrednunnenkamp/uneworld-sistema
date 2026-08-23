@@ -92,8 +92,11 @@ class AplicacaoTest(TransactionTestCase):
     """O trabalho roda em thread (job), então precisa de commit de verdade."""
 
     def setUp(self):
+        # `passengers_view_full` porque exportar passou a exigi-la: o CSV leva CPF,
+        # RG e nascimento (ver tests_perms_cadeia.py).
         self.importador = _user('impjob', passengers_view_basic=True, passengers_import=True,
-                                passengers_delete=True, passengers_export=True)
+                                passengers_delete=True, passengers_export=True,
+                                passengers_view_full=True)
         self.client = APIClient()
         self.client.force_authenticate(self.importador)
 

@@ -112,9 +112,16 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             # Endpoints utilitários de leitura usados durante o fluxo de criação/edição
             return [RequirePermission(*VIEW_PERMS, 'passengers_edit')()]
         if self.action in ('import_analyze', 'import_apply', 'template'):
+            # Só `passengers_import`, de propósito: a exigência de também poder
+            # editar é regra da INTERFACE (permGroups.js), como nos 103
+            # importadores de Configurações. O backend checa a chave da ação.
             return [RequirePermission('passengers_import')()]
         if self.action == 'export':
-            return [RequirePermission('passengers_export')()]
+            # O CSV sai do modelo direto, sem passar pelo SensitiveFieldsMixin —
+            # leva CPF, RG, nascimento, telefone e passaporte. Sem exigir
+            # passengers_view_full, quem via o CPF mascarado na tela baixava o
+            # número inteiro no arquivo.
+            return [RequirePermission('passengers_export')(), RequirePermission('passengers_view_full')()]
         if self.action in ('guides', 'guide_trips'):
             return [RequirePermission('guides_view')()]
         if self.action in ('list', 'retrieve', 'agencies'):
