@@ -85,6 +85,15 @@ class Contract(models.Model):
     payment_gateway           = models.ForeignKey('config_api.PaymentGateway', on_delete=models.SET_NULL,
                                                   null=True, blank=True, related_name='contracts',
                                                   verbose_name='Gateway de pagamento')
+    # A TABELA DE TAXAS congelada no momento em que o gateway foi escolhido.
+    # A tabela das Configurações muda quando a operadora renegocia a adquirência;
+    # sem esta foto, renegociar reescreveria o líquido de todos os contratos
+    # antigos, e o Financeiro passaria a mostrar para uma venda de meses atrás
+    # uma taxa que ela nunca teve. Formato:
+    #   {'gateway_id', 'gateway_name', 'frozen_at', 'fees': {'12': {'Visa': '2.100', …}}}
+    # Guarda a tabela INTEIRA daquele gateway (não só a taxa do plano contratado)
+    # para o número de parcelas ainda poder mudar sem descongelar o resto.
+    card_fee_snapshot         = models.JSONField('Taxas do cartão congeladas', null=True, blank=True, default=None)
     # O endereço onde ESTE cliente paga. A adquirente gera a cobrança por venda,
     # com o valor daquela venda — por isso o link é do contrato, não do gateway.
     payment_url               = models.URLField('Link de pagamento', max_length=500, blank=True, default='')

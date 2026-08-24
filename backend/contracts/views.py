@@ -890,7 +890,7 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
         # Cartão: por qual adquirente a venda passa. Só é exigido quando há
         # gateway cadastrado — não dá para pedir uma escolha que não existe.
-        from .card_payment import dados_do_cartao
+        from .card_payment import congelar_taxas, dados_do_cartao
         cartao = dados_do_cartao(contract)
         campos = ['stage', 'receipt_payer', 'review_note']
         if cartao and cartao['options']:
@@ -908,6 +908,12 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                                 status=http_status.HTTP_400_BAD_REQUEST)
             contract.payment_gateway_id = gid
             campos.append('payment_gateway')
+            # Congela a tabela de taxas desta adquirente AGORA: renegociar a
+            # adquirência depois não pode reescrever o líquido desta venda.
+            from config_api.models import PaymentGateway
+            contract.card_fee_snapshot = congelar_taxas(
+                contract, PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first())
+            campos.append('card_fee_snapshot')
 
             # O link de cobrança desta venda. Sem ele o cliente não tem por
             # onde pagar — o contrato não segue para assinatura assim.
@@ -923,7 +929,8 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Deixou de ser cartão em alguma reedição: a escolha não vale mais.
             contract.payment_gateway = None
             contract.payment_url = ''
-            campos += ['payment_gateway', 'payment_url']
+            contract.card_fee_snapshot = None
+            campos += ['payment_gateway', 'payment_url', 'card_fee_snapshot']
 
         contract.stage = 'enviado'
         contract.review_note = ''
