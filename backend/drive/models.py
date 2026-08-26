@@ -133,3 +133,58 @@ class DriveNodeVersion(models.Model):
 
     def __str__(self):
         return f'v{self.id} de {self.node_id}'
+
+
+def novo_token_publico():
+    """Token do link público: 43 caracteres de 32 bytes aleatórios.
+
+    O token É a autorização — quem tem a URL abre o arquivo, sem login. Por isso
+    vem de `secrets` (imprevisível, sem relação com o id do arquivo nem com a
+    hora) e é longo o bastante para não ser descoberto por tentativa."""
+    import secrets
+    return secrets.token_urlsafe(32)
+
+
+class DrivePublicLink(models.Model):
+    """Um endereço que abre UM arquivo do Drive sem pedir login.
+
+    É a saída para mandar um documento ou uma foto para fora do sistema — um
+    fornecedor, um passageiro, um WhatsApp. Diferente do compartilhamento
+    interno (`shared_with`), aqui não há usuário do outro lado: quem tiver o
+    endereço abre. Por isso o link nasce só por decisão do DONO do arquivo, é
+    registrado na auditoria e pode ser desligado a qualquer momento.
+
+    Desligar não apaga a linha: `revoked_at` marcado deixa o histórico de que
+    aquele endereço existiu, quem criou e quantas vezes foi aberto. Criar um
+    link novo depois de desligar gera um token DIFERENTE — o endereço antigo
+    não volta a funcionar.
+    """
+    node       = models.ForeignKey(DriveNode, on_delete=models.CASCADE, related_name='public_links',
+                                   verbose_name='Arquivo')
+    token      = models.CharField('Token', max_length=64, unique=True, db_index=True,
+                                  default=novo_token_publico)
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='drive_public_links', verbose_name='Criado por')
+    created_at = models.DateTimeField('Criado em', auto_now_add=True)
+    revoked_at = models.DateTimeField('Desligado em', null=True, blank=True)
+    # Quantas vezes o endereço foi aberto, e quando foi a última. É o que permite
+    # ao dono perceber que um link vazou mais do que devia.
+    opens          = models.PositiveIntegerField('Aberturas', default=0)
+    last_opened_at = models.DateTimeField('Última abertura', null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Link público de documento'
+        verbose_name_plural = 'Links públicos de documentos'
+
+    def __str__(self):
+        return f'link de {self.node_id}'
+
+    @property
+    def ativo(self):
+        """Um link só vale enquanto não foi desligado E o arquivo continua lá.
+
+        Mandar o arquivo para a lixeira derruba o link junto, de propósito: quem
+        exclui um documento espera que ele pare de ser acessível, e não que siga
+        aberto para o mundo por mais 30 dias até o expurgo."""
+        return self.revoked_at is None and not self.node.is_deleted

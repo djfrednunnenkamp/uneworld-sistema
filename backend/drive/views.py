@@ -3,8 +3,9 @@ import os
 import zipfile
 from django.conf import settings
 from django.core.files.base import ContentFile
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import FileResponse, Http404
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import viewsets, status
@@ -27,6 +28,12 @@ _SAFE_INLINE_TYPES = {
 }
 from .models import DriveNode, DriveNodeVersion
 from .serializers import DriveNodeSerializer, _user_label
+
+
+def _url_publica(request, link):
+    """O endereço que se copia e manda para fora. Absoluto (`build_absolute_uri`)
+    porque ele vai viver longe daqui — num WhatsApp, num e-mail."""
+    return request.build_absolute_uri(f'/api/drive/p/{link.token}/')
 
 
 def _safe(name):
@@ -83,7 +90,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             need = ('documentos_create',)
         elif a == 'upload':
             need = ('documentos_upload',)
-        elif a in ('share', 'shareable_users', 'transfer'):
+        elif a in ('share', 'shareable_users', 'transfer', 'public_link'):
             need = ('documentos_share',)
         elif a == 'destroy':
             need = ('documentos_delete',)
@@ -119,13 +126,13 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         if request.query_params.get('deleted'):
             qs = (DriveNode.objects.filter(owner=u, is_deleted=True)
                   .filter(Q(parent__isnull=True) | Q(parent__is_deleted=False))
-                  .select_related('owner').prefetch_related('shared_with__permissions')
+                  .select_related('owner').prefetch_related('shared_with__permissions', 'public_links')
                   .order_by('-deleted_at'))
             return Response({'breadcrumb': [], 'folder': None, 'trash': True,
                              'nodes': DriveNodeSerializer(qs, many=True, context={'request': request}).data})
         if request.query_params.get('shared'):
             qs = (DriveNode.objects.filter(shared_with=u, is_deleted=False)
-                  .select_related('owner').prefetch_related('shared_with__permissions').distinct())
+                  .select_related('owner').prefetch_related('shared_with__permissions', 'public_links').distinct())
             return Response({'breadcrumb': [], 'folder': None, 'shared': True,
                              'nodes': DriveNodeSerializer(qs, many=True, context={'request': request}).data})
         parent_id = request.query_params.get('parent') or None
@@ -134,7 +141,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Pasta não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
         children = (folder.children.filter(is_deleted=False) if folder
                     else DriveNode.objects.filter(owner=u, parent__isnull=True, is_deleted=False))
-        children = children.select_related('owner').prefetch_related('shared_with__permissions')
+        children = children.select_related('owner').prefetch_related('shared_with__permissions', 'public_links')
         return Response({
             'breadcrumb': _breadcrumb(folder),
             'folder': ({'id': folder.id, 'name': folder.name, 'is_owner': folder.owner_id == u.id} if folder else None),
@@ -454,6 +461,42 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                   object_id=node.id, object_repr=f'{node.name} → {_user_label(target)}', user=request.user,
                   changes={'Novo dono': _user_label(target), 'Dono anterior': _user_label(old_owner)})
         return Response({'ok': True, 'new_owner': _user_label(target)})
+
+    @action(detail=True, methods=['post', 'delete'], url_path='public-link')
+    def public_link(self, request, pk=None):
+        """Liga (POST) ou desliga (DELETE) o endereço público deste arquivo.
+
+        Só o DONO: `get_queryset` já limita a isso, e é a mesma régua do
+        compartilhamento interno. Ligar duas vezes devolve o MESMO endereço — o
+        botão é "copiar o link", não "gerar mais um" —, mas religar depois de
+        desligar cria um token novo, para o endereço antigo não voltar a valer.
+        """
+        node = self.get_object()
+        if node.kind != 'file':
+            return Response({'error': 'Só arquivos têm link público — uma pasta, não.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        from .models import DrivePublicLink
+        from audit.tracking import log_event
+        atual = node.public_links.filter(revoked_at__isnull=True).first()
+
+        if request.method == 'DELETE':
+            if atual:
+                atual.revoked_at = timezone.now()
+                atual.save(update_fields=['revoked_at'])
+                log_event('update', model_name='DriveNode', model_label='Documento',
+                          object_id=node.id, object_repr=node.name, user=request.user,
+                          changes={'Link público': 'desligado'})
+            return Response({'ok': True, 'url': None})
+
+        if not atual:
+            atual = DrivePublicLink.objects.create(node=node, created_by=request.user)
+            # Quem abriu o arquivo para fora, e quando. Sem isto, um vazamento
+            # por link não teria autor no histórico.
+            log_event('update', model_name='DriveNode', model_label='Documento',
+                      object_id=node.id, object_repr=node.name, user=request.user,
+                      changes={'Link público': 'ligado — qualquer pessoa com o endereço abre o arquivo'})
+        return Response({'ok': True, 'url': _url_publica(request, atual), 'opens': atual.opens})
 
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):
@@ -820,3 +863,67 @@ def drive_document_callback(request, pk):
             except Exception:
                 return Response({'error': 1})
     return Response({'error': 0})
+
+
+@api_view(['GET'])
+@authentication_classes([])          # é público: não há sessão do outro lado
+@permission_classes([AllowAny])
+def drive_public_file(request, token):
+    """Entrega um arquivo do Drive por um link público, sem login.
+
+    A autorização é o token da URL, e nada mais — por isso tudo o que puder
+    negar, nega com 404 e não com 403: um 403 confirmaria que aquele endereço um
+    dia existiu. Link desligado, arquivo na lixeira ou token que nunca existiu
+    respondem a mesma coisa.
+
+    O Content-Type sai dos BYTES do arquivo, por allowlist, igual ao download
+    interno: aqui isso é ainda mais importante, porque a página é aberta por
+    quem não tem sessão nenhuma e um arquivo com bytes de HTML servido inline
+    executaria na origem da API.
+    """
+    from .models import DrivePublicLink
+
+    link = (DrivePublicLink.objects
+            .select_related('node')
+            .filter(token=token, revoked_at__isnull=True).first())
+    if link is None or not link.ativo:
+        raise Http404
+    node = link.node
+    if node.kind != 'file' or not node.file:
+        raise Http404
+    try:
+        fh = node.file.open('rb')
+    except Exception:
+        raise Http404
+
+    head = fh.read(16)
+    try:
+        fh.seek(0)
+    except Exception:
+        fh = node.file.open('rb')
+    ctype = next((ct for sig, ct in _SAFE_INLINE_TYPES.items() if head.startswith(sig)), None)
+    fname = node.original_name or node.name or 'arquivo'
+    from urllib.parse import quote
+    # `?download=1` força baixar mesmo o que abriria na tela — é o "Baixar" da
+    # página de quem recebeu o link.
+    baixar = request.query_params.get('download') in ('1', 'true', 'True')
+    if ctype and not baixar:
+        resp = FileResponse(fh, content_type=ctype)
+        resp['Content-Disposition'] = f"inline; filename*=UTF-8''{quote(fname)}"
+    else:
+        resp = FileResponse(fh, content_type='application/octet-stream')
+        resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(fname)}"
+    resp['X-Content-Type-Options'] = 'nosniff'
+    # Um link público não pode virar cache de CDN nem de proxy compartilhado:
+    # desligá-lo depois não retiraria as cópias já guardadas por aí.
+    resp['Cache-Control'] = 'private, no-store'
+    # Fora do sistema não se sabe QUEM abriu — dá para saber quantas vezes, que
+    # é o que deixa o dono perceber que o endereço circulou mais do que devia.
+    DrivePublicLink.objects.filter(pk=link.pk).update(
+        opens=F('opens') + 1, last_opened_at=timezone.now())
+    from audit.files import log_file_event
+    log_file_event('download' if (baixar or not ctype) else 'view', file=node.file,
+                   model_name='DriveNode', model_label='Documento (link público)',
+                   object_id=node.id, object_repr=node.name, user=None,
+                   original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+    return resp

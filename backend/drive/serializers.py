@@ -35,6 +35,7 @@ class DriveNodeSerializer(serializers.ModelSerializer):
     shared_with_data = DriveUserMiniSerializer(source='shared_with', many=True, read_only=True)
     owner_name    = serializers.SerializerMethodField()
     is_owner      = serializers.SerializerMethodField()
+    public_url    = serializers.SerializerMethodField()
 
     class Meta:
         model  = DriveNode
@@ -42,10 +43,23 @@ class DriveNodeSerializer(serializers.ModelSerializer):
                   'mime_type', 'is_image', 'ext', 'editable', 'doc_kind',
                   'download_url', 'preview_url', 'thumb_url',
                   'shared_with', 'shared_with_data', 'share_levels', 'owner', 'owner_name',
-                  'is_owner', 'created_at', 'updated_at', 'deleted_at']
+                  'is_owner', 'public_url', 'created_at', 'updated_at', 'deleted_at']
         read_only_fields = ['owner', 'original_name', 'file_size', 'mime_type',
                             'created_at', 'updated_at', 'deleted_at', 'share_levels']
         extra_kwargs = {'file': {'write_only': True}, 'shared_with': {'required': False}}
+
+    def get_public_url(self, obj):
+        """O endereço público ATIVO deste arquivo, ou None. É o que faz o menu
+        oferecer "Copiar link" em vez de "Criar link" — e mostrar que o arquivo
+        está aberto para fora."""
+        if obj.kind != 'file':
+            return None
+        link = next((l for l in obj.public_links.all() if l.revoked_at is None), None)
+        if not link:
+            return None
+        req = self.context.get('request')
+        caminho = f'/api/drive/p/{link.token}/'
+        return req.build_absolute_uri(caminho) if req else caminho
 
     def get_download_url(self, obj):
         return f'/api/drive/{obj.id}/download/' if obj.kind == 'file' else None
