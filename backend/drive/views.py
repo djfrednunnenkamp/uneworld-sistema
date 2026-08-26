@@ -113,8 +113,12 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             need = ('documentos_create',)
         elif a == 'upload':
             need = ('documentos_upload',)
-        elif a in ('share', 'shareable_users', 'transfer', 'public_link'):
+        elif a in ('share', 'shareable_users', 'transfer'):
             need = ('documentos_share',)
+        elif a == 'public_link':
+            # Abrir um arquivo para a INTERNET é decisão de outro tamanho que
+            # compartilhar com um colega — por isso permissão própria.
+            need = ('documentos_public_link',)
         elif a == 'destroy':
             need = ('documentos_delete',)
         elif a == 'purge':
@@ -130,7 +134,44 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         # Ações que mexem no próprio nó operam só sobre os do dono e FORA da lixeira
         # (item excluído não pode ser aberto/editado/baixado). A leitura de arquivos
         # compartilhados passa por can_access nas actions de download.
-        return DriveNode.objects.filter(owner=self.request.user, is_deleted=False)
+        #
+        # O espaço DA EMPRESA entra aqui para quem pode vê-lo — mas ALCANÇAR o nó
+        # não é poder mexer nele: toda ação de escrita passa por `_exigir_edicao`,
+        # que exige ser o dono ou ter documentos_empresa_edit_any.
+        qs = DriveNode.objects.filter(is_deleted=False)
+        if has_any_perm(self.request.user, 'documentos_empresa_view'):
+            return qs.filter(Q(owner=self.request.user) | Q(scope='empresa'))
+        return qs.filter(owner=self.request.user)
+
+    def _exigir_edicao(self, node):
+        """None quando pode mexer; a resposta de recusa quando não.
+
+        Ver e mexer são coisas diferentes no espaço comum: todo mundo com acesso
+        enxerga tudo, mas mexer no que OUTRA pessoa subiu exige
+        documentos_empresa_edit_any."""
+        if node.can_edit(self.request.user):
+            return None
+        return Response(
+            {'error': 'Este item foi enviado por outra pessoa. Você não tem permissão '
+                      'para alterar arquivos dos outros nos Documentos da empresa.'},
+            status=status.HTTP_403_FORBIDDEN)
+
+    def _escopo_de_destino(self, request, folder):
+        """(escopo, recusa) para quem está criando/enviando.
+
+        O espaço nunca é escolha livre: dentro de uma pasta, é o dela — senão
+        daria para injetar um arquivo "da empresa" dentro do Drive pessoal de
+        outra pessoa, ou o contrário. Só na raiz a tela informa qual espaço está
+        aberto, e aí a permissão do espaço comum é cobrada."""
+        if folder is not None:
+            escopo = folder.scope
+        else:
+            escopo = 'empresa' if request.data.get('scope') == 'empresa' else 'pessoal'
+        if escopo == 'empresa' and not has_any_perm(request.user, 'documentos_empresa_upload'):
+            return escopo, Response(
+                {'error': 'Sem permissão para colocar arquivos nos Documentos da empresa.'},
+                status=status.HTTP_403_FORBIDDEN)
+        return escopo, None
 
     def _accessible_folder(self, parent_id):
         """Devolve a pasta se o usuário pode acessá-la, senão None."""
@@ -158,16 +199,33 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                   .select_related('owner').prefetch_related('shared_with__permissions', 'public_links').distinct())
             return Response({'breadcrumb': [], 'folder': None, 'shared': True,
                              'nodes': DriveNodeSerializer(qs, many=True, context={'request': request}).data})
+        # Espaço DA EMPRESA: a raiz é comum a todo mundo — não é "os meus da
+        # empresa", é tudo o que está lá, de quem quer que seja.
+        empresa = request.query_params.get('scope') == 'empresa'
+        if empresa and not has_any_perm(u, 'documentos_empresa_view'):
+            return Response({'error': 'Sem permissão para ver os Documentos da empresa.'},
+                            status=status.HTTP_403_FORBIDDEN)
+
         parent_id = request.query_params.get('parent') or None
         folder = self._accessible_folder(parent_id)
         if folder is False:
             return Response({'error': 'Pasta não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        if folder is not None:
+            # Dentro de uma pasta, quem manda é o espaço DELA: assim não dá para
+            # pedir ?scope=empresa apontando para uma pasta pessoal de outro.
+            empresa = folder.scope == 'empresa'
         children = (folder.children.filter(is_deleted=False) if folder
-                    else DriveNode.objects.filter(owner=u, parent__isnull=True, is_deleted=False))
+                    else DriveNode.objects.filter(scope='empresa', parent__isnull=True, is_deleted=False) if empresa
+                    else DriveNode.objects.filter(owner=u, scope='pessoal', parent__isnull=True, is_deleted=False))
         children = children.select_related('owner').prefetch_related('shared_with__permissions', 'public_links')
         return Response({
             'breadcrumb': _breadcrumb(folder),
             'folder': ({'id': folder.id, 'name': folder.name, 'is_owner': folder.owner_id == u.id} if folder else None),
+            'scope': 'empresa' if empresa else 'pessoal',
+            # O que a tela precisa para decidir se mostra "Novo": no espaço comum
+            # a régua é outra (documentos_empresa_upload), e ela não pode adivinhar.
+            'can_upload': bool(has_any_perm(u, 'documentos_empresa_upload') if empresa
+                               else has_any_perm(u, 'documentos_upload', 'documentos_create')),
             'nodes': DriveNodeSerializer(children, many=True, context={'request': request}).data,
         })
 
@@ -177,7 +235,13 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         folder = self._accessible_folder(request.data.get('parent'))
         if folder is False:
             return Response({'error': 'Pasta inválida.'}, status=status.HTTP_400_BAD_REQUEST)
-        node = DriveNode.objects.create(owner=request.user, kind='folder', name=name, parent=folder or None)
+        # O espaço vem da pasta-mãe (nada de item da empresa dentro de pasta
+        # pessoal, nem o contrário) ou do que a tela pediu, na raiz.
+        escopo, recusa = self._escopo_de_destino(request, folder)
+        if recusa:
+            return recusa
+        node = DriveNode.objects.create(owner=request.user, kind='folder', name=name,
+                                        parent=folder or None, scope=escopo)
         return Response(DriveNodeSerializer(node, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
@@ -186,6 +250,9 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         folder = self._accessible_folder(request.data.get('parent'))
         if folder is False:
             return Response({'error': 'Pasta inválida.'}, status=status.HTTP_400_BAD_REQUEST)
+        escopo, recusa = self._escopo_de_destino(request, folder)
+        if recusa:
+            return recusa
         files = request.FILES.getlist('file') or ([request.FILES['file']] if 'file' in request.FILES else [])
         if not files:
             return Response({'error': 'Nenhum arquivo enviado.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -206,7 +273,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                             status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         created = []
         for f in files:
-            node = DriveNode(owner=request.user, kind='file', parent=folder or None,
+            node = DriveNode(owner=request.user, kind='file', parent=folder or None, scope=escopo,
                              name=f.name, original_name=f.name,
                              file_size=getattr(f, 'size', 0) or 0,
                              mime_type=getattr(f, 'content_type', '') or '')
@@ -238,13 +305,16 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         name = (request.data.get('name') or '').strip() or default
         if not name.lower().endswith('.' + ext):
             name = f'{name}.{ext}'
+        escopo, recusa = self._escopo_de_destino(request, folder)
+        if recusa:
+            return recusa
         content = blank_office.blank_file(kind)
         from .usage import would_exceed
         if would_exceed(request.user, len(content)):
             return Response({'error': 'Limite de armazenamento atingido. Libere espaço ou peça '
                                       'um limite maior ao administrador.'},
                             status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
-        node = DriveNode(owner=request.user, kind='file', parent=folder or None,
+        node = DriveNode(owner=request.user, kind='file', parent=folder or None, scope=escopo,
                          name=name, original_name=name, file_size=len(content))
         node.file.save(f'novo.{ext}', ContentFile(content), save=False)
         node.save()
@@ -289,7 +359,10 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
 
     def partial_update(self, request, *args, **kwargs):
         """Renomear ({name}) e/ou mover ({parent})."""
-        node = self.get_object()   # só do dono (get_queryset)
+        node = self.get_object()
+        recusa = self._exigir_edicao(node)
+        if recusa:
+            return recusa
         old_name = node.name
         renamed = moved = False
         if 'name' in request.data:
@@ -331,6 +404,9 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         # SOFT delete: manda o nó (e a subárvore) para a lixeira. Nada é apagado do
         # disco agora — o expurgo automático faz isso 30 dias depois. Dá pra restaurar.
         node = self.get_object()
+        recusa = self._exigir_edicao(node)
+        if recusa:
+            return recusa
         from audit.tracking import log_event
         from . import trash
         trash.soft_delete(node)
@@ -498,6 +574,11 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         if node.kind != 'file':
             return Response({'error': 'Só arquivos têm link público — uma pasta, não.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Abrir para a internet é decisão de quem RESPONDE pelo arquivo. No espaço
+        # da empresa, poder mexer no arquivo do outro não inclui expô-lo para fora.
+        if node.owner_id != request.user.id:
+            return Response({'error': 'Só quem enviou o arquivo pode criar um link externo dele.'},
+                            status=status.HTTP_403_FORBIDDEN)
 
         from .models import DrivePublicLink
         from audit.tracking import log_event
@@ -597,7 +678,10 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='restore_version')
     def restore_version(self, request, pk=None):
         """Restaura o arquivo para uma versão do histórico. Só o dono."""
-        node = self.get_object()   # get_queryset = só do dono
+        node = self.get_object()
+        recusa = self._exigir_edicao(node)
+        if recusa:
+            return recusa
         if node.kind != 'file' or not node.file:
             return Response({'error': 'Item inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         v = node.versions.filter(pk=request.data.get('version')).first()

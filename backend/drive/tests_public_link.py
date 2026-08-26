@@ -30,6 +30,7 @@ def _usuario(nome, **perms):
 class LinkPublicoTest(APITestCase):
     def setUp(self):
         self.dono = _usuario('dono', documentos_view=True, documentos_share=True,
+                             documentos_public_link=True,   # o link externo tem permissão própria
                              documentos_upload=True, documentos_delete=True)
         self.client.force_authenticate(self.dono)
         self.node = DriveNode.objects.create(
@@ -116,15 +117,19 @@ class LinkPublicoTest(APITestCase):
         # 403 confirmaria que aquele endereço um dia existiu.
         self.assertEqual(APITestCase.client_class().get('/api/drive/p/naoexiste/').status_code, 404)
 
-    def test_sem_permissao_de_compartilhar_nao_cria_link(self):
-        outro = _usuario('semshare', documentos_view=True, documentos_upload=True)
+    def test_sem_a_permissao_de_link_externo_nao_cria_link(self):
+        # Com documentos_share ligado de propósito: compartilhar com um colega
+        # NÃO é abrir o arquivo para a internet.
+        outro = _usuario('semshare', documentos_view=True, documentos_upload=True,
+                         documentos_share=True)
         self.client.force_authenticate(outro)
         node = DriveNode.objects.create(owner=outro, kind='file', name='a.png',
                                         file=SimpleUploadedFile('a.png', PNG))
         self.assertEqual(self.client.post(f'/api/drive/{node.id}/public-link/').status_code, 403)
 
     def test_nao_da_para_abrir_arquivo_de_outro_dono(self):
-        alheio = _usuario('alheio', documentos_view=True, documentos_share=True)
+        alheio = _usuario('alheio', documentos_view=True, documentos_share=True,
+                          documentos_public_link=True)
         node = DriveNode.objects.create(owner=alheio, kind='file', name='b.png',
                                         file=SimpleUploadedFile('b.png', PNG))
         # `get_queryset` limita ao dono: para quem não é, o arquivo nem existe.
@@ -190,6 +195,7 @@ class InfoDaPaginaPublicaTest(APITestCase):
 
     def setUp(self):
         self.dono = _usuario('dono2', documentos_view=True, documentos_share=True,
+                             documentos_public_link=True,
                              documentos_upload=True, documentos_delete=True)
         self.client.force_authenticate(self.dono)
         self.node = DriveNode.objects.create(

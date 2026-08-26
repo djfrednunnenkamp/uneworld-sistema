@@ -221,6 +221,16 @@ class UserPermissions(models.Model):
     documentos_receive    = models.BooleanField(default=False)   # receber compartilhamentos (ver "Compartilhados")
     documentos_delete     = models.BooleanField(default=False)   # excluir (mandar p/ lixeira)
     documentos_purge      = models.BooleanField(default=False)   # apagar definitivo da lixeira antes dos 30 dias
+    # Gerar LINK EXTERNO de um arquivo (endereço que abre sem login, para fora da
+    # operadora). Separada de documentos_share de propósito: compartilhar com um
+    # colega e abrir o arquivo para a internet são decisões de tamanho diferente.
+    documentos_public_link = models.BooleanField(default=False)
+
+    # Documentos DA EMPRESA — o espaço comum, que todo mundo com acesso enxerga
+    # por inteiro. "Ver" é a base; enviar e mexer no que é dos outros vêm dela.
+    documentos_empresa_view     = models.BooleanField(default=False)   # ver a aba "Da empresa"
+    documentos_empresa_upload   = models.BooleanField(default=False)   # criar pasta / enviar arquivo lá
+    documentos_empresa_edit_any = models.BooleanField(default=False)   # mexer no que OUTRA pessoa colocou
 
     # Galeria
     gallery_view          = models.BooleanField(default=False)   # ACESSO à galeria (base); os tipos abaixo dizem O QUE vê

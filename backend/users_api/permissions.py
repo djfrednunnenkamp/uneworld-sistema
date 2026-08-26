@@ -109,6 +109,8 @@ PERMISSION_FIELDS = [
     'documentos_receive',
     'documentos_delete',
     'documentos_purge',
+    'documentos_public_link',
+    'documentos_empresa_view', 'documentos_empresa_upload', 'documentos_empresa_edit_any',
     # Galeria
     'gallery_view',
     'gallery_view_images',

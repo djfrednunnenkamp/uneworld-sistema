@@ -36,6 +36,7 @@ class DriveNodeSerializer(serializers.ModelSerializer):
     owner_name    = serializers.SerializerMethodField()
     is_owner      = serializers.SerializerMethodField()
     public_url    = serializers.SerializerMethodField()
+    can_edit      = serializers.SerializerMethodField()
 
     class Meta:
         model  = DriveNode
@@ -43,10 +44,18 @@ class DriveNodeSerializer(serializers.ModelSerializer):
                   'mime_type', 'is_image', 'ext', 'editable', 'doc_kind',
                   'download_url', 'preview_url', 'thumb_url',
                   'shared_with', 'shared_with_data', 'share_levels', 'owner', 'owner_name',
-                  'is_owner', 'public_url', 'created_at', 'updated_at', 'deleted_at']
-        read_only_fields = ['owner', 'original_name', 'file_size', 'mime_type',
+                  'is_owner', 'public_url', 'scope', 'can_edit', 'created_at', 'updated_at', 'deleted_at']
+        read_only_fields = ['owner', 'scope', 'original_name', 'file_size', 'mime_type',
                             'created_at', 'updated_at', 'deleted_at', 'share_levels']
         extra_kwargs = {'file': {'write_only': True}, 'shared_with': {'required': False}}
+
+    def get_can_edit(self, obj):
+        """A tela precisa saber, POR ITEM, se dá para renomear/mover/excluir: nos
+        Documentos da empresa todo mundo vê tudo, mas mexer no que outra pessoa
+        subiu depende de documentos_empresa_edit_any. Sem isto, o menu ofereceria
+        ações que o servidor recusa."""
+        req = self.context.get('request')
+        return bool(req and obj.can_edit(req.user))
 
     def get_public_url(self, obj):
         """O endereço público ATIVO deste arquivo, ou None. É o que faz o menu
