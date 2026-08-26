@@ -585,9 +585,11 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         atual = node.public_links.filter(revoked_at__isnull=True).first()
 
         if request.method == 'DELETE':
-            if atual:
-                atual.revoked_at = timezone.now()
-                atual.save(update_fields=['revoked_at'])
+            # Desliga TODOS os ativos, não só o primeiro. A action nunca cria dois,
+            # mas um script de manutenção ou uma corrida podem — e "desliguei o
+            # link" tem de significar que NENHUM endereço daquele arquivo abre.
+            quantos = node.public_links.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
+            if quantos:
                 log_event('update', model_name='DriveNode', model_label='Documento',
                           object_id=node.id, object_repr=node.name, user=request.user,
                           changes={'Link público': 'desligado'})

@@ -113,6 +113,17 @@ class LinkPublicoTest(APITestCase):
         self.assertEqual(self.client.delete(f'/api/drive/{self.node.id}/').status_code, 204)
         self.assertEqual(APITestCase.client_class().get(url).status_code, 404)
 
+    def test_desligar_derruba_todos_os_enderecos_daquele_arquivo(self):
+        """A action nunca cria dois links ativos, mas um script de manutenção ou
+        uma corrida podem. "Desliguei o link" tem de significar que NENHUM
+        endereço daquele arquivo abre."""
+        self._ligar()
+        primeiro = self._rota_do_arquivo()
+        extra = DrivePublicLink.objects.create(node=self.node, created_by=self.dono)
+        self.client.delete(f'/api/drive/{self.node.id}/public-link/')
+        self.assertEqual(APITestCase.client_class().get(primeiro).status_code, 404)
+        self.assertEqual(APITestCase.client_class().get(f'/api/drive/p/{extra.token}/').status_code, 404)
+
     def test_token_inexistente_da_404_e_nao_403(self):
         # 403 confirmaria que aquele endereço um dia existiu.
         self.assertEqual(APITestCase.client_class().get('/api/drive/p/naoexiste/').status_code, 404)
