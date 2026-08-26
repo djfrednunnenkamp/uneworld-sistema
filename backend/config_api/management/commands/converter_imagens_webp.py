@@ -34,7 +34,7 @@ CAMPOS = [
     ('config_api.Airline',              ['logo']),
     ('config_api.SystemSettings',       ['logo_system', 'logo_sidebar', 'logo_topbar',
                                          'logo_login', 'favicon', 'logo_site', 'logo_pdf',
-                                         'logo_contract', 'logo_voucher', 'logo_list']),
+                                         'logo_contract', 'logo_voucher', 'logo_list', 'logo_share']),
     ('vouchers.VoucherFlightConfirmation', ['image']),
     ('itineraries.ItineraryMapPoint',   ['image']),
     # ItineraryImage e as mídias de hotel/barco guardam imagem OU vídeo no mesmo

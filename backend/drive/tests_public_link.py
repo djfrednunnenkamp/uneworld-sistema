@@ -7,6 +7,7 @@ sobreviver à lixeira, e não pode servir HTML inline na origem da API.
 """
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.conf import settings
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
@@ -39,13 +40,27 @@ class LinkPublicoTest(APITestCase):
     def _ligar(self):
         return self.client.post(f'/api/drive/{self.node.id}/public-link/')
 
+    def _token(self):
+        return DrivePublicLink.objects.filter(node=self.node, revoked_at__isnull=True).first().token
+
+    def _rota_do_arquivo(self):
+        """A rota que a PÁGINA usa por baixo para buscar o arquivo."""
+        return f'/api/drive/p/{self._token()}/'
+
     # ── o caminho feliz ────────────────────────────────────────────────────
-    def test_ligar_devolve_endereco_absoluto_que_abre_sem_login(self):
+    def test_ligar_devolve_o_endereco_da_pagina_publica(self):
         r = self._ligar()
         self.assertEqual(r.status_code, 200)
         url = r.json()['url']
-        self.assertTrue(url.startswith('http'), url)
+        # É a PÁGINA do front (com a marca da operadora e o botão de baixar),
+        # não o arquivo cru: quem recebe o link não pode cair num download seco.
+        self.assertTrue(url.startswith(settings.FRONTEND_URL.rstrip('/')), url)
+        self.assertIn('/p/', url)
+        self.assertNotIn('/api/', url)
 
+    def test_o_arquivo_sai_sem_login_pela_rota_da_api(self):
+        self._ligar()
+        url = self._rota_do_arquivo()
         anonimo = APITestCase.client_class()          # sem autenticação nenhuma
         resp = anonimo.get(url)
         self.assertEqual(resp.status_code, 200)
@@ -60,27 +75,31 @@ class LinkPublicoTest(APITestCase):
         self.assertEqual(self.node.public_links.count(), 1)
 
     def test_download_forcado_vira_anexo(self):
-        url = self._ligar().json()['url']
-        resp = APITestCase.client_class().get(url + '?download=1')
+        self._ligar()
+        resp = APITestCase.client_class().get(self._rota_do_arquivo() + '?download=1')
         self.assertEqual(resp.status_code, 200)
         self.assertIn('attachment', resp['Content-Disposition'])
 
     def test_conta_as_aberturas(self):
-        url = self._ligar().json()['url']
+        self._ligar()
+        url = self._rota_do_arquivo()
         anonimo = APITestCase.client_class()
         anonimo.get(url); anonimo.get(url)
         self.assertEqual(DrivePublicLink.objects.get(node=self.node).opens, 2)
 
     # ── o que não pode ─────────────────────────────────────────────────────
     def test_desligar_derruba_o_endereco_na_hora(self):
-        url = self._ligar().json()['url']
+        self._ligar()
+        url = self._rota_do_arquivo()
         self.assertEqual(self.client.delete(f'/api/drive/{self.node.id}/public-link/').status_code, 200)
         self.assertEqual(APITestCase.client_class().get(url).status_code, 404)
 
     def test_religar_gera_endereco_novo_e_o_antigo_nao_volta(self):
-        antigo = self._ligar().json()['url']
+        self._ligar()
+        antigo = self._rota_do_arquivo()
         self.client.delete(f'/api/drive/{self.node.id}/public-link/')
-        novo = self._ligar().json()['url']
+        self._ligar()
+        novo = self._rota_do_arquivo()
         self.assertNotEqual(novo, antigo)
         self.assertEqual(APITestCase.client_class().get(antigo).status_code, 404)
         self.assertEqual(APITestCase.client_class().get(novo).status_code, 200)
@@ -88,7 +107,8 @@ class LinkPublicoTest(APITestCase):
     def test_mandar_para_a_lixeira_fecha_o_endereco(self):
         """Quem exclui um documento espera que ele PARE de ser acessível — e não
         que siga aberto para o mundo até o expurgo dos 30 dias."""
-        url = self._ligar().json()['url']
+        self._ligar()
+        url = self._rota_do_arquivo()
         self.assertEqual(self.client.delete(f'/api/drive/{self.node.id}/').status_code, 204)
         self.assertEqual(APITestCase.client_class().get(url).status_code, 404)
 
@@ -122,15 +142,16 @@ class LinkPublicoTest(APITestCase):
             file=SimpleUploadedFile('nota.png', b'<html><script>alert(1)</script>',
                                     content_type='image/png'),
             mime_type='image/png')
-        url = self.client.post(f'/api/drive/{veneno.id}/public-link/').json()['url']
-        resp = APITestCase.client_class().get(url)
+        self.client.post(f'/api/drive/{veneno.id}/public-link/')
+        tk = DrivePublicLink.objects.filter(node=veneno, revoked_at__isnull=True).first().token
+        resp = APITestCase.client_class().get(f'/api/drive/p/{tk}/')
         self.assertEqual(resp['Content-Type'], 'application/octet-stream')
         self.assertIn('attachment', resp['Content-Disposition'])
         self.assertEqual(resp['X-Content-Type-Options'], 'nosniff')
 
     def test_link_publico_nao_pode_ser_guardado_por_proxy(self):
-        url = self._ligar().json()['url']
-        resp = APITestCase.client_class().get(url)
+        self._ligar()
+        resp = APITestCase.client_class().get(self._rota_do_arquivo())
         self.assertIn('no-store', resp['Cache-Control'])
 
     def test_tokens_sao_imprevisiveis_e_longos(self):
@@ -160,3 +181,60 @@ class LinkPublicoTest(APITestCase):
         textos = ' '.join(str(r.changes) for r in registros)
         self.assertIn('ligado', textos)
         self.assertIn('desligado', textos)
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class InfoDaPaginaPublicaTest(APITestCase):
+    """O que a página do link público recebe para se montar — e o que ela NÃO
+    pode receber."""
+
+    def setUp(self):
+        self.dono = _usuario('dono2', documentos_view=True, documentos_share=True,
+                             documentos_upload=True, documentos_delete=True)
+        self.client.force_authenticate(self.dono)
+        self.node = DriveNode.objects.create(
+            owner=self.dono, kind='file', name='foto.png', original_name='foto.png',
+            file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'),
+            mime_type='image/png', file_size=len(PNG))
+        self.client.post(f'/api/drive/{self.node.id}/public-link/')
+        self.token = DrivePublicLink.objects.get(node=self.node).token
+
+    def _info(self):
+        return APITestCase.client_class().get(f'/api/drive/p/{self.token}/info/')
+
+    def test_traz_o_que_a_pagina_precisa(self):
+        r = self._info()
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual(d['name'], 'foto.png')
+        self.assertEqual(d['ext'], 'png')
+        self.assertTrue(d['is_image'])
+        self.assertEqual(d['size'], len(PNG))
+        self.assertEqual(d['file_url'], f'/api/drive/p/{self.token}/')
+
+    def test_nao_conta_nada_sobre_o_sistema(self):
+        """Quem abre está FORA da operadora: dono, pasta e ids seriam entregar o
+        organograma junto com o documento."""
+        d = self._info().json()
+        for proibido in ('owner', 'owner_name', 'id', 'parent', 'shared_with',
+                         'created_at', 'updated_at', 'download_url', 'preview_url'):
+            self.assertNotIn(proibido, d, proibido)
+        # O nome de quem é dono não pode aparecer em canto nenhum da resposta.
+        # (Não dá para procurar o ID numérico: um dígito solto casa com o token.)
+        self.assertNotIn('dono2', str(d))
+        # E a resposta é só o combinado — nada de campo novo entrando sem querer.
+        self.assertEqual(set(d), {'name', 'size', 'ext', 'doc_kind', 'is_image',
+                                  'is_pdf', 'file_url', 'thumb_url'})
+
+    def test_link_desligado_nao_tem_info(self):
+        self.client.delete(f'/api/drive/{self.node.id}/public-link/')
+        self.assertEqual(self._info().status_code, 404)
+
+    def test_token_inventado_nao_tem_info(self):
+        self.assertEqual(APITestCase.client_class().get('/api/drive/p/xxx/info/').status_code, 404)
+
+    def test_miniatura_so_existe_se_ja_tiver_sido_gerada(self):
+        """A página pública não dispara geração de miniatura — seria trabalho
+        pesado disparado por quem não tem login."""
+        r = APITestCase.client_class().get(f'/api/drive/p/{self.token}/thumb/')
+        self.assertEqual(r.status_code, 404)   # este nó não tem thumb salva

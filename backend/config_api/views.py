@@ -2534,6 +2534,7 @@ BRANDING_SLOTS = {
     'contract': 'logo_contract',  # PDF dos contratos
     'voucher':  'logo_voucher',   # PDF dos vouchers
     'list':     'logo_list',      # PDF da lista de passageiros
+    'share':    'logo_share',     # página do link público de documentos
 }
 # Campo da imagem ORIGINAL (não-destrutivo) de cada slot.
 BRANDING_ORIGINAL_SLOTS = {slot: f'{field}_original' for slot, field in BRANDING_SLOTS.items()}

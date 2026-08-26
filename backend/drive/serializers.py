@@ -57,9 +57,12 @@ class DriveNodeSerializer(serializers.ModelSerializer):
         link = next((l for l in obj.public_links.all() if l.revoked_at is None), None)
         if not link:
             return None
+        # O MESMO endereço que a action devolve — a página do front, não o
+        # arquivo cru. Duplicar a montagem aqui já fez a tela mostrar um link
+        # diferente do que o botão "Criar" tinha acabado de devolver.
+        from .views import _url_publica
         req = self.context.get('request')
-        caminho = f'/api/drive/p/{link.token}/'
-        return req.build_absolute_uri(caminho) if req else caminho
+        return _url_publica(req, link) if req else f'/p/{link.token}'
 
     def get_download_url(self, obj):
         return f'/api/drive/{obj.id}/download/' if obj.kind == 'file' else None

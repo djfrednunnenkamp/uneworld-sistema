@@ -764,6 +764,10 @@ class SystemSettings(models.Model):
     logo_contract = models.ImageField('Logo dos contratos', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_voucher  = models.ImageField('Logo dos vouchers', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_list     = models.ImageField('Logo do PDF da lista de passageiros', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
+    # Página que quem recebe um LINK PÚBLICO de documento vê — é a única tela do
+    # sistema aberta a quem não tem conta, e a logo dela é a cara da operadora
+    # para fora.
+    logo_share    = models.ImageField('Logo da página de link público', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     # Não-destrutivo: a imagem ORIGINAL de cada logo (para reabrir/desfazer o
     # enquadramento). Os dados do recorte ficam em `branding_crops` (slot → {u,v,du,dv,fw,fh}).
     logo_system_original   = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
@@ -776,6 +780,7 @@ class SystemSettings(models.Model):
     logo_contract_original = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_voucher_original  = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_list_original     = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
+    logo_share_original    = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     branding_crops = models.JSONField('Recortes das logos', default=dict, blank=True)
     # Template GLOBAL padrão do voucher (blocos). Vazio = usa o padrão do código
     # (vouchers.models.DEFAULT_VOUCHER_BLOCKS). Cada lista pode ter o seu próprio.

@@ -31,9 +31,32 @@ from .serializers import DriveNodeSerializer, _user_label
 
 
 def _url_publica(request, link):
-    """O endereço que se copia e manda para fora. Absoluto (`build_absolute_uri`)
-    porque ele vai viver longe daqui — num WhatsApp, num e-mail."""
-    return request.build_absolute_uri(f'/api/drive/p/{link.token}/')
+    """O endereço que se copia e manda para fora.
+
+    Aponta para a PÁGINA do front (`/p/<token>`), não para o arquivo cru: quem
+    recebe vê o documento numa tela com a marca da operadora e um botão de
+    baixar, em vez de um download seco. O arquivo em si continua saindo por
+    `/api/drive/p/<token>/`, que a página usa por baixo.
+
+    Sai de FRONTEND_URL porque o link vai viver longe daqui — num WhatsApp, num
+    e-mail — e o host da API pode nem ser o mesmo do site."""
+    base = (getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/')
+    if not base:
+        return request.build_absolute_uri(f'/p/{link.token}')
+    return f'{base}/p/{link.token}'
+
+
+def _link_publico_ativo(token):
+    """O link vivo daquele token, ou None. Uma função só para as três rotas
+    públicas concordarem sobre o que é um link válido."""
+    from .models import DrivePublicLink
+    link = (DrivePublicLink.objects.select_related('node')
+            .filter(token=token, revoked_at__isnull=True).first())
+    if link is None or not link.ativo:
+        return None
+    if link.node.kind != 'file' or not link.node.file:
+        return None
+    return link
 
 
 def _safe(name):
@@ -883,14 +906,10 @@ def drive_public_file(request, token):
     """
     from .models import DrivePublicLink
 
-    link = (DrivePublicLink.objects
-            .select_related('node')
-            .filter(token=token, revoked_at__isnull=True).first())
-    if link is None or not link.ativo:
+    link = _link_publico_ativo(token)
+    if link is None:
         raise Http404
     node = link.node
-    if node.kind != 'file' or not node.file:
-        raise Http404
     try:
         fh = node.file.open('rb')
     except Exception:
@@ -926,4 +945,56 @@ def drive_public_file(request, token):
                    model_name='DriveNode', model_label='Documento (link público)',
                    object_id=node.id, object_repr=node.name, user=None,
                    original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+    return resp
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def drive_public_info(request, token):
+    """O que a página do link público precisa saber para se montar.
+
+    De propósito NÃO devolve dono, pasta, data de criação nem nada sobre o
+    sistema: quem abre este endereço está fora da operadora, e o que ele precisa
+    é o nome do arquivo, o tamanho e como mostrá-lo. Vazar quem é o dono seria
+    entregar o organograma para qualquer um com um link.
+    """
+    from itineraries import onlyoffice
+
+    link = _link_publico_ativo(token)
+    if link is None:
+        raise Http404
+    node = link.node
+    tipo = onlyoffice.doc_kind(node.name or '') or 'other'
+    return Response({
+        'name': node.original_name or node.name,
+        'size': node.file_size,
+        'ext': (os.path.splitext(node.original_name or node.name or '')[1] or '').lower().lstrip('.'),
+        'doc_kind': tipo,
+        'is_image': bool(node.is_image),
+        'is_pdf': tipo == 'pdf',
+        # A página monta os endereços a partir do token — não recebe id de nó.
+        'file_url':  f'/api/drive/p/{token}/',
+        'thumb_url': f'/api/drive/p/{token}/thumb/' if tipo in ('word', 'excel', 'powerpoint', 'pdf') else None,
+    })
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def drive_public_thumb(request, token):
+    """A miniatura (1ª página) do documento, para a página mostrar uma prévia.
+
+    Só serve o que o OnlyOffice já gerou: aqui não se dispara geração nenhuma —
+    seria trabalho pesado disparado por quem não tem login."""
+    link = _link_publico_ativo(token)
+    if link is None or not link.node.thumb:
+        raise Http404
+    try:
+        fh = link.node.thumb.open('rb')
+    except Exception:
+        raise Http404
+    resp = FileResponse(fh, content_type='image/png')
+    resp['X-Content-Type-Options'] = 'nosniff'
+    resp['Cache-Control'] = 'private, no-store'
     return resp
