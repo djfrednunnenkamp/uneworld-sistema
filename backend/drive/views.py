@@ -1,5 +1,5 @@
 import io
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 import os
 import zipfile
 from django.conf import settings
@@ -31,19 +31,49 @@ from .models import DriveNode, DriveNodeVersion
 from .serializers import DriveNodeSerializer, _user_label
 
 
-def _dias_de_validade(bruto):
-    """(dias, erro). Nulo/vazio/0 = sem prazo — o padrão."""
+def _validade(dados):
+    """(quando_expira, erro) a partir do que a tela mandou.
+
+    Dois jeitos de dizer a mesma coisa, porque as duas perguntas aparecem na
+    vida real: "quero que valha por 10 dias" (`dias`) e "quero que acabe no dia
+    10/11" (`ate`, data ISO). Nenhum dos dois = sem prazo, que é o padrão.
+    A data vence o prazo em dias quando os dois vêm juntos: ela é a mais
+    específica das duas."""
+    from django.utils.dateparse import parse_date, parse_datetime
+
+    ate = str(dados.get('ate') or '').strip()
+    if ate:
+        # Só a data (sem hora): vale até o FIM daquele dia. Sem isto, "até 10/11"
+        # morreria à meia-noite do dia 10 — um dia a menos do que se quis dizer.
+        # (O `parse_datetime` do Django aceita data pura e devolve 00:00, então a
+        # distinção tem de ser feita AQUI, olhando se veio hora junto.)
+        so_data = 'T' not in ate and ' ' not in ate
+        quando = None if so_data else parse_datetime(ate)
+        if quando is None:
+            dia = parse_date(ate[:10])
+            if dia is None:
+                return None, 'Data de validade inválida.'
+            quando = datetime.combine(dia, time.max)
+        if timezone.is_naive(quando):
+            quando = timezone.make_aware(quando, timezone.get_current_timezone())
+        if quando <= timezone.now():
+            return None, 'A data de validade já passou.'
+        if quando > timezone.now() + timedelta(days=3650):
+            return None, 'Prazo máximo: 10 anos. Deixe em branco para não expirar.'
+        return quando, None
+
+    bruto = dados.get('dias')
     if bruto in (None, '', 0, '0'):
-        return 0, None
+        return None, None
     try:
         dias = int(bruto)
     except (TypeError, ValueError):
-        return 0, 'Prazo inválido.'
+        return None, 'Prazo inválido.'
     if dias < 0:
-        return 0, 'O prazo não pode ser negativo.'
+        return None, 'O prazo não pode ser negativo.'
     if dias > 3650:
-        return 0, 'Prazo máximo: 3650 dias (10 anos). Deixe em branco para não expirar.'
-    return dias, None
+        return None, 'Prazo máximo: 3650 dias (10 anos). Deixe em branco para não expirar.'
+    return (timezone.now() + timedelta(days=dias)) if dias else None, None
 
 
 def _prazo_texto(quando):
@@ -625,10 +655,9 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         # Prazo OPCIONAL, em dias. Ausente/0/vazio = para sempre, que é o padrão:
         # um link que morre sozinho sem ninguém ter pedido é pior do que um que
         # fica — quem mandou o endereço descobre pelo cliente que parou de valer.
-        dias, erro = _dias_de_validade(request.data.get('dias'))
+        expira, erro = _validade(request.data)
         if erro:
             return Response({'error': erro}, status=status.HTTP_400_BAD_REQUEST)
-        expira = timezone.now() + timedelta(days=dias) if dias else None
 
         if atual:
             # Já existe: o endereço é o mesmo (o botão é "copiar", não "gerar

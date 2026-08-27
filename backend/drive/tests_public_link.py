@@ -343,3 +343,56 @@ class PrazoDoLinkTest(APITestCase):
         self.assertEqual(self._ligar(dias=-5).status_code, 400)
         self.assertEqual(self._ligar(dias='amanhã').status_code, 400)
         self.assertEqual(self._ligar(dias=99999).status_code, 400)
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class ValidadePorDataTest(APITestCase):
+    """Dizer "vale por 10 dias" e "vale até 10/11" são as duas perguntas que
+    aparecem na vida real — as duas têm de funcionar."""
+
+    def setUp(self):
+        self.dono = _usuario('dono4', documentos_view=True, documentos_share=True,
+                             documentos_public_link=True, documentos_upload=True)
+        self.client.force_authenticate(self.dono)
+        self.node = DriveNode.objects.create(
+            owner=self.dono, kind='file', name='foto.png',
+            file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'))
+
+    def _ligar(self, **corpo):
+        return self.client.post(f'/api/drive/{self.node.id}/public-link/', corpo, format='json')
+
+    def _link(self):
+        return DrivePublicLink.objects.filter(node=self.node, revoked_at__isnull=True).first()
+
+    def test_ate_uma_data_vale_o_dia_inteiro(self):
+        dia = (timezone.localdate() + timedelta(days=20))
+        self.assertEqual(self._ligar(ate=dia.isoformat()).status_code, 200)
+        expira = timezone.localtime(self._link().expires_at)
+        self.assertEqual(expira.date(), dia)
+        # "até 10/11" não pode morrer à meia-noite do dia 10.
+        self.assertEqual((expira.hour, expira.minute), (23, 59))
+
+    def test_data_no_passado_e_recusada(self):
+        ontem = (timezone.localdate() - timedelta(days=1)).isoformat()
+        r = self._ligar(ate=ontem)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('passou', r.json()['error'])
+
+    def test_data_sem_sentido_e_recusada(self):
+        self.assertEqual(self._ligar(ate='qualquer coisa').status_code, 400)
+        self.assertEqual(self._ligar(ate=(timezone.localdate() + timedelta(days=4000)).isoformat()).status_code, 400)
+
+    def test_a_data_manda_quando_vem_junto_com_dias(self):
+        # A data é a mais específica das duas.
+        dia = (timezone.localdate() + timedelta(days=45))
+        self._ligar(dias=7, ate=dia.isoformat())
+        self.assertEqual(timezone.localtime(self._link().expires_at).date(), dia)
+
+    def test_dias_avulso_continua_valendo(self):
+        self._ligar(dias=10)
+        faltam = (self._link().expires_at - timezone.now()).days
+        self.assertIn(faltam, (9, 10))
+
+    def test_nenhum_dos_dois_e_para_sempre(self):
+        self._ligar()
+        self.assertIsNone(self._link().expires_at)
