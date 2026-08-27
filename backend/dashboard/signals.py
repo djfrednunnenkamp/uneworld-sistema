@@ -1,10 +1,23 @@
+from django.db import transaction
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 
 
-def _broadcast(scope: str = 'all'):
+def _broadcast(scope: str = 'all', obj_id=None):
+    """Avisa as telas abertas — DEPOIS que a transação fechar.
+
+    `post_save` dispara ainda DENTRO da transação. Avisando dali, a tela do
+    outro lado recarregava e lia o banco no estado ANTERIOR: o usuário recém-
+    criado não aparecia, a foto apagada continuava lá, e a tela ficava um evento
+    atrás — a próxima alteração é que mostrava a anterior. Fora de transação
+    (shell, comando) o `on_commit` roda na hora, então isto não atrasa nada.
+    """
+    transaction.on_commit(lambda: _enviar(scope, obj_id))
+
+
+def _enviar(scope: str = 'all', obj_id=None):
     # Dentro de um job (importação, exclusão em massa) o aviso por registro é
     # desligado: gravar 2.000 linhas mandava 2.000 mensagens para cada tela
     # aberta, e nenhuma delas chegava a ser útil. Quem avisa lá é o próprio job,
@@ -18,6 +31,11 @@ def _broadcast(scope: str = 'all'):
     async_to_sync(layer.group_send)('dashboard', {
         'type': 'dashboard.refresh',
         'scope': scope,
+        # QUEM mudou. Com o id, a tela troca UMA linha em vez de baixar a lista
+        # inteira de novo — na lista de usuários são 2.100 linhas e 1,5 MB por
+        # aviso, e um login qualquer (que grava o last_login) já é um aviso.
+        # Quem não manda id continua pedindo a lista toda, como antes.
+        **({'id': obj_id} if obj_id is not None else {}),
     })
 
 
@@ -87,13 +105,14 @@ def on_fornecedor(sender, **kwargs):
 # ── Usuários ──────────────────────────────────────────────────────────────────
 
 @receiver([post_save, post_delete], sender='auth.User')
-def on_user(sender, **kwargs):
-    _broadcast('users')
+def on_user(sender, instance, **kwargs):
+    _broadcast('users', obj_id=instance.pk)
 
 
 @receiver([post_save, post_delete], sender='users_api.UserPermissions')
-def on_user_permissions(sender, **kwargs):
-    _broadcast('users')
+def on_user_permissions(sender, instance, **kwargs):
+    # O id que interessa é o do USUÁRIO: é ele que a tela conhece.
+    _broadcast('users', obj_id=instance.user_id)
 
 
 # ── Auditoria ─────────────────────────────────────────────────────────────────

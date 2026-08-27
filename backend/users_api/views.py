@@ -712,13 +712,36 @@ def user_create(request):
     return Response(serialize_user(user), status=201)
 
 
-@api_view(['PUT', 'PATCH'])
+def _pode_ver_usuario(actor, alvo):
+    """Quem enxerga UM usuário é quem enxerga a lista: gestor interno, ou admin
+    de agência limitado às contas da agência dele (e nunca a contas internas)."""
+    if has_any_perm(actor, 'manage_users', 'users_view', 'users_edit', 'users_block',
+                    'users_delete', 'users_manage_permissions'):
+        return True
+    admin_ids = agency_admin_ids(actor)
+    if not admin_ids:
+        return False
+    if alvo.is_superuser or alvo.is_staff:
+        return False
+    return alvo.agency_memberships.filter(agency_id__in=admin_ids).exists()
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def user_update(request, pk):
     try:
         user = User.objects.get(pk=pk)
     except User.DoesNotExist:
         return Response({'error': 'Usuário não encontrado.'}, status=404)
+
+    # GET = ler UM usuário. Existe para a tela trocar só a linha que mudou quando
+    # o WebSocket avisa (antes ela baixava as 2.100 linhas de novo, 1,5 MB, a
+    # cada aviso — inclusive no aviso de um login qualquer). Mesmo formato da
+    # listagem (`enxuto`), para a linha nova encaixar sem tradução.
+    if request.method == 'GET':
+        if not _pode_ver_usuario(request.user, user):
+            return Response({'error': 'Sem permissão.'}, status=403)
+        return Response(serialize_user(user, enxuto=True))
     # Fronteira de privilégio: um não-superusuário NUNCA edita uma conta
     # superusuária. Sem isso, quem tem users_edit poderia trocar o e-mail de um
     # superadmin, disparar forgot-password e assumir a conta (takeover / A-02).
