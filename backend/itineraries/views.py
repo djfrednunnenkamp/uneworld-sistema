@@ -1423,6 +1423,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return Response({
             'base_currency': obj.base_currency or 'USD',
             'base_pax': cfg.base_pax if cfg else 15,
+            # Gratuidades: o painel precisa saber quem paga e quem viaja para o
+            # total cotado de um custo por pessoa cobrir os viajantes.
+            'free_pax': cfg.free_pax if cfg else 0,
+            'free_mode': cfg.free_mode if cfg else 'absorbed',
             'custo_real_done': bool(cfg.custo_real_done) if cfg else False,
             'items':  ItineraryCostItemSerializer(items, many=True).data,
             'blocks': ItineraryInventoryBlockSerializer(blocks, many=True).data,

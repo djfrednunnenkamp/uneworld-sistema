@@ -11,9 +11,9 @@ from . import pricing
 
 
 class PricingEngineTest(TestCase):
-    def _scenario(self, margin_mode='percent', margin=Decimal('80')):
+    def _scenario(self, margin_mode='percent', margin=Decimal('80'), free_pax=1, free_mode='absorbed'):
         it = Itinerary.objects.create(name='Cenário', base_currency='USD', has_voo=True)
-        ItineraryPricingConfig.objects.create(itinerary=it, base_pax=15, free_pax=1,
+        ItineraryPricingConfig.objects.create(itinerary=it, base_pax=15, free_pax=free_pax, free_mode=free_mode,
                                               margin_mode=margin_mode, margin_percent=margin)
         cgh = ItineraryDeparture.objects.create(itinerary=it, expected_pax=10, order=0)
         cwb = ItineraryDeparture.objects.create(itinerary=it, expected_pax=5, order=1)
@@ -29,23 +29,49 @@ class PricingEngineTest(TestCase):
         return it, cgh, cwb
 
     def test_secao25_percentual(self):
-        # comum = Guia200+Ônibus300+Hotel1120+Seguro100+Passeios250 = 1970
-        # CGH = 1970+800 = 2770 / 0,80 = 3462,50 ; CWB = 2920 / 0,80 = 3650,00
+        """O cenário tem 15 pagantes e 1 GRATUITO — 16 viajantes.
+
+        Custo do grupo (guia 3000, ônibus 4500) divide só pelos 15 pagantes:
+        200 + 300. Custo por viajante (hotel 1120, seguro 100, passeios 250)
+        é pago para os 16 e dividido pelos 15: × 16/15.
+
+            comum = 200 + 300 + (1120+100+250) × 16/15 = 500 + 1568 = 2068
+            CGH   = 2068 + 800×16/15 = 2921,33 → ÷ 0,80 = 3651,67
+        """
         it, cgh, cwb = self._scenario('percent', Decimal('80'))
+        res = pricing.compute(it)
+        self.assertEqual(res['summary']['paying_pax'], 15)
+        self.assertEqual(res['summary']['traveling_pax'], 16)
+        self.assertEqual(str(res['summary']['common_per_person']), '2068.00')
+        rows = {r['departure_id']: r for r in res['table']}
+        self.assertEqual(str(rows[cgh.id]['cost_per_person']), '2921.33')
+        self.assertEqual(str(rows[cgh.id]['sale_price']), '3651.67')
+        self.assertEqual(str(rows[cwb.id]['cost_per_person']), '3081.33')
+        self.assertEqual(str(rows[cwb.id]['sale_price']), '3851.67')
+
+    def test_sem_gratuidade_o_custo_e_o_de_face(self):
+        """Mesmo cenário SEM gratuidade: nada é multiplicado (regressão da
+        conta que existia antes da regra)."""
+        it, cgh, cwb = self._scenario('percent', Decimal('80'), free_pax=0)
         res = pricing.compute(it)
         self.assertEqual(str(res['summary']['common_per_person']), '1970.00')
         rows = {r['departure_id']: r for r in res['table']}
         self.assertEqual(str(rows[cgh.id]['cost_per_person']), '2770.00')
         self.assertEqual(str(rows[cgh.id]['sale_price']), '3462.50')
-        self.assertEqual(str(rows[cwb.id]['cost_per_person']), '2920.00')
         self.assertEqual(str(rows[cwb.id]['sale_price']), '3650.00')
+
+    def test_cortesia_do_fornecedor_nao_gera_custo(self):
+        it, cgh, _ = self._scenario('percent', Decimal('80'), free_mode='excluded')
+        res = pricing.compute(it)
+        self.assertEqual(res['summary']['traveling_pax'], 15)
+        self.assertEqual(str(res['summary']['common_per_person']), '1970.00')
 
     def test_decimal_igual_percentual(self):
         # fator decimal 0,80 dá o mesmo que percentual 80
         it, cgh, cwb = self._scenario('decimal', Decimal('0.80'))
         res = pricing.compute(it)
         r = next(x for x in res['table'] if x['departure_id'] == cgh.id)
-        self.assertEqual(str(r['sale_price']), '3462.50')
+        self.assertEqual(str(r['sale_price']), '3651.67')
 
     def test_hotel_por_quarto_ocupacao(self):
         it = Itinerary.objects.create(name='Hotel quarto', base_currency='USD')

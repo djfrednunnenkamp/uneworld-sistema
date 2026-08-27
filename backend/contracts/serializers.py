@@ -629,6 +629,45 @@ class ContractSerializer(serializers.ModelSerializer):
         contract.save(update_fields=['total_usd', 'exchange_rate', 'total_brl',
                                      'a_vista_discount_usd', 'a_vista_discount_mode', 'a_vista_discount_value'])
 
+    # Etapas em que o contrato já saiu da mesa: assinado, em conferência/pagamento
+    # ou faturado. Valores acordados não são recalculados nem recusados aqui — o
+    # histórico manda (ver `_conferir_soma_do_parcelamento`).
+    ETAPAS_PROTEGIDAS = ('assinado', 'conf_pagamento', 'em_pagamento', 'faturado', 'aprovado')
+
+    def _conferir_soma_do_parcelamento(self, contract):
+        """entrada + parcelas TEM de fechar com o total do contrato.
+
+        O total é calculado aqui no servidor (`_recalc_totals`), então a conferência
+        acontece depois dele. Existe porque o parcelamento é o que o cliente
+        assina: uma soma que não fecha vira cobrança a mais ou a menos, e o erro
+        só apareceria no financeiro, meses depois.
+
+        Contrato JÁ ASSINADO/faturado passa sem barreira: o valor dele é histórico
+        e não pode ser bloqueado por uma regra criada depois. Pagamento à vista
+        também fica fora — ali o valor pago pode ter desconto próprio.
+        """
+        from .parcelamento import para_centavos, soma_confere
+        if contract.payment_type == 'a_vista':
+            return
+        if contract.stage in self.ETAPAS_PROTEGIDAS:
+            return
+        total = contract.total_brl
+        if total is None:
+            return
+        linhas = list(contract.installments.all())
+        if not linhas:
+            return
+        entrada_c = sum(para_centavos(l.value_brl) for l in linhas if l.kind == 'entrada')
+        parcelas_c = [para_centavos(l.value_brl) for l in linhas if l.kind != 'entrada']
+        if soma_confere(para_centavos(total), entrada_c, parcelas_c):
+            return
+        soma = para_centavos(total) - (entrada_c + sum(parcelas_c))
+        raise serializers.ValidationError({'installments': (
+            'A soma da entrada com as parcelas não fecha com o total do contrato '
+            f'(faltam R$ {abs(soma) / 100:.2f} {"a mais" if soma < 0 else "a menos"}). '
+            'Ajuste as parcelas ou a entrada — o contrato precisa somar exatamente o total.'
+        )})
+
     def create(self, validated_data):
         accommodation_lines = validated_data.pop('accommodation_lines', [])
         guests              = validated_data.pop('guests', [])
@@ -700,6 +739,7 @@ class ContractSerializer(serializers.ModelSerializer):
 
             self._save_children(contract, accommodation_lines, guests, installments, clauses, adjustments)
             self._recalc_totals(contract)
+            self._conferir_soma_do_parcelamento(contract)
             # Loga o create COM os filhos + cláusulas (o signal escalar sozinho não pega).
             self._log_update(contract, {}, self._audit_snapshot(contract), action='create')
         # Contrato de reserva: os nomes que ele deu aos lugares guardados chegam
@@ -772,6 +812,7 @@ class ContractSerializer(serializers.ModelSerializer):
             instance.save()
             self._save_children(instance, accommodation_lines, guests, installments, clauses, adjustments)
             self._recalc_totals(instance)
+            self._conferir_soma_do_parcelamento(instance)
             self._log_update(instance, old_snap, self._audit_snapshot(instance))
         # Mexeu no contrato, mexeu na lista: quem trocou de quarto ou entrou no
         # lugar de alguém aparece lá do mesmo jeito (ver reservations/enrollment).

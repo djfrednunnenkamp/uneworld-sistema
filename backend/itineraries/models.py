@@ -974,10 +974,14 @@ class ItineraryPricingConfig(models.Model):
         ('m5', 'Múltiplo de 5'), ('m10', 'Múltiplo de 10'),
         ('m50', 'Múltiplo de 50'), ('m100', 'Múltiplo de 100'), ('custom', 'Personalizado'),
     ]
+    # Como a gratuidade entra na conta. São duas situações reais, e elas mudam o
+    # custo: ou os pagantes bancam a viagem de quem vai de graça (o normal), ou a
+    # gratuidade é cortesia do fornecedor e não custa nada a ninguém.
+    # 'individual' existia e não queria dizer nada — virou 'absorbed' na migração
+    # 0119, que é o que ele significava na prática.
     FREE_MODE_CHOICES = [
-        ('absorbed', 'Absorvido pelos pagantes'),
-        ('excluded', 'Fora do rateio'),
-        ('individual', 'Tratado individualmente'),
+        ('absorbed', 'Pagantes financiam os gratuitos'),
+        ('excluded', 'Cortesia do fornecedor (não gera custo)'),
     ]
     # Markup por DIVISÃO: venda = net / fator. O fator é digitado como percentual
     # (80 = fator 0,80) ou como decimal direto (0,80). margin_percent guarda o valor
@@ -988,6 +992,9 @@ class ItineraryPricingConfig(models.Model):
     base_pax    = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
     min_pax     = models.PositiveIntegerField('Quantidade mínima', null=True, blank=True)
     max_pax     = models.PositiveIntegerField('Quantidade máxima estimada', null=True, blank=True)
+    # Gratuidades: quem paga são os `base_pax`; os gratuitos VIAJAM além deles.
+    # 15 pagantes + 1 gratuito = 16 viajantes, financiados pelos 15 (ver
+    # pricing.py::split_pax).
     free_pax    = models.PositiveIntegerField('Passageiros gratuitos', default=0)
     free_mode   = models.CharField('Tratamento dos gratuitos', max_length=12, choices=FREE_MODE_CHOICES, default='absorbed')
     rounding_mode  = models.CharField('Arredondamento', max_length=8, choices=ROUNDING_CHOICES, default='none')

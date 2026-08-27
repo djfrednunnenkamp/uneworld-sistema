@@ -75,6 +75,39 @@ def _apply_rounding(value, mode, custom):
     return (v / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP) * step
 
 
+def split_pax(cfg, base_pax):
+    """(pagantes, gratuitos, viajantes) — a regra comercial das gratuidades.
+
+    15 pagantes + 1 gratuito = 16 viajantes, e são os 15 que pagam a viagem dos
+    16. Então o custo COBRADO POR VIAJANTE é multiplicado pelo total de
+    viajantes e dividido pelos pagantes:
+
+        custo por pagante = custo unitário × viajantes ÷ pagantes
+
+    O custo do GRUPO (ônibus, guia — um valor único para todos) continua sendo
+    dividido só pelos pagantes: ele não aumenta porque foi mais uma pessoa.
+
+    `free_mode`:
+      • 'absorbed' (padrão) — os pagantes financiam os gratuitos (regra acima);
+      • 'excluded' — a gratuidade é cortesia do fornecedor: não gera custo, então
+        não entra em conta nenhuma.
+    """
+    pagantes = int(base_pax or 1) or 1
+    if pagantes < 1:
+        pagantes = 1
+    gratuitos = int(getattr(cfg, 'free_pax', 0) or 0)
+    if getattr(cfg, 'free_mode', 'absorbed') != 'absorbed':
+        gratuitos = 0
+    return pagantes, gratuitos, pagantes + gratuitos
+
+
+def fator_gratuidade(pagantes, viajantes):
+    """viajantes ÷ pagantes (1 quando não há gratuidade)."""
+    if pagantes <= 0 or viajantes <= pagantes:
+        return Decimal('1')
+    return Decimal(viajantes) / Decimal(pagantes)
+
+
 def _rate_map(itinerary):
     return {cr.currency: D(cr.rate) for cr in itinerary.currency_rates.all()}
 
@@ -203,6 +236,11 @@ def compute(itinerary, pax=None):
              if i.is_active and i.included_in_price and not i.is_fee   # taxas (is_fee) não entram no net
              and (ship_on or not _is_ship(i))]
 
+    # Gratuidades: quem paga é a quantidade-base; os gratuitos viajam por conta
+    # dos pagantes (ver split_pax).
+    pagantes, gratuitos, viajantes = split_pax(cfg, base_pax)
+    fator = fator_gratuidade(pagantes, viajantes)
+
     warnings = []
     items_out = []
     common_pp = ZERO           # custo comum por pessoa (itens sem saída/acomodação/cabine)
@@ -225,12 +263,27 @@ def compute(itinerary, pax=None):
             if divisor <= 0:
                 warnings.append(f'Custo de grupo "{it.description}" com divisor inválido.')
                 pp = ZERO
+            elif it.rateio_rule == 'none':
+                # 'Sem divisão': o valor lançado JÁ é por pessoa — logo é custo por
+                # VIAJANTE, e os gratuitos entram na conta como em qualquer outro.
+                pp = calc['group_total'] * fator
             else:
+                # Custo do grupo de verdade: um valor só para todos, dividido
+                # entre quem paga. Não multiplica por viajante.
                 pp = calc['group_total'] / divisor
         else:
             pp = calc['per_person'] if calc['per_person'] is not None else ZERO
             if it.basis == 'block_total':
-                pp = calc['final_base'] / D(base_pax)
+                # O bloqueio já é um total fechado (não cresce por viajante):
+                # divide entre os pagantes.
+                pp = calc['final_base'] / D(pagantes)
+            else:
+                # Custo por viajante: paga-se por todos e divide-se entre os pagantes.
+                pp = pp * fator
+        if fator != 1 and it.cost_type != 'group' and it.basis != 'block_total':
+            calc['memory'].append(
+                f'Gratuidades: × {viajantes} viajantes ÷ {pagantes} pagantes '
+                f'→ {base_cur} {q2(pp)} por pagante')
 
         scope_dep = it.flight_departure_id or it.terrestre_departure_id
         scope_accom = it.accommodation_type_id
@@ -348,15 +401,18 @@ def compute(itinerary, pax=None):
     costs = [D(r['cost_per_person']) for r in table] or [ZERO]
     summary = {
         'base_currency': base_cur, 'base_pax': base_pax,
+        # Quem paga × quem viaja: a receita estimada é sobre os PAGANTES.
+        'paying_pax': pagantes, 'free_pax': gratuitos, 'traveling_pax': viajantes,
         'cost_per_person_avg': q2(sum(costs, ZERO) / (len(costs) or 1)),
         'min_sale_price': q2(min(prices)), 'max_sale_price': q2(max(prices)),
         'common_per_person': q2(common_pp),
-        'estimated_revenue': q2(sum(prices, ZERO) / (len(prices) or 1) * D(base_pax)),
+        'estimated_revenue': q2(sum(prices, ZERO) / (len(prices) or 1) * D(pagantes)),
         'margin_mode': cfg_mode, 'margin_percent': q2(m),
     }
 
     return {
         'base_currency': base_cur, 'base_pax': base_pax,
+        'paying_pax': pagantes, 'free_pax': gratuitos, 'traveling_pax': viajantes,
         'departures': dep_list, 'items': items_out,
         'table': table, 'category_summary': cat_summary, 'summary': summary,
         'warnings': warnings,
