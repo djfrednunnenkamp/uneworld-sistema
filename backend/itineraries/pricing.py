@@ -50,29 +50,16 @@ def _cabin_group_label(cabin):
     return f'{cat} — {_cap_name(cabin.capacity)}' if cat else cabin.name
 
 
-def _apply_rounding(value, mode, custom):
-    """Arredondamento do PREÇO FINAL conforme a config."""
-    v = D(value)
-    if mode == 'none':
-        return v
-    if mode == 'int':
-        step = Decimal('1')
-    elif mode == 'm5':
-        step = Decimal('5')
-    elif mode == 'm10':
-        step = Decimal('10')
-    elif mode == 'm50':
-        step = Decimal('50')
-    elif mode == 'm100':
-        step = Decimal('100')
-    elif mode == 'custom':
-        step = D(custom)
-    else:
-        return v
-    if step <= 0:
-        return v
-    # arredonda para o múltiplo mais próximo (meio pra cima)
-    return (v / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP) * step
+# O arredondamento NÃO é do preço.
+#
+# `ItineraryPricingConfig.rounding_mode` arredondava o preço final aqui — e era a
+# regra errada: o preço do roteiro (e o total do contrato que sai dele) é o que é,
+# e mexer nele muda o que a agência vê e o que o cliente assina. O arredondamento
+# comercial existe SÓ na montagem do parcelamento do contrato, onde a diferença
+# tem para onde ir: a entrada absorve (ver contracts/parcelamento.py).
+#
+# O passo daquele arredondamento vem do MODELO DE PAGAMENTO
+# (config_api.ConfigPaymentPlan.installment_rounding), não daqui.
 
 
 def split_pax(cfg, base_pax):
@@ -326,9 +313,10 @@ def compute(itinerary, pax=None):
     factor = m if cfg_mode == 'decimal' else (m / Decimal('100'))
 
     def sale_from_cost(cost):
+        # Sem arredondamento: venda = net ÷ fator, e ponto. Ver o comentário no
+        # topo do arquivo.
         cost = D(cost)
-        price = (cost / factor) if factor > 0 else cost
-        return _apply_rounding(price, cfg.rounding_mode, cfg.rounding_value)
+        return (cost / factor) if factor > 0 else cost
 
     # Eixo de acomodação da tabela: quartos de hotel (aéreo/terrestre) e/ou cabines
     # de navio (marítimo). Cada entrada guarda o tipo (accom/cabin) e o nome.

@@ -969,6 +969,7 @@ class ItineraryPricingConfig(models.Model):
     """Configuração do cálculo de preços do roteiro (1:1). A moeda base fica em
     Itinerary.base_currency; aqui ficam quantidade-base, gratuidades, margem e
     arredondamento."""
+    # Descontinuado junto com rounding_mode (ver abaixo).
     ROUNDING_CHOICES = [
         ('none', 'Sem arredondamento'), ('int', 'Inteiro'),
         ('m5', 'Múltiplo de 5'), ('m10', 'Múltiplo de 10'),
@@ -997,8 +998,21 @@ class ItineraryPricingConfig(models.Model):
     # pricing.py::split_pax).
     free_pax    = models.PositiveIntegerField('Passageiros gratuitos', default=0)
     free_mode   = models.CharField('Tratamento dos gratuitos', max_length=12, choices=FREE_MODE_CHOICES, default='absorbed')
-    rounding_mode  = models.CharField('Arredondamento', max_length=8, choices=ROUNDING_CHOICES, default='none')
-    rounding_value = models.DecimalField('Arredondar para múltiplo de', max_digits=18, decimal_places=6, null=True, blank=True)
+    # DESCONTINUADOS (migração 0120). Estes dois arredondavam o PREÇO final do
+    # roteiro, e era a regra errada: o preço é o que é — mexer nele muda o que a
+    # agência vê e o que o cliente assina. O arredondamento comercial existe só
+    # na montagem do parcelamento do contrato, onde a diferença tem para onde ir
+    # (a entrada absorve), e o passo dele vem do MODELO DE PAGAMENTO
+    # (`config_api.ConfigPaymentPlan.installment_rounding`).
+    #
+    # As colunas ficam: apagar destruiria o que roteiros antigos gravaram, e o
+    # histórico de alterações ainda mostra esses campos. Nada mais as lê.
+    rounding_mode  = models.CharField('Arredondamento (descontinuado)', max_length=8,
+                                      choices=ROUNDING_CHOICES, default='none',
+                                      help_text='Não é mais usado: o preço do roteiro não é arredondado. '
+                                                'O arredondamento das parcelas fica no modelo de pagamento.')
+    rounding_value = models.DecimalField('Arredondar para múltiplo de (descontinuado)', max_digits=18,
+                                         decimal_places=6, null=True, blank=True)
     margin_mode    = models.CharField('Tipo do markup', max_length=8, choices=MARGIN_MODE_CHOICES, default='percent')
     margin_percent = models.DecimalField('Markup (valor)', max_digits=9, decimal_places=4, default=Decimal('80'))
     # Taxa percentual aplicada DEPOIS do markup na aba "Preços finais" (ex.: 1%).

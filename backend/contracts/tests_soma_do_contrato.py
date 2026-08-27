@@ -97,3 +97,49 @@ class SomaDoParcelamentoTest(APITestCase):
         dados['payment_type'] = 'a_vista'
         r = self.client.post('/api/contracts/', dados, format='json')
         self.assertEqual(r.status_code, 201, r.content[:300])
+
+
+class MesmoTotalNaTabelaNoRelatorioENoContratoTest(APITestCase):
+    """O preço que a tabela mostra é o que o relatório soma e o que o contrato
+    cobra — sem arredondamento em ponto nenhum do caminho."""
+
+    def setUp(self):
+        self.client.force_login(operador())
+        self.agencia = Agency.objects.create(name='Agência', status='ativa')
+
+    def test_tabela_relatorio_e_contrato_batem(self):
+        from itineraries import pricing
+        from itineraries.models import Itinerary, ItineraryCostItem, ItineraryPricingConfig
+
+        it = Itinerary.objects.create(name='Roteiro', base_currency='USD')
+        # rounding_mode ligado de propósito: ele NÃO pode mudar nada.
+        ItineraryPricingConfig.objects.create(itinerary=it, base_pax=10, free_pax=1,
+                                              margin_mode='percent', margin_percent=Decimal('80'),
+                                              rounding_mode='m100')
+        ItineraryCostItem.objects.create(itinerary=it, description='Pacote', category='Outros',
+                                         cost_type='per_person', unit_value=Decimal('1000.07'))
+
+        res = pricing.compute(it)
+        preco_tabela = Decimal(res['table'][0]['sale_price'])
+        # 1.000,07 × 11/10 = 1.100,077 → ÷ 0,80 = 1.375,10 (só centavo)
+        self.assertEqual(str(preco_tabela), '1375.10')
+        self.assertEqual(str(res['summary']['min_sale_price']), str(preco_tabela))
+
+        # O contrato leva esse mesmo valor por pessoa (2 pessoas).
+        r = self.client.post('/api/contracts/', {
+            'agency': self.agencia.id, 'itinerary': it.id, 'payment_type': 'parcelado',
+            'base_currency': 'USD', 'exchange_rate': '1.0000',
+            'accommodation_lines': [{'accommodation_label': 'Duplo', 'quantity': 2,
+                                     'value_per_person_usd': str(preco_tabela), 'taxes_usd': '0'}],
+            'installments': [
+                {'kind': 'entrada', 'value_brl': '750.20'},
+                {'kind': 'parcela', 'installment_number': 1, 'value_brl': '1000.00'},
+                {'kind': 'parcela', 'installment_number': 2, 'value_brl': '1000.00'},
+            ],
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        c = Contract.objects.get(pk=r.json()['id'])
+        # total = 1.375,10 × 2 = 2.750,20 — inteiro, sem arredondar para 2.700/2.800
+        self.assertEqual(c.total_brl, Decimal('2750.20'))
+        self.assertEqual(c.total_brl, preco_tabela * 2)
+        self.assertEqual(sum(i.value_brl for i in c.installments.all()), c.total_brl)

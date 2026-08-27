@@ -238,3 +238,54 @@ class RoadCostTest(TestCase):
         # 8000 ÷ 20 = 400 por pessoa
         self.assertEqual(str(res['summary']['common_per_person']), '400.00')
         self.assertEqual(str(res['table'][0]['sale_price']), '400.00')
+
+
+class ArredondamentoNaoMexeNoPrecoTest(TestCase):
+    """O preço do roteiro NÃO é arredondado — nem na tabela, nem no relatório, nem
+    no simulador, nem no ponto de equilíbrio.
+
+    O campo `rounding_mode` existia e arredondava o preço final aqui. Era a regra
+    errada: o preço é o que é, e mexer nele muda o que a agência vê e o que o
+    cliente assina. O arredondamento comercial vive só na montagem do parcelamento
+    do contrato (contracts/parcelamento.py), onde a diferença tem para onde ir.
+    """
+
+    def _roteiro(self, rounding_mode='none', rounding_value=None):
+        it = Itinerary.objects.create(name='Sem arredondar', base_currency='USD')
+        ItineraryPricingConfig.objects.create(
+            itinerary=it, base_pax=10, free_pax=0, margin_mode='percent', margin_percent=Decimal('80'),
+            rounding_mode=rounding_mode, rounding_value=rounding_value)
+        # 1.000,07 ÷ 0,80 = 1.250,0875 → 1.250,09 (só o arredondamento de centavo)
+        ItineraryCostItem.objects.create(itinerary=it, description='Pacote', category='Outros',
+                                         cost_type='per_person', unit_value=Decimal('1000.07'))
+        return it
+
+    def test_preco_igual_com_qualquer_modo_de_arredondamento(self):
+        esperado = None
+        for modo, valor in [('none', None), ('int', None), ('m10', None), ('m50', None),
+                            ('m100', None), ('custom', Decimal('250'))]:
+            it = self._roteiro(modo, valor)
+            preco = pricing.compute(it)['table'][0]['sale_price']
+            if esperado is None:
+                esperado = preco
+                self.assertEqual(str(preco), '1250.09', 'o preço deixou de ser net ÷ fator')
+            self.assertEqual(str(preco), str(esperado), f'modo {modo} mexeu no preço')
+
+    def test_simulador_e_ponto_de_equilibrio_usam_o_mesmo_preco(self):
+        it = self._roteiro('m100')
+        tabela = pricing.compute(it)['table'][0]['sale_price']
+        simulado = pricing.simulate(it, [10])[0]['sale_per_person']
+        self.assertEqual(str(tabela), str(simulado))
+        self.assertEqual(str(simulado), '1250.09')
+        # ponto de equilíbrio roda sobre o simulador — só não pode explodir nem
+        # depender do arredondamento
+        self.assertIsNotNone(pricing.break_even(it, max_pax=12))
+
+    def test_relatorio_e_tabela_mostram_o_mesmo_total(self):
+        it = self._roteiro('m50')
+        res = pricing.compute(it)
+        linha = res['table'][0]
+        self.assertEqual(str(res['summary']['min_sale_price']), str(linha['sale_price']))
+        self.assertEqual(str(res['summary']['max_sale_price']), str(linha['sale_price']))
+        # receita estimada = preço × pagantes (sem arredondar nada)
+        self.assertEqual(str(res['summary']['estimated_revenue']), '12500.90')
