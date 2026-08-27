@@ -1,4 +1,5 @@
 import io
+from datetime import timedelta
 import os
 import zipfile
 from django.conf import settings
@@ -28,6 +29,29 @@ _SAFE_INLINE_TYPES = {
 }
 from .models import DriveNode, DriveNodeVersion
 from .serializers import DriveNodeSerializer, _user_label
+
+
+def _dias_de_validade(bruto):
+    """(dias, erro). Nulo/vazio/0 = sem prazo — o padrão."""
+    if bruto in (None, '', 0, '0'):
+        return 0, None
+    try:
+        dias = int(bruto)
+    except (TypeError, ValueError):
+        return 0, 'Prazo inválido.'
+    if dias < 0:
+        return 0, 'O prazo não pode ser negativo.'
+    if dias > 3650:
+        return 0, 'Prazo máximo: 3650 dias (10 anos). Deixe em branco para não expirar.'
+    return dias, None
+
+
+def _prazo_texto(quando):
+    """Como o prazo aparece no histórico."""
+    if not quando:
+        return 'sem prazo'
+    from django.utils import timezone as tz
+    return 'expira em ' + tz.localtime(quando).strftime('%d/%m/%Y %H:%M')
 
 
 def _url_publica(request, link):
@@ -582,7 +606,10 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
 
         from .models import DrivePublicLink
         from audit.tracking import log_event
-        atual = node.public_links.filter(revoked_at__isnull=True).first()
+        # Um link EXPIRADO conta como encerrado: cria-se outro, com token novo.
+        # Reaproveitá-lo faria um endereço que já circulou e morreu voltar a
+        # abrir o arquivo — a mesma surpresa que religar um desligado traria.
+        atual = next((l for l in node.public_links.filter(revoked_at__isnull=True) if not l.expirado), None)
 
         if request.method == 'DELETE':
             # Desliga TODOS os ativos, não só o primeiro. A action nunca cria dois,
@@ -595,14 +622,33 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                           changes={'Link público': 'desligado'})
             return Response({'ok': True, 'url': None})
 
-        if not atual:
-            atual = DrivePublicLink.objects.create(node=node, created_by=request.user)
+        # Prazo OPCIONAL, em dias. Ausente/0/vazio = para sempre, que é o padrão:
+        # um link que morre sozinho sem ninguém ter pedido é pior do que um que
+        # fica — quem mandou o endereço descobre pelo cliente que parou de valer.
+        dias, erro = _dias_de_validade(request.data.get('dias'))
+        if erro:
+            return Response({'error': erro}, status=status.HTTP_400_BAD_REQUEST)
+        expira = timezone.now() + timedelta(days=dias) if dias else None
+
+        if atual:
+            # Já existe: o endereço é o mesmo (o botão é "copiar", não "gerar
+            # outro"), mas o prazo pode ser mudado a qualquer momento.
+            if atual.expires_at != expira:
+                antes = atual.expires_at
+                atual.expires_at = expira
+                atual.save(update_fields=['expires_at'])
+                log_event('update', model_name='DriveNode', model_label='Documento',
+                          object_id=node.id, object_repr=node.name, user=request.user,
+                          changes={'Prazo do link público': f'{_prazo_texto(antes)} → {_prazo_texto(expira)}'})
+        else:
+            atual = DrivePublicLink.objects.create(node=node, created_by=request.user, expires_at=expira)
             # Quem abriu o arquivo para fora, e quando. Sem isto, um vazamento
             # por link não teria autor no histórico.
             log_event('update', model_name='DriveNode', model_label='Documento',
                       object_id=node.id, object_repr=node.name, user=request.user,
-                      changes={'Link público': 'ligado — qualquer pessoa com o endereço abre o arquivo'})
-        return Response({'ok': True, 'url': _url_publica(request, atual), 'opens': atual.opens})
+                      changes={'Link público': f'ligado ({_prazo_texto(expira)}) — qualquer pessoa com o endereço abre o arquivo'})
+        return Response({'ok': True, 'url': _url_publica(request, atual), 'opens': atual.opens,
+                         'expires_at': atual.expires_at})
 
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):

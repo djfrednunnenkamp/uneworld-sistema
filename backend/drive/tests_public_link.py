@@ -5,10 +5,13 @@ sistema —, então o que está travado aqui é sobretudo o que ela NÃO pode fa
 não pode nascer sem permissão, não pode sobreviver ao desligamento, não pode
 sobreviver à lixeira, e não pode servir HTML inline na origem da API.
 """
+from datetime import timedelta
+
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.conf import settings
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from drive.models import DriveNode, DrivePublicLink
@@ -255,3 +258,88 @@ class InfoDaPaginaPublicaTest(APITestCase):
         pesado disparado por quem não tem login."""
         r = APITestCase.client_class().get(f'/api/drive/p/{self.token}/thumb/')
         self.assertEqual(r.status_code, 404)   # este nó não tem thumb salva
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class PrazoDoLinkTest(APITestCase):
+    """O prazo é OPCIONAL e o padrão é NUNCA expirar.
+
+    Um link que morre sozinho sem ninguém ter pedido é pior do que um que fica:
+    quem mandou o endereço para um cliente descobre pelo cliente que ele parou
+    de funcionar.
+    """
+    def setUp(self):
+        self.dono = _usuario('dono3', documentos_view=True, documentos_share=True,
+                             documentos_public_link=True, documentos_upload=True)
+        self.client.force_authenticate(self.dono)
+        self.node = DriveNode.objects.create(
+            owner=self.dono, kind='file', name='foto.png', original_name='foto.png',
+            file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'))
+
+    def _ligar(self, **corpo):
+        return self.client.post(f'/api/drive/{self.node.id}/public-link/', corpo, format='json')
+
+    def _link(self):
+        return DrivePublicLink.objects.filter(node=self.node, revoked_at__isnull=True).first()
+
+    def test_por_padrao_nao_expira(self):
+        r = self._ligar()
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.json()['expires_at'])
+        self.assertIsNone(self._link().expires_at)
+
+    def test_com_prazo_grava_a_data(self):
+        self._ligar(dias=7)
+        link = self._link()
+        self.assertIsNotNone(link.expires_at)
+        faltam = (link.expires_at - timezone.now()).days
+        self.assertIn(faltam, (6, 7))
+
+    def test_passado_o_prazo_o_endereco_para_de_abrir(self):
+        self._ligar(dias=7)
+        link = self._link()
+        self.assertEqual(APITestCase.client_class().get(f'/api/drive/p/{link.token}/').status_code, 200)
+        # Anda o relógio: o prazo venceu ontem.
+        link.expires_at = timezone.now() - timedelta(days=1)
+        link.save(update_fields=['expires_at'])
+        self.assertEqual(APITestCase.client_class().get(f'/api/drive/p/{link.token}/').status_code, 404)
+        self.assertEqual(APITestCase.client_class().get(f'/api/drive/p/{link.token}/info/').status_code, 404)
+
+    def test_link_sem_prazo_continua_valendo_muito_depois(self):
+        """A regressão que importa: sem prazo, nada pode desligá-lo com o tempo."""
+        self._ligar()
+        link = self._link()
+        link.created_at = timezone.now() - timedelta(days=900)
+        link.save(update_fields=['created_at'])
+        self.assertEqual(APITestCase.client_class().get(f'/api/drive/p/{link.token}/').status_code, 200)
+
+    def test_da_para_mudar_o_prazo_sem_trocar_o_endereco(self):
+        endereco = self._ligar().json()['url']
+        self.assertEqual(self._ligar(dias=30).json()['url'], endereco)
+        self.assertIsNotNone(self._link().expires_at)
+        # E voltar para "sem prazo".
+        self.assertEqual(self._ligar(dias=0).json()['url'], endereco)
+        self.assertIsNone(self._link().expires_at)
+
+    def test_link_expirado_nao_ressuscita_no_endereco_antigo(self):
+        self._ligar(dias=7)
+        antigo = self._link()
+        antigo.expires_at = timezone.now() - timedelta(days=1)
+        antigo.save(update_fields=['expires_at'])
+        novo_url = self._ligar().json()['url']
+        self.assertNotIn(antigo.token, novo_url, 'o endereço morto voltou a valer')
+        self.assertEqual(APITestCase.client_class().get(f'/api/drive/p/{antigo.token}/').status_code, 404)
+
+    def test_a_tela_sabe_que_o_link_expirou(self):
+        self._ligar(dias=7)
+        link = self._link()
+        link.expires_at = timezone.now() - timedelta(days=1)
+        link.save(update_fields=['expires_at'])
+        r = self.client.get('/api/drive/')
+        item = next(n for n in r.json()['nodes'] if n['id'] == self.node.id)
+        self.assertIsNone(item['public_url'], 'a tela mostraria como aberto um link que já morreu')
+
+    def test_prazo_invalido_e_recusado(self):
+        self.assertEqual(self._ligar(dias=-5).status_code, 400)
+        self.assertEqual(self._ligar(dias='amanhã').status_code, 400)
+        self.assertEqual(self._ligar(dias=99999).status_code, 400)

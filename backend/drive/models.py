@@ -203,6 +203,11 @@ class DrivePublicLink(models.Model):
                                    related_name='drive_public_links', verbose_name='Criado por')
     created_at = models.DateTimeField('Criado em', auto_now_add=True)
     revoked_at = models.DateTimeField('Desligado em', null=True, blank=True)
+    # Prazo OPCIONAL. Nulo = vale para sempre, e é o padrão: um link que morre
+    # sozinho sem ninguém ter pedido é pior do que um que fica — quem mandou o
+    # endereço para um cliente descobre que ele parou de funcionar pelo cliente.
+    # Quando preenchido, passada a data o link responde igual a um desligado.
+    expires_at = models.DateTimeField('Expira em', null=True, blank=True)
     # Quantas vezes o endereço foi aberto, e quando foi a última. É o que permite
     # ao dono perceber que um link vazou mais do que devia.
     opens          = models.PositiveIntegerField('Aberturas', default=0)
@@ -217,10 +222,17 @@ class DrivePublicLink(models.Model):
         return f'link de {self.node_id}'
 
     @property
+    def expirado(self):
+        """Passou do prazo? Sem prazo (o padrão), nunca."""
+        from django.utils import timezone
+        return self.expires_at is not None and self.expires_at <= timezone.now()
+
+    @property
     def ativo(self):
-        """Um link só vale enquanto não foi desligado E o arquivo continua lá.
+        """Um link vale enquanto não foi desligado, não passou do prazo (quando
+        há um) e o arquivo continua lá.
 
         Mandar o arquivo para a lixeira derruba o link junto, de propósito: quem
         exclui um documento espera que ele pare de ser acessível, e não que siga
         aberto para o mundo por mais 30 dias até o expurgo."""
-        return self.revoked_at is None and not self.node.is_deleted
+        return self.revoked_at is None and not self.expirado and not self.node.is_deleted
