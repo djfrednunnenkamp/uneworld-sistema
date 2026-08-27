@@ -22,6 +22,20 @@ class EstiloDoTextoTest(SimpleTestCase):
     def test_tag_mark_e_permitida(self):
         self.assertEqual(sanitize_html('<mark>grifado</mark>'), '<mark>grifado</mark>')
 
+    def test_tamanho_e_familia_da_fonte_sobrevivem(self):
+        limpo = sanitize_html('<span style="font-size: 14px; font-family: Arial, sans-serif">a</span>')
+        self.assertIn('font-size: 14px', limpo)
+        self.assertIn('font-family: Arial, sans-serif', limpo)
+
+    def test_tamanho_estranho_nao_passa(self):
+        for perigo in ('calc(10px + 2px)', 'var(--x)', '10', 'url(x)', '999999px'):
+            limpo = sanitize_html(f'<span style="font-size: {perigo}">a</span>')
+            self.assertNotIn(perigo, limpo, perigo)
+
+    def test_familia_com_url_nao_passa(self):
+        limpo = sanitize_html('<span style="font-family: url(http://fora/f.woff)">a</span>')
+        self.assertNotIn('url(', limpo)
+
     def test_propriedade_fora_da_lista_cai(self):
         # Posicionar/esconder elemento é sequestro de tela, não formatação.
         limpo = sanitize_html('<span style="color:red;position:fixed;top:0;opacity:0">z</span>')

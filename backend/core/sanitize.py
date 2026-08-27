@@ -29,7 +29,7 @@ ALLOWED_ATTRS = {
 
 
 class EstiloSeguro:
-    """Filtro de CSS embutido: passa só `color` e `background-color`.
+    """Filtro de CSS embutido: passa só cor, fundo, tamanho e família da fonte.
 
     O editor grava a cor do texto e o marca-texto como `style` no <span>; sem
     isto o bleach descartava o atributo inteiro e a cor sumia na hora de salvar
@@ -43,13 +43,24 @@ class EstiloSeguro:
     A interface (`sanitize_css`) é a que o bleach espera de um `css_sanitizer`.
     """
 
-    PROPRIEDADES = ('color', 'background-color')
-    VALOR = re.compile(
+    COR = re.compile(
         r'^(#[0-9a-fA-F]{3,8}'
         r'|rgba?\([\d\s.,%]+\)'
         r'|hsla?\([\d\s.,%deg]+\)'
         r'|[a-zA-Z]{3,20})$'
     )
+    # Tamanho: número + unidade de comprimento (14px, 1.2em, 120%). Sem `calc()`,
+    # sem `var()` — nada que dependa de contexto ou que possa carregar recurso.
+    TAMANHO = re.compile(r'^\d{1,4}(\.\d{1,3})?(px|pt|em|rem|%)$')
+    # Família: nomes de fonte, aspas e vírgulas. Um `url(` não passa por aqui.
+    FAMILIA = re.compile(r'^[\w\s,\'"\-]{1,120}$')
+
+    PROPRIEDADES = {
+        'color': COR,
+        'background-color': COR,
+        'font-size': TAMANHO,
+        'font-family': FAMILIA,
+    }
 
     def sanitize_css(self, style):
         limpo = []
@@ -59,7 +70,8 @@ class EstiloSeguro:
                 continue
             prop = prop.strip().lower()
             valor = valor.strip().rstrip('!important').strip()
-            if prop in self.PROPRIEDADES and self.VALOR.match(valor):
+            regra = self.PROPRIEDADES.get(prop)
+            if regra and regra.match(valor):
                 limpo.append(f'{prop}: {valor}')
         return '; '.join(limpo)
 
