@@ -168,6 +168,17 @@ TRACKED_MODELS = {
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
     'ConfigFlightSegment':      'Segmento de voo (custo)',
+    # Configurações que ficaram de fora quando a tela delas foi criada. Toda
+    # linha de Configurações é auditada — cadastrar, editar e apagar aparecem no
+    # Log do Sistema. Ver `tests_config_coverage.py`: ele quebra quando entra um
+    # modelo novo de Configurações sem rótulo aqui, para isto não se repetir.
+    'ConfigJobRole':            'Cargo',
+    'AIConnector':              'Conector de IA',
+    'PaymentGateway':           'Adquirente (gateway)',
+    'CardBrand':                'Bandeira de cartão',
+    'GatewayFee':               'Taxa de cartão',
+    'ReservationSettings':      'Config. de reservas',
+    'DocumentTemplateConfig':   'Modelo de documento',
 }
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"

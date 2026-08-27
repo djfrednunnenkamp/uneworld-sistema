@@ -283,6 +283,24 @@ def _geo_prune_replace(csv_countries, csv_states, csv_cities, deleted):
     deleted['countries'] += _bulk_delete_ids(ConfigCountry, del_country)
 
 
+def _log_importacao_geo(counts, deleted=None, origem='CSV', mode='merge'):
+    """Importar países/estados/cidades grava em lote (bulk_create/bulk_update), e
+    lote não dispara signal: 300 cidades novas não deixavam rastro nenhum. Uma
+    linha de log por importação, com os números — logar 300 eventos seria pior
+    que não logar, porque afogaria o resto do dia."""
+    from audit.tracking import log_event
+    mudou = {k: v for k, v in (counts or {}).items() if k != 'rows' and v}
+    apagados = {k: v for k, v in (deleted or {}).items() if v}
+    if not mudou and not apagados:
+        return
+    rotulos = {'countries': 'Países', 'states': 'Estados', 'cities': 'Cidades', 'continents': 'Continentes'}
+    changes = {rotulos.get(k, k): {'antes': '—', 'depois': f'{v} criado(s)'} for k, v in mudou.items()}
+    changes.update({rotulos.get(k, k) + ' apagados': {'antes': f'{v}', 'depois': '0'} for k, v in apagados.items()})
+    changes['Origem'] = f'{origem} (modo: {mode})'
+    log_event('import', model_name='ConfigCountry', model_label='Países, estados e cidades',
+              object_id='', object_repr='Importação de geografia', changes=changes)
+
+
 @api_view(['POST'])
 @permission_classes([RequirePermission('manage_settings', 'settings_countries', 'settings_countries_edit')])
 def geo_import_action(request):
@@ -296,6 +314,7 @@ def geo_import_action(request):
     mode = request.data.get('mode', 'merge')
     rows = request.data.get('rows', [])
     counts, deleted = _bulk_upsert_geo(rows, mode=mode)
+    _log_importacao_geo(counts, deleted, origem='Importação da tela', mode=mode)
     return Response({'created': counts, 'deleted': deleted})
 
 
@@ -379,6 +398,7 @@ def geo_import(request):
         'cidade':     (row.get(col_city)      or '') if col_city  else '',
     } for row in reader)
     counts, _deleted = _bulk_upsert_geo(rows, mode='merge')
+    _log_importacao_geo(counts, origem='Arquivo CSV')
 
     return Response({
         'rows':      counts['rows'],
@@ -1457,6 +1477,17 @@ class GatewayFeeSerializer(serializers.ModelSerializer):
         fields = ['id', 'gateway', 'brand', 'brand_name', 'installments', 'percent']
 
 
+def _log_troca_de_taxas(gw, antes, depois, origem='Tabela substituída'):
+    """A tabela de taxas é trocada inteira (delete + bulk_create), e as duas coisas
+    burlam o signal — a mudança que MAIS mexe em dinheiro ficava invisível no log.
+    Um evento por troca, no gateway, dizendo de quantas para quantas linhas."""
+    from audit.tracking import log_event
+    log_event('update', model_name='PaymentGateway', model_label='Adquirente (gateway)',
+              object_id=gw.pk, object_repr=gw.name,
+              changes={'Tabela de taxas': {'antes': f'{antes} linha(s)', 'depois': f'{depois} linha(s)'},
+                       'Origem': origem})
+
+
 class PaymentGatewaySerializer(serializers.ModelSerializer):
     """O gateway já vem com as taxas: é a tabela inteira que interessa, e quem
     lê (a tela de configuração e o site) sempre quer as duas coisas juntas."""
@@ -1505,8 +1536,10 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
         if erros:
             return Response({'error': ' '.join(erros)}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            antes = gw.fees.count()
             gw.fees.all().delete()
             GatewayFee.objects.bulk_create(objetos)
+        _log_troca_de_taxas(gw, antes, len(objetos))
         return Response(PaymentGatewaySerializer(gw).data)
 
     @action(detail=True, methods=['post'], url_path='import-csv',
@@ -1541,6 +1574,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
             tabelas = [escolhida]
 
         with transaction.atomic():
+            antes = gw.fees.count()
             gw.fees.all().delete()
             linhas = []
             for f in tabelas[0]['fees']:
@@ -1548,6 +1582,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
                 linhas.append(GatewayFee(gateway=gw, brand=brand,
                                          installments=f['installments'], percent=f['percent']))
             GatewayFee.objects.bulk_create(linhas)
+        _log_troca_de_taxas(gw, antes, len(linhas), origem='Importação de CSV (este gateway)')
         return Response({'taxas': len(linhas), 'avisos': avisos,
                          'gateway': PaymentGatewaySerializer(gw).data})
 
@@ -1577,6 +1612,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
                     name=t['name'], defaults={'order': ordem})
                 criados += 1 if novo else 0
                 atualizados += 0 if novo else 1
+                antes = gw.fees.count()
                 gw.fees.all().delete()
                 linhas = []
                 for f in t['fees']:
@@ -1585,6 +1621,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
                     linhas.append(GatewayFee(gateway=gw, brand=brand,
                                              installments=f['installments'], percent=f['percent']))
                 GatewayFee.objects.bulk_create(linhas)
+                _log_troca_de_taxas(gw, antes, len(linhas), origem='Importação de CSV (arquivo da adquirente)')
                 total += len(linhas)
         return Response({
             'gateways_criados': criados, 'gateways_atualizados': atualizados,
