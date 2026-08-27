@@ -47,6 +47,24 @@ def _needs_terms_acceptance(perms, terms=None):
     return perms.terms_accepted_at < terms.updated_at
 
 
+def _data_de_aniversario(valor):
+    """Data vinda do formulário: '' e None viram vazio; ISO (AAAA-MM-DD) vira data.
+
+    Nada de `parse_date` cru: uma string inválida devolveria None em silêncio e a
+    pessoa acharia que salvou. Aqui um valor que não é data é recusado.
+    """
+    from datetime import date
+    if valor in (None, ''):
+        return None, None
+    if isinstance(valor, date):
+        return valor, None
+    try:
+        ano, mes, dia = str(valor)[:10].split('-')
+        return date(int(ano), int(mes), int(dia)), None
+    except (ValueError, TypeError):
+        return None, 'Data de aniversário inválida. Use o formato AAAA-MM-DD.'
+
+
 def _valid_job_role_id(v):
     """Normaliza o cargo recebido: só aceita um id de ConfigJobRole existente; senão
     None (limpa o cargo). Import local para evitar ciclo config_api ↔ users_api."""
@@ -197,6 +215,7 @@ def serialize_user(u, perms=None, terms=None, enxuto=False):
         # Identidade da pessoa (o e-mail é do cargo, não dela). `former_email`
         # só existe em conta excluída — é o endereço que ela devolveu ao sair.
         'cpf':          format_cpf(perms.cpf) if perms.cpf else '',
+        'birth_date':   perms.birth_date.isoformat() if perms.birth_date else None,
         'former_email': perms.former_email,
         'is_seller':    perms.is_seller,
         'is_promoter':  perms.is_promoter,
@@ -678,11 +697,15 @@ def user_create(request):
     perms_cpf.cpf = cpf
     perms_cpf.save(update_fields=['cpf'])
 
-    if 'phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data or 'show_on_site' in data:
+    if ('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data
+            or 'seller_commission_percent' in data or 'job_role' in data or 'show_on_site' in data):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
             perms.phone = (data.get('phone') or '').strip(); fields.append('phone')
+        if 'birth_date' in data:
+            perms.birth_date, _erro = _data_de_aniversario(data.get('birth_date'))
+            fields.append('birth_date')
         if 'is_seller' in data:
             perms.is_seller = bool(data.get('is_seller')); fields.append('is_seller')
         if 'is_promoter' in data:
@@ -853,7 +876,7 @@ def user_update(request, pk):
                     perms.save(update_fields=['profile'])
     else:
         get_user_permissions(user).save()
-    if (('phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
+    if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
             or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
             or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
@@ -861,6 +884,11 @@ def user_update(request, pk):
         fields = []
         if 'phone' in data:
             perms.phone = (data.get('phone') or '').strip(); fields.append('phone')
+        if 'birth_date' in data:
+            valor, erro = _data_de_aniversario(data.get('birth_date'))
+            if erro:
+                return Response({'error': erro}, status=400)
+            perms.birth_date = valor; fields.append('birth_date')
         if 'is_seller' in data:
             perms.is_seller = bool(data.get('is_seller')); fields.append('is_seller')
         if 'is_promoter' in data:

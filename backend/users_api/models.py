@@ -51,6 +51,9 @@ class UserPermissions(models.Model):
 
     # Dados de perfil
     phone      = models.CharField(max_length=30, blank=True, default='')
+    # Data de aniversário da pessoa. Fica ao lado do CPF no cadastro: os dois são
+    # dado pessoal de quem é o usuário, não configuração de acesso.
+    birth_date = models.DateField('Data de aniversário', null=True, blank=True)
     # Marca se o usuário é VENDEDOR (aparece como tag na lista e pode ser usado
     # como vendedor de contratos). Definido por quem gerencia usuários.
     is_seller  = models.BooleanField('Vendedor', default=False)
