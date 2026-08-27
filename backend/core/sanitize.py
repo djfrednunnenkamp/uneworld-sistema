@@ -5,7 +5,11 @@ O frontend usa um editor rico e precisa manter formatação básica (negrito,
 listas, títulos, links), então texto puro não basta. Em vez disso, aplicamos uma
 ALLOWLIST restrita com bleach ANTES de salvar: o que chega ao banco (e depois ao
 PDF/preview) já está limpo. Bloqueia <script>, handlers on*, <iframe>/<object>/
-<embed>/<style>, atributo style e URLs javascript:."""
+<embed>/<style> e URLs javascript:. O atributo `style` passa, mas SÓ com cor de
+texto e cor de fundo (ver `EstiloSeguro`) — é o que a barra de seleção e o
+marca-texto gravam, e sem isso a cor escolhida sumia ao salvar."""
+import re
+
 import bleach
 
 # Só tags de formatação — nada que carregue/execute recurso.
@@ -13,13 +17,51 @@ ALLOWED_TAGS = [
     'p', 'br', 'div', 'span', 'strong', 'b', 'em', 'i', 'u', 's', 'strike',
     'ul', 'ol', 'li', 'blockquote', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr', 'sub', 'sup', 'pre', 'code',
+    'mark',
 ]
 
-# Atributos mínimos. Sem 'style' (bloqueia CSS perigoso) e sem 'on*' (handlers).
+# Atributos mínimos. Sem 'on*' (handlers). O 'style' entra filtrado pelo
+# EstiloSeguro — cor e fundo, nada mais.
 ALLOWED_ATTRS = {
-    '*': ['class'],
+    '*': ['class', 'style'],
     'a': ['href', 'title'],
 }
+
+
+class EstiloSeguro:
+    """Filtro de CSS embutido: passa só `color` e `background-color`.
+
+    O editor grava a cor do texto e o marca-texto como `style` no <span>; sem
+    isto o bleach descartava o atributo inteiro e a cor sumia na hora de salvar
+    — o usuário pintava, gravava e o texto voltava ao normal.
+
+    Nada de `url(...)`, `expression(...)`, `image-set(...)` ou qualquer valor
+    fora do formato de cor: o valor tem de ser hexadecimal, rgb/rgba, hsl/hsla
+    ou um nome de cor. É allowlist dos dois lados (propriedade E valor), então
+    propriedade nova só entra aqui de propósito.
+
+    A interface (`sanitize_css`) é a que o bleach espera de um `css_sanitizer`.
+    """
+
+    PROPRIEDADES = ('color', 'background-color')
+    VALOR = re.compile(
+        r'^(#[0-9a-fA-F]{3,8}'
+        r'|rgba?\([\d\s.,%]+\)'
+        r'|hsla?\([\d\s.,%deg]+\)'
+        r'|[a-zA-Z]{3,20})$'
+    )
+
+    def sanitize_css(self, style):
+        limpo = []
+        for parte in (style or '').split(';'):
+            prop, sep, valor = parte.partition(':')
+            if not sep:
+                continue
+            prop = prop.strip().lower()
+            valor = valor.strip().rstrip('!important').strip()
+            if prop in self.PROPRIEDADES and self.VALOR.match(valor):
+                limpo.append(f'{prop}: {valor}')
+        return '; '.join(limpo)
 
 # Só protocolos seguros em href — remove javascript:, data:, etc.
 ALLOWED_PROTOCOLS = ['http', 'https', 'mailto', 'tel']
@@ -37,6 +79,7 @@ def sanitize_html(html):
         protocols=ALLOWED_PROTOCOLS,
         strip=True,
         strip_comments=True,
+        css_sanitizer=EstiloSeguro(),
     )
 
 
