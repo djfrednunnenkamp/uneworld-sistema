@@ -58,3 +58,37 @@ class EstiloDoTextoTest(SimpleTestCase):
         limpo = sanitize_html('<script>alert(1)</script><p onclick="mau()">ok</p>')
         self.assertNotIn('<script', limpo)
         self.assertNotIn('onclick', limpo)
+
+    def test_alinhamento_sobrevive(self):
+        # Centralizar um parágrafo é `text-align` — sem isto o texto voltava
+        # para a esquerda ao salvar, e ninguém ligava uma coisa à outra.
+        for valor in ('left', 'center', 'right', 'justify'):
+            limpo = sanitize_html(f'<p style="text-align: {valor}">x</p>')
+            self.assertIn(f'text-align: {valor}', limpo)
+
+    def test_recuo_sobrevive(self):
+        limpo = sanitize_html('<p style="margin-left: 40px">x</p>')
+        self.assertIn('margin-left: 40px', limpo)
+
+    def test_alinhamento_estranho_cai(self):
+        # Allowlist dos dois lados: valor fora da lista não entra.
+        for mau in ('url(x)', 'inherit; position: fixed', '-webkit-center'):
+            limpo = sanitize_html(f'<p style="text-align: {mau}">x</p>')
+            self.assertNotIn('text-align', limpo)
+
+    def test_important_nao_come_o_fim_do_valor(self):
+        # O `!important` sai por token. Tirando letra por letra, "center" virava
+        # "cente" e "14pt" virava "14p" — os dois descartados sem aviso.
+        self.assertIn('text-align: center', sanitize_html('<p style="text-align: center !important">x</p>'))
+        self.assertIn('font-size: 14pt', sanitize_html('<span style="font-size: 14pt">x</span>'))
+        self.assertIn('color: red', sanitize_html('<span style="color: red!important">x</span>'))
+
+    def test_recuo_em_atalho_de_margem(self):
+        # O navegador grava o recuo como atalho no <blockquote>.
+        limpo = sanitize_html('<blockquote style="margin: 0 0 0 40px; border: none">x</blockquote>')
+        self.assertIn('margin: 0 0 0 40px', limpo)
+        self.assertNotIn('border', limpo)
+
+    def test_margem_estranha_cai(self):
+        for mau in ('auto', 'calc(100% - 2px)', '0 0 0 url(x)'):
+            self.assertNotIn('margin', sanitize_html(f'<p style="margin: {mau}">x</p>'))

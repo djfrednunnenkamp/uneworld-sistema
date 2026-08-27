@@ -54,13 +54,32 @@ class EstiloSeguro:
     TAMANHO = re.compile(r'^\d{1,4}(\.\d{1,3})?(px|pt|em|rem|%)$')
     # Família: nomes de fonte, aspas e vírgulas. Um `url(` não passa por aqui.
     FAMILIA = re.compile(r'^[\w\s,\'"\-]{1,120}$')
+    # Alinhamento e recuo: o que os botões da barra gravam, e só isso.
+    ALINHAMENTO = re.compile(r'^(left|right|center|justify|start|end)$')
+    # Margem: o recuo do navegador sai como atalho ("0 0 0 40px"). Até quatro
+    # valores, cada um zero ou um comprimento — nada de `auto`, `calc()`, `var()`.
+    _MEDIDA = r'(0|\d{1,4}(\.\d{1,3})?(px|pt|em|rem|%))'
+    MARGEM = re.compile(rf'^{_MEDIDA}( {_MEDIDA}){{0,3}}$')
 
     PROPRIEDADES = {
         'color': COR,
         'background-color': COR,
         'font-size': TAMANHO,
         'font-family': FAMILIA,
+        'text-align': ALINHAMENTO,
+        # O recuo do texto é margem à esquerda (é o que o navegador grava ao
+        # aumentar/diminuir recuo). Sem ela, centralizar e recuar funcionavam na
+        # tela e voltavam ao normal ao salvar.
+        'margin': MARGEM,
+        'margin-left': TAMANHO,
+        'padding-left': TAMANHO,
     }
+
+    # `!important` no fim do valor sai antes da comparação. Tem de ser por
+    # TOKEN: `rstrip('!important')` tira letra por letra e comia o fim de
+    # qualquer valor terminado nelas — `text-align: center` virava "cente" e
+    # `font-size: 14pt` virava "14p", os dois descartados por não casarem.
+    IMPORTANTE = re.compile(r'\s*!\s*important\s*$', re.I)
 
     def sanitize_css(self, style):
         limpo = []
@@ -69,7 +88,7 @@ class EstiloSeguro:
             if not sep:
                 continue
             prop = prop.strip().lower()
-            valor = valor.strip().rstrip('!important').strip()
+            valor = self.IMPORTANTE.sub('', valor.strip()).strip()
             regra = self.PROPRIEDADES.get(prop)
             if regra and regra.match(valor):
                 limpo.append(f'{prop}: {valor}')
