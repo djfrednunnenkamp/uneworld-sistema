@@ -826,6 +826,23 @@ class SystemSettings(models.Model):
     color_primary   = models.CharField('Cor principal', max_length=9, blank=True, default='')
     color_secondary = models.CharField('Cor secundária', max_length=9, blank=True, default='')
 
+    # ── Padrão de formatação do texto dos roteiros ───────────────────────────
+    # Como o texto do roteiro (dia a dia, informações, observações) se apresenta
+    # por padrão: a fonte, o corpo, o alinhamento e a entrelinha. Vale para o
+    # editor, para a prévia e para tudo o que é escrito ali — sem nada gravado
+    # em cada parágrafo, então mudar aqui muda o passado junto.
+    #
+    # Continua dando para mudar uma palavra dentro do roteiro (cor, tamanho,
+    # negrito): o que se define aqui é o PONTO DE PARTIDA, não uma trava.
+    text_font_family = models.CharField('Fonte padrão do texto', max_length=120, blank=True, default='')
+    text_font_size   = models.PositiveSmallIntegerField('Corpo do texto (px)', default=15)
+    TEXT_ALIGN_CHOICES = [('left', 'À esquerda'), ('justify', 'Justificado'),
+                          ('center', 'Centralizado'), ('right', 'À direita')]
+    text_align       = models.CharField('Alinhamento padrão', max_length=8, choices=TEXT_ALIGN_CHOICES, default='left')
+    # Entrelinha em CENTÉSIMOS (160 = 1,6) — inteiro evita o arredondamento de
+    # decimal viajando entre banco, JSON e CSS.
+    text_line_height = models.PositiveSmallIntegerField('Entrelinha (×100)', default=160)
+
     class Meta:
         verbose_name = 'Configurações do sistema'
         verbose_name_plural = 'Configurações do sistema'

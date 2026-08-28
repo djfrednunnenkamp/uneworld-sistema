@@ -2530,7 +2530,16 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
         model  = SystemSettings
         fields = ['deadline_notification_emails', 'list_notification_users', 'list_notification_users_data',
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
-                  'passenger_address_required']
+                  'passenger_address_required',
+                  'text_font_family', 'text_font_size', 'text_align', 'text_line_height']
+
+    def validate_text_font_size(self, v):
+        # Corpo de texto fora disto não é escolha, é engano (e o editor fica
+        # impossível de usar).
+        return max(9, min(int(v or 15), 32))
+
+    def validate_text_line_height(self, v):
+        return max(100, min(int(v or 160), 300))
 
 @api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
@@ -2552,8 +2561,13 @@ def system_settings(request):
         # `passenger_address_required` entra aqui porque QUEM CADASTRA passageiro
         # precisa dela para saber se cobra o endereço — e cadastrar passageiro
         # não é privilégio de admin.
+        # O padrão de formatação também vem para todo mundo: quem ESCREVE no
+        # roteiro precisa ver o texto com a cara que ele vai ter, e isso não é
+        # privilégio de admin (mudar o padrão, sim — o PATCH continua fechado).
         data = {k: data.get(k) for k in ('a_vista_discount_mode', 'a_vista_discount_value',
-                                         'a_vista_payment_method', 'passenger_address_required')}
+                                         'a_vista_payment_method', 'passenger_address_required',
+                                         'text_font_family', 'text_font_size', 'text_align',
+                                         'text_line_height')}
     return Response(data)
 
 

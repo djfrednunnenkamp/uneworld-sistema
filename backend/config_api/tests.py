@@ -11,7 +11,7 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APITestCase
 
 from users_api.models import UserPermissions
-from .models import ConfigExchangeRate, ConfigPaymentPlan
+from .models import ConfigExchangeRate, ConfigPaymentPlan, SystemSettings
 from . import exchange_runner
 from .exchange_runner import safe_get
 from .exchange_service import fetch_from_url
@@ -307,3 +307,49 @@ class FormasDePagamentoAceitasTest(TestCase):
         p.refresh_from_db()
         self.assertEqual(p.payment_methods, [])
         self.assertEqual(p.payment_method, '')
+
+
+class PadraoDeTextoTest(TestCase):
+    """O padrão de formatação do texto dos roteiros.
+
+    Fonte, corpo, alinhamento e entrelinha em UM lugar. Não fica gravado no
+    texto — é CSS aplicado na tela —, então mudar o padrão muda também o que já
+    estava escrito, e destacar uma palavra dentro do roteiro continua ganhando
+    dele.
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser('chefe', 'chefe@x.com', 'x')
+        self.comum = User.objects.create_user('vendedor', 'v@x.com', 'x')
+
+    def test_nasce_com_um_padrao_utilizavel(self):
+        s = SystemSettings.get()
+        self.assertEqual(s.text_font_size, 15)
+        self.assertEqual(s.text_align, 'left')
+        self.assertEqual(s.text_line_height, 160)
+        self.assertEqual(s.text_font_family, '')   # vazio = fonte do sistema
+
+    def test_corpo_e_entrelinha_ficam_dentro_do_utilizável(self):
+        self.client.force_login(self.admin)
+        r = self.client.patch('/api/config/system-settings/',
+                              data={'text_font_size': 99, 'text_line_height': 9},
+                              content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        # Corpo 99px ou entrelinha 0,09 não é escolha, é engano — e deixa o
+        # editor impossível de usar.
+        self.assertEqual(r.json()['text_font_size'], 32)
+        self.assertEqual(r.json()['text_line_height'], 100)
+
+    def test_quem_escreve_lê_o_padrão_mesmo_sem_ser_admin(self):
+        """A tela precisa mostrar o texto com a cara que ele vai ter."""
+        self.client.force_login(self.comum)
+        dados = self.client.get('/api/config/system-settings/').json()
+        for campo in ('text_font_family', 'text_font_size', 'text_align', 'text_line_height'):
+            self.assertIn(campo, dados)
+
+    def test_mudar_o_padrão_continua_sendo_de_admin(self):
+        self.client.force_login(self.comum)
+        r = self.client.patch('/api/config/system-settings/', data={'text_align': 'justify'},
+                              content_type='application/json')
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(SystemSettings.get().text_align, 'left')
