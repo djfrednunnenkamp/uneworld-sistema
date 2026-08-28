@@ -157,6 +157,7 @@ PERMISSION_FIELDS = [
     'users_delete',
     'users_manage_permissions',
     'users_set_password',
+    'users_export',
     'users_view_logs',
     'users_storage_view',
     'users_storage_limit',

@@ -274,6 +274,10 @@ class UserPermissions(models.Model):
     users_delete             = models.BooleanField(default=False)
     users_manage_permissions = models.BooleanField(default=False)
     users_set_password       = models.BooleanField(default=False)
+    # Exportar a lista (PDF/CSV/texto). Separada de `users_view` de propósito:
+    # ver na tela e LEVAR PARA FORA (CPF, aniversário, telefone num arquivo) são
+    # coisas diferentes, e nem todo mundo que consulta precisa poder tirar cópia.
+    users_export             = models.BooleanField(default=False)
     users_view_logs          = models.BooleanField(default=False)
     users_storage_view       = models.BooleanField(default=False)   # ver o uso de armazenamento (Meus Documentos) de um usuário
     users_storage_limit      = models.BooleanField(default=False)   # definir/limpar o limite de armazenamento de um usuário

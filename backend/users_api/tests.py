@@ -15,6 +15,7 @@ from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from .models import UserPermissions
+from .permissions import PERMISSION_FIELDS, get_user_permissions
 
 ADMIN_PW = 'actorpw12345'
 
@@ -785,3 +786,27 @@ class CpfEhCampoFixoTest(APITestCase):
                               {'first_name': 'Nome', 'cpf': self.CPF_B}, format='json')
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data['cpf'], self.CPF_B)
+
+
+class ExportarPermissaoTest(APITestCase):
+    """A permissão de exportar existe e começa DESLIGADA.
+
+    Exportar leva CPF, aniversário e telefone para fora do sistema; quem só
+    consulta a lista não passa a poder tirar cópia dela de graça — nem os
+    usuários que já existiam quando a permissão foi criada.
+    """
+
+    def test_campo_existe_e_comeca_desligado(self):
+        u = User.objects.create_user('exportador', 'e@x.com', 'x')
+        perms = get_user_permissions(u)
+        self.assertFalse(perms.users_export)
+        self.assertIn('users_export', PERMISSION_FIELDS)
+
+    def test_ver_a_lista_nao_da_direito_de_exportar(self):
+        u = User.objects.create_user('so_ve', 'v@x.com', 'x')
+        perms = get_user_permissions(u)
+        perms.users_view = True
+        perms.save(update_fields=['users_view'])
+        perms.refresh_from_db()
+        self.assertTrue(perms.users_view)
+        self.assertFalse(perms.users_export)
