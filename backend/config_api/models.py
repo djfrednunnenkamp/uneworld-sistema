@@ -77,9 +77,19 @@ class ConfigLanguage(models.Model):
 
 class ConfigCountry(models.Model):
     name      = models.CharField('Nome', max_length=100, unique=True)
+    # Nome sem acento e em minúsculas, para a busca casar "mexico" com "México".
+    # A cidade já tinha o dela; o país e o estado não, e por isso procurar
+    # "porto portugal" não achava nada — o termo do país batia numa coluna
+    # acentuada. Ver CityViewSet.
+    name_ascii = models.CharField(max_length=100, blank=True, default='', db_index=True)
     code      = models.CharField('Código ISO', max_length=10, blank=True)
     continent = models.ForeignKey('ConfigContinent', null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='countries', verbose_name='Continente')
+
+    def save(self, *args, **kwargs):
+        from .textsearch import normalize_text
+        self.name_ascii = normalize_text(self.name)
+        super().save(*args, **kwargs)
 
     class Meta:
         ordering = ['name']
@@ -92,7 +102,13 @@ class ConfigCountry(models.Model):
 class ConfigState(models.Model):
     country = models.ForeignKey(ConfigCountry, on_delete=models.CASCADE, related_name='states')
     name    = models.CharField('Nome', max_length=100)
+    name_ascii = models.CharField(max_length=100, blank=True, default='', db_index=True)
     code    = models.CharField('Código', max_length=20, blank=True)
+
+    def save(self, *args, **kwargs):
+        from .textsearch import normalize_text
+        self.name_ascii = normalize_text(self.name)
+        super().save(*args, **kwargs)
 
     class Meta:
         ordering = ['name']
@@ -842,6 +858,12 @@ class SystemSettings(models.Model):
     # Entrelinha em CENTÉSIMOS (160 = 1,6) — inteiro evita o arredondamento de
     # decimal viajando entre banco, JSON e CSS.
     text_line_height = models.PositiveSmallIntegerField('Entrelinha (×100)', default=160)
+    # Cor da letra e marca-texto padrão (hex, ex.: '#1f2937'). VAZIO é o normal
+    # e quer dizer "acompanha o tema": no claro o texto sai escuro, no escuro
+    # sai claro. Escolher uma cor fixa aqui vale nos dois temas — é o preço de
+    # querer uma cor específica, e por isso o padrão de fábrica é vazio.
+    text_color     = models.CharField('Cor padrão da letra', max_length=9, blank=True, default='')
+    text_highlight = models.CharField('Marca-texto padrão', max_length=9, blank=True, default='')
 
     class Meta:
         verbose_name = 'Configurações do sistema'

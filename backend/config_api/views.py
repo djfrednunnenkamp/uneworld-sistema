@@ -1998,7 +1998,6 @@ class CityViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from django.db.models import Case, When, Value, IntegerField
-        from .textsearch import normalize_text
         state_id = self.request.query_params.get('state_id')
         # `prefer`/`country_ids`: países a PRIORIZAR no ranking (não filtram — cidades
         # deles aparecem primeiro, mas outras cidades continuam pesquisáveis). Sem
@@ -2012,24 +2011,73 @@ class CityViewSet(viewsets.ModelViewSet):
 
         if q:
             from django.db.models import Q
-            nq = normalize_text(q)
-            # casa pelo nome normalizado OU por apelido PT (ex.: 'cidade do méxico').
-            qs = base.filter(Q(name_ascii__icontains=nq) | Q(aliases__icontains=nq))
+            from .textsearch import search_terms
+
+            # Busca por PEDAÇOS. Quem procura escreve o que sabe, na ordem que
+            # lembra: "Porto Portugal", "Porto, Portugal", "porto pt". Comparando a
+            # frase inteira com o nome da cidade, nada disso achava Porto — só
+            # "porto" sozinho achava. Agora cada pedaço é procurado por conta
+            # própria, e ele pode ser a cidade, o estado ou o país.
+            termos = search_terms(q)
+            if not termos:
+                return base.order_by('name')[:200]
+
+            def onde(t):
+                """Um termo pode ser a cidade, o apelido dela, o estado (nome ou
+                sigla) ou o país (nome ou sigla) — quem digita não separa."""
+                return (Q(name_ascii__icontains=t) | Q(aliases__icontains=t)
+                        | Q(state__name_ascii__icontains=t) | Q(state__code__iexact=t)
+                        | Q(state__country__name_ascii__icontains=t)
+                        | Q(state__country__code__iexact=t))
+
+            def buscar(lista):
+                # TODOS os termos precisam bater em alguma coisa: "porto portugal"
+                # não pode devolver Porto Alegre nem Lisboa.
+                achados = base
+                for t in lista:
+                    achados = achados.filter(onde(t))
+                return achados
+
+            qs = buscar(termos)
+            # Termo demais (um endereço colado inteiro, por exemplo) não pode
+            # zerar a busca: nesse caso vale o primeiro pedaço, que é a cidade.
+            if len(termos) > 1 and not qs.exists():
+                qs = buscar(termos[:1])
+
+            principal = termos[0]
+            # As frases que o começo da busca pode formar, da maior para a menor:
+            # "sao paulo brasil" → ['sao paulo brasil', 'sao paulo', 'sao']. Sem
+            # isso, procurar "são paulo brasil" trazia São Bento do Sapucaí na
+            # frente — casava 'sao' e 'paulo' em pedaços soltos do nome.
+            frases = [' '.join(termos[:k]) for k in range(len(termos), 0, -1)]
+            comeca = Q()
+            for f in frases:
+                comeca |= Q(name_ascii__startswith=f) | Q(aliases__startswith=f)
+
             order = []
             if prefer_ids:   # cidades dos países selecionados vêm primeiro
                 qs = qs.annotate(_pref=Case(
                     When(state__country_id__in=prefer_ids, then=Value(0)),
                     default=Value(1), output_field=IntegerField()))
                 order.append('_pref')
-            # cidade famosa reconhecida pelo apelido PT (ex.: 'roma'→Roma/Itália)
-            # aparece antes de homônimas; depois quem COMEÇA com o termo; depois nome.
+            # A cidade em si ganha de quem só casou pelo estado/país: procurando
+            # "porto portugal", Porto vem antes de Lisboa/Portugal. Depois o
+            # apelido em português (ex.: 'roma'→Roma/Itália), depois quem COMEÇA
+            # com o termo, depois o nome.
             qs = qs.annotate(
-                _alias=Case(When(aliases__icontains=nq, then=Value(0)),
+                # O nome é exatamente o que se procurou ("são paulo" → São Paulo).
+                _exato=Case(When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
-                _rank=Case(When(name_ascii__startswith=nq, then=Value(0)),
+                _cidade=Case(When(Q(name_ascii__icontains=principal) | Q(aliases__icontains=principal),
+                                  then=Value(0)),
+                             default=Value(1), output_field=IntegerField()),
+                _alias=Case(When(aliases__icontains=principal, then=Value(0)),
+                            default=Value(1), output_field=IntegerField()),
+                _rank=Case(When(comeca, then=Value(0)),
                            default=Value(1), output_field=IntegerField()))
-            order += ['_alias', '_rank', 'name']
-            return qs.order_by(*order)[:200]
+            order += ['_exato', '_cidade', '_alias', '_rank', 'name']
+            # `distinct`: casar por estado E por país pode repetir a linha na junção.
+            return qs.order_by(*order).distinct()[:200]
 
         # Sem busca: se há países preferidos, mostra as cidades deles; senão amostra.
         if prefer_ids:
@@ -2531,7 +2579,8 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
         fields = ['deadline_notification_emails', 'list_notification_users', 'list_notification_users_data',
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
                   'passenger_address_required',
-                  'text_font_family', 'text_font_size', 'text_align', 'text_line_height']
+                  'text_font_family', 'text_font_size', 'text_align', 'text_line_height',
+                  'text_color', 'text_highlight']
 
     def validate_text_font_size(self, v):
         # Corpo de texto fora disto não é escolha, é engano (e o editor fica
@@ -2540,6 +2589,23 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
 
     def validate_text_line_height(self, v):
         return max(100, min(int(v or 160), 300))
+
+    # As duas cores só aceitam hexadecimal (ou vazio, que é "sem cor"): o valor
+    # vai direto para uma variável de CSS, então texto solto aqui viraria estilo
+    # quebrado na tela de todo mundo.
+    def _cor(self, v):
+        v = (v or '').strip()
+        if not v:
+            return ''
+        if not re.fullmatch(r'#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})', v):
+            raise serializers.ValidationError('Cor inválida — use hexadecimal, como #1f2937.')
+        return v.lower()
+
+    def validate_text_color(self, v):
+        return self._cor(v)
+
+    def validate_text_highlight(self, v):
+        return self._cor(v)
 
 @api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
@@ -2567,7 +2633,7 @@ def system_settings(request):
         data = {k: data.get(k) for k in ('a_vista_discount_mode', 'a_vista_discount_value',
                                          'a_vista_payment_method', 'passenger_address_required',
                                          'text_font_family', 'text_font_size', 'text_align',
-                                         'text_line_height')}
+                                         'text_line_height', 'text_color', 'text_highlight')}
     return Response(data)
 
 
