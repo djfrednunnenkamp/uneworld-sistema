@@ -350,6 +350,17 @@ def _item_gross(it):
     return v
 
 
+def _tax_label(it):
+    """Como a taxa do custo se apresenta na conta a pagar: nome e quanto."""
+    tv = _d(it.tax_value)
+    if not tv:
+        return ''
+    nome = (getattr(it, 'tax_name', '') or '').strip()
+    quanto = (f'{tv.normalize():f}%'.replace('.', ',') if it.tax_kind == 'percent'
+              else f'{(it.currency or "").upper()} {tv:.2f}'.strip())
+    return f'{nome} · {quanto}' if nome else quanto
+
+
 def payables_rows(user, f):
     clear_rate_cache()             # cotação lida fresca a cada requisição (nunca stale)
     scope = agency_scope_ids(user)
@@ -385,6 +396,9 @@ def payables_rows(user, f):
                 'itinerary': it.itinerary.name if it.itinerary_id else None,
                 'trip_start': str(it.itinerary.start_date) if (it.itinerary_id and it.itinerary.start_date) else None,
                 'description': it.description, 'category': it.category, 'supplier': it.supplier or '',
+                # A taxa embutida no valor, por extenso: quem paga a conta vê
+                # "IOF · 4%" em vez de um total sem explicação.
+                'tax_label': _tax_label(it),
                 'due_date': due, 'percent': str(pct), 'note': p.get('note') or '',
                 'currency': cur, 'amount': str(amt), 'amount_brl': (str(amt_brl) if amt_brl is not None else None),
                 'has_rate': amt_brl is not None, 'status': st,

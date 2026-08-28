@@ -1051,7 +1051,7 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
                   'is_fee', 'fee_capacities',
                   'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
                   'flight_segment', 'flight_segment_name', 'flight_class', 'flight_class_name',
-                  'tax_kind', 'tax_value',
+                  'tax_kind', 'tax_value', 'tax_name',
                   'payment_method', 'due_date', 'payment_schedule',
                   'included_in_price', 'is_active', 'order', 'notes']
 

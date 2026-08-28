@@ -160,7 +160,12 @@ def _item_calc(item, base_cur, rates):
     sign = f'{cur} ' if cur != base_cur else ''
     memory.append(f'Valor bruto: {sign}{q2(supplier)}')
     if tax:
-        label = f'Taxa fixa: {sign}{q2(tax)}' if item.tax_kind == 'fixed' else f'Taxa ({q2(tax_val)}%): {sign}{q2(tax)}'
+        # O nome da taxa entra na memória de cálculo: "Taxa IOF (4%)" diz o que
+        # "Taxa (4%)" não dizia.
+        nome = (getattr(item, 'tax_name', '') or '').strip()
+        titulo = f'Taxa {nome}' if nome else 'Taxa'
+        label = (f'{titulo} fixa: {sign}{q2(tax)}' if item.tax_kind == 'fixed'
+                 else f'{titulo} ({q2(tax_val)}%): {sign}{q2(tax)}')
         memory.append(label)
     memory.append(f'Custo final: {sign}{q2(final_item)}')
     if cur != base_cur:

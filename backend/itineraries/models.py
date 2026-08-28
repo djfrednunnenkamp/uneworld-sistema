@@ -1128,6 +1128,10 @@ class ItineraryCostItem(models.Model):
     # Taxa única: percentual (sobre o valor do item) OU valor fixo (na moeda do item).
     tax_kind     = models.CharField('Tipo da taxa', max_length=8, choices=TAX_KIND_CHOICES, default='percent')
     tax_value    = models.DecimalField('Taxa (valor)', max_digits=18, decimal_places=6, default=0)
+    # COMO SE CHAMA essa taxa (IOF, ISS, taxa de serviço…). Sem isso, quem olha
+    # depois — o financeiro, principalmente — vê "4%" sem saber 4% de quê, e a
+    # única saída era abrir o custo e adivinhar pela descrição.
+    tax_name     = models.CharField('Nome da taxa', max_length=60, blank=True, default='')
 
     payment_method = models.CharField('Forma de pagamento', max_length=100, blank=True, default='')
     due_date     = models.DateField('Vencimento', null=True, blank=True)
