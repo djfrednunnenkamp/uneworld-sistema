@@ -7,11 +7,11 @@ from decimal import Decimal
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APITestCase
 
 from users_api.models import UserPermissions
-from .models import ConfigExchangeRate
+from .models import ConfigExchangeRate, ConfigPaymentPlan
 from . import exchange_runner
 from .exchange_runner import safe_get
 from .exchange_service import fetch_from_url
@@ -259,3 +259,51 @@ class DocModelConfigTest(APITestCase):
     def test_no_permission_cannot_read_admin_list(self):
         self.client.force_authenticate(self.nobody)
         self.assertEqual(self.client.get('/api/config/doc-models/').status_code, 403)
+
+
+class FormasDePagamentoAceitasTest(TestCase):
+    """Um modelo de pagamento pode aceitar VÁRIAS formas.
+
+    Antes era uma só, e oferecer "boleto ou Pix" obrigava a duplicar o modelo
+    inteiro — mesma entrada, mesmas parcelas, só a palavra mudando. Agora ele
+    guarda a lista; o campo antigo continua existindo como a PRINCIPAL (a
+    primeira), que é o que o contrato aplica e o que os textos antigos leem.
+    """
+
+    def test_lista_manda_e_o_campo_antigo_e_a_primeira(self):
+        p = ConfigPaymentPlan.objects.create(
+            name='Entrada + 10x', payment_methods=['Boleto', 'Pix', 'Cartão de crédito'])
+        p.refresh_from_db()
+        self.assertEqual(p.payment_method, 'Boleto')
+        self.assertEqual(p.payment_methods, ['Boleto', 'Pix', 'Cartão de crédito'])
+
+    def test_quem_grava_so_o_campo_antigo_ganha_a_lista(self):
+        """Cliente velho, importação de planilha, código que não conhece a lista."""
+        p = ConfigPaymentPlan.objects.create(name='Só cartão', payment_method='Cartão de crédito')
+        p.refresh_from_db()
+        self.assertEqual(p.payment_methods, ['Cartão de crédito'])
+
+    def test_lista_sai_limpa_e_manda_na_ordem(self):
+        p = ConfigPaymentPlan.objects.create(
+            name='Bagunçado', payment_method='Pix',
+            payment_methods=['  Boleto ', 'boleto', '', 'Pix'])
+        p.refresh_from_db()
+        # Sem vazio e sem repetido (nem com outra caixa). E quem manda na ordem é
+        # a LISTA: o campo antigo passa a ser a primeira dela, não o contrário —
+        # senão salvar o modelo mudaria a ordem que a pessoa escolheu na tela.
+        self.assertEqual(p.payment_methods, ['Boleto', 'Pix'])
+        self.assertEqual(p.payment_method, 'Boleto')
+
+    def test_entrada_tem_a_lista_dela(self):
+        p = ConfigPaymentPlan.objects.create(
+            name='Entrada no Pix', has_down_payment=True,
+            down_payment_methods=['Pix', 'Dinheiro'], payment_methods=['Cartão de crédito'])
+        p.refresh_from_db()
+        self.assertEqual(p.down_payment_method, 'Pix')
+        self.assertEqual(p.payment_method, 'Cartão de crédito')
+
+    def test_sem_forma_nenhuma_fica_vazio(self):
+        p = ConfigPaymentPlan.objects.create(name='Sem forma')
+        p.refresh_from_db()
+        self.assertEqual(p.payment_methods, [])
+        self.assertEqual(p.payment_method, '')

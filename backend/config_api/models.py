@@ -163,12 +163,22 @@ class ConfigPaymentPlan(models.Model):
     down_payment_mode    = models.CharField('Tipo da entrada', max_length=10, choices=DOWN_PAYMENT_MODE_CHOICES, default='percent')
     # Interpretado conforme down_payment_mode: 'percent' → % do total; 'valor' → R$.
     down_payment_value   = models.DecimalField('Entrada (valor ou %)', max_digits=12, decimal_places=2, default=0)
+    # UMA forma (a principal) e a LISTA das aceitas. O modelo diz o que a
+    # operadora aceita — "entrada no Pix ou no boleto" —, e quem fecha o contrato
+    # escolhe uma. Antes disso, oferecer duas formas obrigava a duplicar o modelo
+    # inteiro só para trocar a palavra.
+    #
+    # O campo antigo continua sendo a PRIMEIRA da lista (`save` mantém os dois em
+    # dia): tudo o que já lia `down_payment_method` — contrato, revisão, lâmina —
+    # continua lendo, sem saber que agora há uma lista.
     down_payment_method  = models.CharField('Forma de pagamento da entrada', max_length=100, blank=True)
+    down_payment_methods = models.JSONField('Formas aceitas na entrada', default=list, blank=True)
     # Passo de arredondamento (em R$) aplicado ao valor da entrada quando o modelo
     # vira contrato. Ex.: 0.01 = centavos (2 casas), 1 = real inteiro, 10, 100…
     down_payment_rounding = models.DecimalField('Arredondamento da entrada (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
     installments_count   = models.PositiveSmallIntegerField('Nº de parcelas', default=0)
     payment_method       = models.CharField('Forma de pagamento', max_length=100, blank=True)
+    payment_methods      = models.JSONField('Formas aceitas nas parcelas', default=list, blank=True)
     # Passo de arredondamento (em R$) aplicado ao valor de CADA parcela.
     installment_rounding = models.DecimalField('Arredondamento das parcelas (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
     # Juros por FAIXA de nº de parcelas. Lista de {up_to, rate}: aplica `rate`% ao
@@ -189,6 +199,31 @@ class ConfigPaymentPlan(models.Model):
 
     def __str__(self):
         return self.name
+
+    @staticmethod
+    def _formas(lista, principal):
+        """Lista limpa (sem vazio, sem repetido, na ordem escolhida) começando
+        pela principal — é ela que os lugares antigos leem."""
+        nomes = [str(x).strip() for x in (lista or []) if str(x).strip()]
+        if principal and principal.strip() and principal.strip() not in nomes:
+            nomes.insert(0, principal.strip())
+        vistos, limpa = set(), []
+        for n in nomes:
+            if n.lower() not in vistos:
+                vistos.add(n.lower())
+                limpa.append(n)
+        return limpa
+
+    def save(self, *args, **kwargs):
+        # Os dois lados sempre em dia: a lista manda, e o campo antigo é a
+        # primeira dela. Quem gravar só o campo antigo (cliente velho, importação
+        # de CSV) ganha a lista com um item.
+        for lista_campo, campo in (('payment_methods', 'payment_method'),
+                                   ('down_payment_methods', 'down_payment_method')):
+            formas = self._formas(getattr(self, lista_campo, None), getattr(self, campo, ''))
+            setattr(self, lista_campo, formas)
+            setattr(self, campo, formas[0] if formas else '')
+        super().save(*args, **kwargs)
 
 
 class ConfigExchangeRate(models.Model):
