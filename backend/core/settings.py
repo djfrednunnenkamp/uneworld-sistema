@@ -522,8 +522,67 @@ CORS_EXPOSE_HEADERS = ['Content-Disposition']
 
 CSRF_TRUSTED_ORIGINS = config(
     'CSRF_TRUSTED_ORIGINS',
-    default='http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://192.168.1.55:5173,http://192.168.1.55:8000'
+    default='http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000'
 ).split(',')
+
+
+def _enderecos_desta_maquina():
+    """Os IPv4 desta máquina na rede local.
+
+    Em desenvolvimento, outro computador do escritório abre o sistema pelo IP
+    desta máquina (http://192.168.x.x:5173). Aí o navegador manda
+    `Origin: http://192.168.x.x:5173`, o proxy do Vite reescreve o Host para
+    `localhost:8000`, e o Django vê origem e host diferentes: toda GRAVAÇÃO cai
+    em 403 de CSRF. A tela abre, e nada salva.
+
+    O endereço vivia escrito à mão no `.env`; quando o roteador deu outro IP
+    para a máquina, tudo parou de salvar de novo — e o erro não diz isso. Aqui
+    os endereços são descobertos a cada boot, então trocar de IP não quebra
+    nada.
+    """
+    import socket
+
+    ips = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    # O IP da rota de saída — pega o da interface certa quando a máquina tem
+    # várias (Wi-Fi + docker + VPN). Não abre conexão nenhuma: UDP não conecta.
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(('10.255.255.255', 1))
+            ips.add(s.getsockname()[0])
+        finally:
+            s.close()
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if not ip.startswith('127.'))
+
+
+if DEBUG:
+    """Desenvolvimento: a máquina é o servidor da sala, não um host público.
+
+    ALLOWED_HOSTS livre e as origens desta máquina (nas portas do front, do
+    backend e do preview) confiáveis para CSRF e CORS. Em produção nada disso
+    vale — lá as listas continuam vindo do ambiente, fechadas."""
+    ALLOWED_HOSTS = ['*']
+    # O proxy do Vite manda o host original em X-Forwarded-Host (xfwd). Sem
+    # confiar nele, `build_absolute_uri` devolveria as URLs de imagem com
+    # "localhost:8000" — que no computador do colega é a máquina dele. Só em
+    # desenvolvimento: em produção quem manda esse cabeçalho é o nginx, e a
+    # configuração de lá continua como está.
+    USE_X_FORWARDED_HOST = True
+    _origens_locais = [
+        f'http://{ip}:{porta}'
+        for ip in _enderecos_desta_maquina()
+        for porta in (5173, 4173, 8000)
+    ]
+    CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*CSRF_TRUSTED_ORIGINS, *_origens_locais]))
+    # Mesmo motivo no CORS: quem abre pelo IP faz as chamadas a partir dele.
+    CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*CORS_ALLOWED_ORIGINS, *_origens_locais]))
 
 # Atrás do nginx/Cloudflare (modo "Flexible": HTTPS público, HTTP simples até o
 # servidor), o Django só sabe que a conexão original era HTTPS através deste
