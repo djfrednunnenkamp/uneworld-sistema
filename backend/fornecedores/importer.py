@@ -82,8 +82,21 @@ def parse_csv_bytes(data):
     if not text.strip():
         raise ImportError_('Arquivo vazio.')
 
-    first_line = text.split('\n', 1)[0]
-    delim = _detect_delimiter(first_line)
+    linhas = [ln for ln in text.split('\n') if ln.strip()]
+    delim = _detect_delimiter(linhas[0])
+    # O cabeçalho manda no separador — mas as LINHAS têm de se partir com ele
+    # também. Um arquivo com cabeçalho em ";" e linhas em "," passava batido: o
+    # csv devolvia uma coluna só e a linha inteira ia parar no campo Nome
+    # ("A-ROSA CRUISES,Ativo,Operadora,,ROSTOCK,..."). Melhor recusar o arquivo
+    # do que gravar 1.400 fornecedores com o nome errado.
+    amostra = linhas[1:6]
+    if amostra:
+        maior = max(len(r) for r in csv.reader(amostra, delimiter=delim))
+        do_conteudo = _detect_delimiter('\n'.join(amostra))
+        if maior == 1 and do_conteudo != delim:
+            raise ImportError_(
+                f'O cabeçalho está separado por "{delim}" e as linhas por "{do_conteudo}". '
+                'Salve o arquivo com um separador só e tente de novo.')
     reader = csv.reader(io.StringIO(text), delimiter=delim)
     try:
         header = next(reader)
