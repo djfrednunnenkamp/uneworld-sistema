@@ -26,30 +26,37 @@ ALLOW_HARD_DELETE = config('ALLOW_HARD_DELETE', default=False, cast=bool)
 # mantenha a antiga até rodar `python manage.py rotate_totp_key`:
 #   TOTP_ENCRYPTION_KEY=<nova>,<antiga>
 #
-# Em produção a ausência da chave DERRUBA o startup de propósito: subir sem ela
-# significaria ou 2FA desligado sem ninguém perceber, ou usuários com 2FA ativo
-# sem conseguir entrar. Em DEBUG, derivamos uma chave de desenvolvimento da
-# SECRET_KEY para o ambiente local funcionar sem configuração extra.
-def _totp_keys():
+# Sem a variável, o sistema NÃO deixa de subir: ele deriva uma chave da
+# SECRET_KEY e avisa (aviso `core.W900` no `manage.py check` e no log do
+# servidor). Derrubar o startup inteiro por causa dela foi o que aconteceu no
+# servidor de teste — o entrypoint roda `migrate` com `set -e`, o Django nem
+# carregava as configurações, e o container ficava reiniciando sem que nada
+# além do 2FA precisasse daquela chave.
+#
+# A chave derivada entra SEMPRE no fim da lista, mesmo quando há chave
+# configurada: assim, quem subiu sem a variável e configurou o 2FA continua
+# conseguindo entrar depois que a chave de verdade for publicada (o segredo
+# antigo ainda abre, e o `rotate_totp_key` regrava tudo com a nova).
+def _chave_derivada_da_secret_key():
+    """Última linha de defesa — determinística, para reiniciar o servidor não
+    invalidar o 2FA de ninguém."""
     import base64
     import hashlib
-    from django.core.exceptions import ImproperlyConfigured
 
+    return base64.urlsafe_b64encode(
+        hashlib.sha256(f'totp-dev:{SECRET_KEY}'.encode()).digest()).decode()
+
+
+def _totp_keys():
     bruto = config('TOTP_ENCRYPTION_KEY', default='')
     chaves = [k.strip() for k in bruto.split(',') if k.strip()]
-    if chaves:
-        return chaves
-    if DEBUG:
-        # Determinística: reiniciar o servidor de desenvolvimento não pode
-        # invalidar o 2FA que acabou de ser configurado na máquina do dev.
-        derivada = hashlib.sha256(f'totp-dev:{SECRET_KEY}'.encode()).digest()
-        return [base64.urlsafe_b64encode(derivada).decode()]
-    raise ImproperlyConfigured(
-        'TOTP_ENCRYPTION_KEY não configurada. Gere uma chave com: '
-        'python -c "from cryptography.fernet import Fernet; '
-        'print(Fernet.generate_key().decode())" e publique no .env.'
-    )
+    # A primeira cifra; as demais só decifram (ver users_api/twofa.py).
+    return [*chaves, _chave_derivada_da_secret_key()]
 
+
+# Sem chave publicada, o 2FA funciona com a derivada — mas ela morre junto com a
+# SECRET_KEY. Quem administra o servidor precisa saber disso; ver `core/checks.py`.
+TOTP_KEY_CONFIGURADA = bool(config('TOTP_ENCRYPTION_KEY', default='').strip())
 
 TOTP_ENCRYPTION_KEYS = _totp_keys()
 # Nome que o aplicativo autenticador mostra ao lado da conta.

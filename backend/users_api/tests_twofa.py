@@ -16,7 +16,8 @@ from unittest.mock import patch
 import pyotp
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import TestCase
+from django.conf import settings
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -712,3 +713,48 @@ class BloqueioNaoQuebraATelaTest(Base2FATest):
         r = self.client.get(reverse('user-list'))
         self.assertEqual(r.status_code, 403)
         self.assertTrue(r.json().get('two_factor_setup_required'))
+
+
+class ChaveDeCriptografiaTest(TestCase):
+    """A falta da chave no ambiente não pode derrubar o sistema.
+
+    Foi o que aconteceu no servidor de teste: `TOTP_ENCRYPTION_KEY` não estava
+    no `.env` (nem no `.env.example`), as configurações levantavam
+    ImproperlyConfigured, o `migrate` do entrypoint morria com `set -e` e o
+    container ficava reiniciando. O 2FA é UMA funcionalidade; ela não pode levar
+    o sistema inteiro junto.
+    """
+
+    def test_sobe_sem_a_variavel_usando_chave_derivada(self):
+        from core.settings import _chave_derivada_da_secret_key
+
+        self.assertIn(_chave_derivada_da_secret_key(), settings.TOTP_ENCRYPTION_KEYS)
+        # E cifrar/decifrar continua funcionando com ela.
+        segredo = twofa.gerar_segredo()
+        self.assertEqual(twofa.decifrar_segredo(twofa.cifrar_segredo(segredo)), segredo)
+
+    def test_segredo_de_antes_continua_abrindo_quando_a_chave_chega(self):
+        """Quem configurou o 2FA com a chave derivada não pode ficar trancado
+        para fora no dia em que o servidor ganhar a chave de verdade."""
+        from cryptography.fernet import Fernet
+        from core.settings import _chave_derivada_da_secret_key
+
+        derivada = _chave_derivada_da_secret_key()
+        with override_settings(TOTP_ENCRYPTION_KEYS=[derivada]):
+            guardado = twofa.cifrar_segredo('JBSWY3DPEHPK3PXP')
+
+        # Agora o servidor ganhou a chave publicada — ela cifra, a derivada
+        # (que fica no fim da lista) ainda decifra o que já estava gravado.
+        nova = Fernet.generate_key().decode()
+        with override_settings(TOTP_ENCRYPTION_KEYS=[nova, derivada]):
+            self.assertEqual(twofa.decifrar_segredo(guardado), 'JBSWY3DPEHPK3PXP')
+
+    def test_aviso_so_aparece_em_producao_sem_a_chave(self):
+        from core.checks import check_totp_key
+
+        with override_settings(DEBUG=False, TOTP_KEY_CONFIGURADA=False):
+            self.assertEqual([a.id for a in check_totp_key()], ['core.W900'])
+        with override_settings(DEBUG=False, TOTP_KEY_CONFIGURADA=True):
+            self.assertEqual(check_totp_key(), [])
+        with override_settings(DEBUG=True, TOTP_KEY_CONFIGURADA=False):
+            self.assertEqual(check_totp_key(), [])
