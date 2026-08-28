@@ -90,3 +90,55 @@ class ListaDeUsuariosEnxutaTest(APITestCase):
         self.assertEqual([a['id'] for a in dados['agencies']],
                          list(alvo.agency_memberships.values_list('agency_id', flat=True)))
         self.assertTrue(dados['agencies'][0]['name'])
+
+
+class ListaEmUmaConsultaTest(APITestCase):
+    """A listagem lê as permissões de TODO MUNDO de uma vez.
+
+    Perguntando por usuário, o Django montava um objeto de 465 colunas
+    booleanas por linha — mais de um segundo de processador com a lista cheia,
+    e nada disso é banco. O teste trava as duas coisas que fazem a diferença:
+    o conteúdo continua igual e o número de consultas não cresce com o número
+    de usuários (senão volta o problema, calado).
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser('chefe', 'chefe@x.com', 'x')
+        self.client.force_login(self.admin)
+
+    contador = 0
+
+    def _criar(self, quantos):
+        for _ in range(quantos):
+            i = ListaEmUmaConsultaTest.contador = ListaEmUmaConsultaTest.contador + 1
+            u = User.objects.create_user(f'pessoa{i}', f'p{i}@x.com', 'x')
+            perms = get_user_permissions(u)
+            perms.users_view = True
+            perms.passengers_view_basic = True
+            perms.save(update_fields=['users_view', 'passengers_view_basic'])
+
+    def test_consultas_nao_crescem_com_a_lista(self):
+        self._criar(3)
+        # Uma chamada antes de medir: a primeira esquenta o que é por sessão
+        # (termos, permissões de quem pediu) e mediria coisa que não é da lista.
+        self.client.get('/api/users/')
+        with CaptureQueriesContext(connection) as poucos:
+            self.client.get('/api/users/')
+        self._criar(12)
+        with CaptureQueriesContext(connection) as muitos:
+            r = self.client.get('/api/users/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.json()), 16)          # 15 + o superusuário
+        self.assertEqual(len(muitos), len(poucos))
+
+    def test_perms_on_continua_certo(self):
+        self._criar(1)
+        dados = {u['username']: u for u in self.client.get('/api/users/').json()}
+        linha = next(v for k, v in dados.items() if k.startswith('pessoa'))
+        # As ligadas (o servidor pode acender outras por cascata; nenhuma a mais
+        # do que isso, e nunca uma que não foi concedida).
+        self.assertIn('users_view', linha['perms_on'])
+        self.assertIn('passengers_view_basic', linha['perms_on'])
+        self.assertNotIn('users_delete', linha['perms_on'])
+        # Superusuário: tudo, por definição — não por linha no banco.
+        self.assertEqual(len(dados['chefe']['perms_on']), len(PERMISSION_FIELDS))

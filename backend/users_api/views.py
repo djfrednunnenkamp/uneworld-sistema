@@ -15,7 +15,7 @@ from core.file_cleanup import delete_fieldfile
 from .models import PasswordResetToken, InviteToken
 from .email_service import send_reset_password, send_invite
 from fornecedores.normalize import only_digits, validate_cpf, format_cpf
-from .permissions import PERMISSION_FIELDS, permissions_dict, permissions_ligadas, memberships_com_agencia, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
+from .permissions import PERMISSION_FIELDS, permissions_dict, permissions_ligadas, permissoes_ligadas_em_lote, memberships_com_agencia, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
 
 
 def _password_error(new_pw, user=None):
@@ -178,10 +178,14 @@ def _two_factor_ligado(u):
     return TwoFactorConfig.objects.filter(user_id=u.pk, is_enabled=True).exists()
 
 
-def serialize_user(u, perms=None, terms=None, enxuto=False):
+def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
     """`enxuto=True` troca o dicionário de 465 permissões por `perms_on`, a lista
     das ligadas — é o que a LISTAGEM manda (ver `permissions_ligadas`). O front
-    reexpande, então o formato que a tela enxerga é o mesmo dos dois jeitos."""
+    reexpande, então o formato que a tela enxerga é o mesmo dos dois jeitos.
+
+    `perms_on` pronto evita a consulta por linha: a listagem lê as permissões de
+    todo mundo de uma vez (`permissoes_ligadas_em_lote`) e passa a fatia de cada
+    usuário."""
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
     admin_ids = agency_admin_ids(u)
@@ -241,7 +245,7 @@ def serialize_user(u, perms=None, terms=None, enxuto=False):
         'date_joined':  u.date_joined,
         'last_login':   u.last_login,
         'updated_at':   perms.updated_at,
-        **({'perms_on': permissions_ligadas(u)} if enxuto
+        **({'perms_on': perms_on if perms_on is not None else permissions_ligadas(u)} if enxuto
            else {'permissions': permissions_dict(u)}),
         # Perfil de permissão vinculado (link vivo). null = permissões personalizadas.
         'profile_id':   perms.profile_id,
@@ -548,15 +552,32 @@ def user_list(request):
     # perfil/cargo, agências) e os Termos, que valem para todos.
     users = (users
              .select_related('permissions__profile', 'permissions__job_role', 'two_factor')
-             .prefetch_related('agency_memberships__agency'))
+             .prefetch_related('agency_memberships__agency')
+             # As 465 colunas de permissão NÃO vêm no objeto: montá-las custava
+             # ~1 milhão de conversões de tipo com a lista inteira. Elas chegam
+             # prontas em `ligadas`, numa consulta só. Nada aqui lê uma delas
+             # pelo objeto — se um dia ler, o Django buscaria por linha, e a
+             # listagem voltaria a arrastar.
+             .defer(*(f'permissions__{campo}' for campo in PERMISSION_FIELDS)))
+    # Lixeira × lista: quem decide é o BANCO, não um `if` depois de montar
+    # (quem decide é o BANCO, não um `if` depois de montar todo mundo:
+    # filtrando em Python, abrir a lixeira — dois usuários — fazia o servidor
+    # instanciar os 2.100 e jogar fora). Quem ainda não tem linha de permissões
+    # conta como não-excluído: ela é criada na primeira leitura.
+    from django.db.models import Q
+    users = (users.filter(permissions__is_deleted=True) if show_deleted
+             else users.filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True)))
     from config_api.models import TermsAndConditions
     terms = TermsAndConditions.get()
-    result = []
-    for u in users:
-        perms = get_user_permissions(u)
-        if bool(perms.is_deleted) == show_deleted:
-            result.append(serialize_user(u, perms, terms=terms, enxuto=True))
-    return Response(result)
+    ligadas = permissoes_ligadas_em_lote()
+    todas = list(PERMISSION_FIELDS)
+    return Response([
+        serialize_user(
+            u, get_user_permissions(u), terms=terms, enxuto=True,
+            # Superusuário tem tudo por definição, não por linha no banco.
+            perms_on=todas if u.is_superuser else ligadas.get(u.id, []))
+        for u in users
+    ])
 
 
 @api_view(['GET'])

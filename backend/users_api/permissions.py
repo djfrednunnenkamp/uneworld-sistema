@@ -370,6 +370,33 @@ def memberships_com_agencia(user):
     return list(user.agency_memberships.select_related('agency').all())
 
 
+def permissoes_ligadas_em_lote():
+    """`{user_id: [permissão…]}` de TODO MUNDO, numa consulta só.
+
+    A listagem precisa das permissões ligadas de cada linha. Perguntando uma a
+    uma (`permissions_ligadas`), o Django monta um objeto de 465 colunas
+    booleanas por usuário: com 2.100 usuários são ~1 milhão de conversões de
+    tipo e outro tanto de `setattr`, e a resposta levava mais de um segundo —
+    quase tudo isso, e nada de banco (o SQL em si leva milissegundos).
+
+    Aqui a leitura é crua: uma consulta, tuplas, e os nomes montados no zip.
+    Mesma resposta, cinco vezes mais rápido. `quote_name` mantém isso válido em
+    SQLite (dev), Postgres e MySQL, que citam identificador de jeitos
+    diferentes."""
+    from django.db import connection
+    from .models import UserPermissions
+
+    citar = connection.ops.quote_name
+    colunas = ', '.join(citar(campo) for campo in PERMISSION_FIELDS)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT {citar("user_id")}, {colunas} FROM {citar(UserPermissions._meta.db_table)}')
+        return {
+            linha[0]: [campo for campo, ligada in zip(PERMISSION_FIELDS, linha[1:]) if ligada]
+            for linha in cursor.fetchall()
+        }
+
+
 def permissions_ligadas(user):
     """Só os nomes das permissões LIGADAS — a forma enxuta para listagens.
 
