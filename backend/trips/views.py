@@ -209,6 +209,56 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
         view=['roteiros_view', 'lists_view', 'lists_edit', 'manage_settings'],
     )
 
+    @action(detail=True, methods=['get'], url_path='departure-city')
+    def departure_city(self, request, pk=None):
+        """Cidade de saída sugerida para a lista: a do PRIMEIRO ponto do mapa
+        do roteiro (é por onde a viagem começa).
+
+        O ponto do mapa guarda coordenada e título, não uma cidade — a ligação
+        é feita pelo título, na mesma busca que o campo de cidade usa (sem
+        acento, com apelido em português), dando preferência aos países do
+        roteiro. Título que não é nome de cidade ("Hotel X") simplesmente não
+        casa: devolve `city: null` e o campo fica vazio para quem escolhe.
+        """
+        from config_api.models import ConfigCity
+        from config_api.views import CitySerializer
+        from config_api.textsearch import normalize_text
+        from django.db.models import Q, Case, When, Value, IntegerField
+
+        roteiro = self.get_object()
+        ponto = roteiro.map_points.order_by('order', 'id').first()
+        titulo = (ponto.title if ponto else '') or ''
+        if not titulo.strip():
+            return Response({'city': None, 'point_title': titulo})
+
+        prefer = list(roteiro.countries.values_list('id', flat=True))
+        # Tenta o título inteiro; depois só o que vem antes de um separador
+        # ("Cidade do México — Zócalo" → "Cidade do México"). Nessa ordem: o
+        # nome completo é o que casa certo quando existe.
+        tentativas = [titulo]
+        for sep in ('—', '–', '-', ',', '/', '|', ':'):
+            if sep in titulo:
+                tentativas.append(titulo.split(sep)[0])
+        for bruto in tentativas:
+            nq = normalize_text(bruto.strip())
+            if len(nq) < 3:
+                continue
+            qs = (ConfigCity.objects
+                  .filter(Q(name_ascii=nq) | Q(aliases__icontains=nq) | Q(name_ascii__startswith=nq))
+                  .select_related('state__country__continent'))
+            if prefer:
+                qs = qs.annotate(_pref=Case(
+                    When(state__country_id__in=prefer, then=Value(0)),
+                    default=Value(1), output_field=IntegerField()))
+            # Nome exato antes de "começa com"; país do roteiro antes dos demais.
+            qs = qs.annotate(_exato=Case(When(name_ascii=nq, then=Value(0)),
+                                         default=Value(1), output_field=IntegerField()))
+            ordem = (['_pref'] if prefer else []) + ['_exato', 'name']
+            cidade = qs.order_by(*ordem).first()
+            if cidade:
+                return Response({'city': CitySerializer(cidade).data, 'point_title': titulo})
+        return Response({'city': None, 'point_title': titulo})
+
     def get_queryset(self):
         from django.db.models import Q
         from django.utils import timezone
@@ -226,7 +276,8 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
 
 class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = PassengerList.objects.select_related(
-        'default_airport', 'departure_country', 'departure_state', 'departure_city', 'bus_map'
+        'default_airport', 'departure_country', 'departure_state',
+        'departure_city__state__country', 'bus_map'
     ).annotate(
         # Contagem de inscritos no SQL — o property `enrolled_count` fazia 1
         # COUNT por lista na listagem (200/página). Mesma regra do property:
@@ -321,7 +372,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('lists_download')()]
         if self.action in ('documents_zip', 'document_types'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('tasks', 'manage_task'):
+        if self.action in ('tasks', 'manage_task', 'origin_options'):
             return [RequirePermission('lists_view')()]
         return super().get_permissions()
 
@@ -474,6 +525,10 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             entries = list(pl.list_enrollments.select_related(
                 'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport',
                 'reservation', 'reservation__created_by',
+                # Origem do passageiro: sem isto o serializer fazia uma consulta
+                # por inscrição que tem origem definida (cidade/estado/país e
+                # aeroporto são lidos linha a linha).
+                'origin_country', 'origin_state', 'origin_city__state__country', 'origin_airport',
             ).prefetch_related(
                 'additionals', 'crew_roles', 'passenger__agencies', 'passenger__special_needs',
                 Prefetch('passenger__documents', queryset=passport_docs_qs, to_attr='passport_docs'),
@@ -901,6 +956,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
         # PATCH
         _valid_status = {c[0] for c in ListEnrollment.STATUS_CHOICES}
+        # '' = sem origem definida (é assim que o pop-up "remove a origem").
+        _valid_origin = {''} | {c[0] for c in ListEnrollment.ORIGIN_MODE_CHOICES}
         for field in ('accommodation', 'seat', 'enrollment_status', 'order_in_list', 'notes',
                       'pending_until', 'pending_reason',
                       'ticket_status', 'connection_ticket_status', 'origin_mode'):
@@ -908,6 +965,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 val = request.data[field]
                 if field == 'enrollment_status' and val not in _valid_status:
                     return Response({'error': 'Status de inscrição inválido.'}, status=400)
+                if field == 'origin_mode' and val not in _valid_origin:
+                    return Response({'error': 'Modo de origem inválido.'}, status=400)
                 if field == 'order_in_list':
                     # PositiveIntegerField: valor não-numérico estouraria no save() → 500.
                     val = _as_int(val)
@@ -925,6 +984,17 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             e.origin_state_id = request.data['origin_state'] or None
         if 'origin_city' in request.data:
             e.origin_city_id = request.data['origin_city'] or None
+            # A cidade manda em estado/país. O seletor de origem é UMA busca de
+            # cidade — estado e país existem só para agrupar na aba "Origens", e
+            # deixá-los por conta do cliente é como eles ficavam em branco (ou
+            # com o par errado, de uma escolha anterior).
+            if e.origin_city_id:
+                from config_api.models import ConfigCity
+                _c = (ConfigCity.objects.filter(pk=e.origin_city_id)
+                      .select_related('state').first())
+                if _c:
+                    e.origin_state_id   = _c.state_id
+                    e.origin_country_id = _c.state.country_id
         if 'origin_airport' in request.data:
             e.origin_airport_id = request.data['origin_airport'] or None
         if 'selected_passport' in request.data:
@@ -1002,6 +1072,48 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return None
 
     # ── Acomodações (quartos) ────────────────────────────────────────────────
+
+    @action(detail=True, methods=['get'], url_path='origin-options')
+    def origin_options(self, request, pk=None):
+        """Contexto geográfico do roteiro para o seletor de origem do passageiro.
+
+        - `prefer`: países do roteiro (a região escolhida lá). NÃO filtra a busca
+          de cidades — só põe as de lá na frente, senão quem mora fora da região
+          ficaria impossível de cadastrar.
+        - `route_cities`: por onde o ônibus passa (cidades de partida e pontas
+          dos trechos terrestres). É a lista curta de quem "sobe no caminho".
+        - `cities`: as cidades do próprio roteiro, sugeridas a quem vem por conta
+          até a cidade de saída.
+        """
+        pl = self.get_object()
+        roteiro = pl.roteiros.first()
+        if roteiro is None:
+            return Response({'prefer': [], 'cities': [], 'route_cities': []})
+
+        from config_api.models import ConfigCity
+        from config_api.views import CitySerializer
+        from itineraries.models import ItineraryTerrestreLeg
+
+        route_ids = set(roteiro.terrestre_departures.values_list('city_id', flat=True))
+        for _o, _d in (ItineraryTerrestreLeg.objects
+                       .filter(departure__itinerary_id=roteiro.id)
+                       .values_list('origin_id', 'destination_id')):
+            route_ids.update((_o, _d))
+        route_ids.discard(None)
+
+        _rel = 'state__country__continent'
+        cities = list(roteiro.cities.select_related(_rel).order_by('name'))
+        route  = list(ConfigCity.objects.filter(pk__in=route_ids)
+                      .select_related(_rel).order_by('name'))
+        # Roteiro que só marcou cidades (sem país) continua tendo região: ela sai
+        # das próprias cidades.
+        prefer = set(roteiro.countries.values_list('id', flat=True))
+        prefer.update(c.state.country_id for c in cities + route if c.state_id)
+        return Response({
+            'prefer':       sorted(prefer),
+            'cities':       CitySerializer(cities, many=True).data,
+            'route_cities': CitySerializer(route,  many=True).data,
+        })
 
     @action(detail=True, methods=['get', 'post'], url_path='rooms')
     def rooms(self, request, pk=None):

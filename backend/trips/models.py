@@ -245,19 +245,27 @@ class ListEnrollment(models.Model):
     pending_until_created_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Prazo definido por')
     pending_reason     = models.TextField('Motivo da pendência', blank=True)
     departure_airport  = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='enrollments', verbose_name='Aeroporto de saída')
+    # Como a pessoa chega à viagem. São três caminhos diferentes, e a diferença
+    # importa para quem organiza: no 'pickup' o ônibus DO GRUPO desvia/para na
+    # cidade dela (ocupa assento desde lá e muda a rota); no 'bus' ela se vira
+    # por conta própria até a cidade de saída; no 'plane' chega de avião.
     ORIGIN_MODE_CHOICES = [
-        ('bus',   'Ônibus'),
-        ('plane', 'Avião'),
+        ('pickup', 'Embarca na rota do ônibus'),
+        ('bus',    'Ônibus até a cidade de saída'),
+        ('plane',  'Avião'),
     ]
     origin_mode    = models.CharField('Modo de origem', max_length=10, choices=ORIGIN_MODE_CHOICES, blank=True)
     origin_country = models.ForeignKey('config_api.ConfigCountry', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='País de origem')
     origin_state   = models.ForeignKey('config_api.ConfigState',   null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Estado de origem')
     origin_city    = models.ForeignKey('config_api.ConfigCity',    null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Cidade de origem')
     origin_airport = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Aeroporto de origem')
+    # Os rótulos são os do pop-up de passagem — a auditoria e o admin precisam
+    # dizer o mesmo que a tela, senão o histórico fala de um estado que ninguém
+    # reconhece. As CHAVES não mudam: são o que está gravado no banco.
     TICKET_STATUS = [
-        ('nao_emitida',    'Não emitida'),
-        ('via_bloqueio',   'Via bloqueio'),
-        ('fora_bloqueio',  'Voo individual'),
+        ('nao_emitida',    'Sem bloqueio'),
+        ('via_bloqueio',   'Bloqueio aéreo'),
+        ('fora_bloqueio',  'Emitido no regular'),
     ]
     ticket_status            = models.CharField('Status da passagem', max_length=20, choices=TICKET_STATUS, default='nao_emitida')
     connection_ticket_status = models.CharField('Status da passagem de conexão', max_length=20, choices=TICKET_STATUS, default='nao_emitida')

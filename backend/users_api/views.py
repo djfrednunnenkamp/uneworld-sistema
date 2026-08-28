@@ -119,6 +119,47 @@ def liberar_email(user, perms):
     perms.save(update_fields=['former_email'])
 
 
+def _marcar_hora_do_login(request):
+    """Guarda na sessão QUANDO ela nasceu.
+
+    É o que permite a exigência de 2FA valer "do próximo login em diante": sem
+    esta marca não há como saber se a sessão é anterior ou posterior à decisão
+    do administrador.
+    """
+    from django.utils import timezone as _tz
+    request.session['auth_at'] = _tz.now().timestamp()
+
+
+def estado_do_2fa(user, session=None):
+    """O que o front precisa saber sobre o segundo fator DESTA sessão.
+
+    `two_factor_blocked` é a única fonte da verdade para a tela: quem decide se
+    a pessoa está travada é o mesmo cálculo que o middleware usa, e não a
+    combinação de flags interpretada no navegador.
+    """
+    from core.middleware import TwoFactorRequiredMiddleware
+
+    return {'two_factor_blocked': TwoFactorRequiredMiddleware.precisa_configurar_agora(user, session)}
+
+
+def _two_factor_ligado(u):
+    """O 2FA deste usuário está ativo?
+
+    Usa a relação já carregada quando ela veio no select_related (listagem de
+    usuários — sem isto seria uma consulta por linha). Sem ela, consulta: um
+    `getattr(u, 'two_factor', None)` seco mentiria quando a instância em memória
+    tivesse cacheado a ausência ANTES de o 2FA existir, e o campo diria
+    "desligado" para quem acabou de ativar.
+    """
+    from .models import TwoFactorConfig
+
+    carregado = getattr(getattr(u, '_state', None), 'fields_cache', {}) or {}
+    if 'two_factor' in carregado:
+        cfg = carregado['two_factor']
+        return bool(cfg and cfg.is_enabled)
+    return TwoFactorConfig.objects.filter(user_id=u.pk, is_enabled=True).exists()
+
+
 def serialize_user(u, perms=None, terms=None):
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
@@ -133,6 +174,10 @@ def serialize_user(u, perms=None, terms=None):
         'agencies': ([{'id': am.agency_id, 'name': am.agency.display_name}
                       for am in u.agency_memberships.select_related('agency').all()]
                      if scope is not None else []),
+        # Só o ESTADO do segundo fator (ligado/desligado). Segredo, códigos e
+        # hashes moram em TwoFactorConfig e não passam por aqui — este campo
+        # existe para a tela de Segurança e para o admin saber quem já ativou.
+        'two_factor_enabled': _two_factor_ligado(u),
         # Admin de agência: pode gerenciar os usuários da(s) agência(s) dele.
         'agency_admin_ids': admin_ids,
         'is_agency_admin':  bool(admin_ids),
@@ -161,6 +206,11 @@ def serialize_user(u, perms=None, terms=None):
         'avatar_crop':  perms.avatar_crop or {},
         'lock_photo':   perms.lock_photo,
         'lock_profile': perms.lock_profile,
+        # Exigência do admin. O nome é o MESMO que se usa para gravar — e é
+        # diferente do `two_factor_required` que o LOGIN devolve, que significa
+        # outra coisa ("agora falta a segunda etapa"). Dois significados com um
+        # nome só fizeram a tela de login pedir código para quem não tem 2FA.
+        'require_two_factor': bool(perms.require_two_factor),
         'storage_limit_bytes': perms.storage_limit_bytes,
         'is_staff':     u.is_staff,
         'is_superuser': u.is_superuser,
@@ -238,7 +288,34 @@ def login_view(request):
         return Response({'error': 'E-mail ou senha inválidos.'}, status=400)
     if not user.is_active:
         return Response({'error': 'Usuário desativado.'}, status=400)
+
+    # ── Segunda etapa, quando a conta tem 2FA ativo ──────────────────────────
+    # A senha certa NÃO cria sessão aqui: sai apenas um desafio de vida curta,
+    # que não abre nenhum endpoint. Quem tem 2FA só passa por
+    # users_api/views_2fa.py::twofa_login_verify. O aviso de que existe 2FA vem
+    # DEPOIS da senha conferida — antes disso, a resposta é a mesma para todo
+    # mundo e não conta quem usa segundo fator.
+    from . import twofa as _twofa
+    from .models import TwoFactorConfig
+    cfg = TwoFactorConfig.objects.filter(user=user, is_enabled=True).first()
+    if cfg is not None:
+        try:
+            desafio = _twofa.criar_desafio(user)
+        except Exception:
+            # O desafio mora no cache (Redis). Sem ele, a única saída segura é
+            # NÃO entrar: cair para o login de uma etapa transformaria uma queda
+            # de infraestrutura em 2FA desligado para todo mundo.
+            return Response({'error': 'Não foi possível iniciar a verificação em duas '
+                                      'etapas agora. Tente novamente em instantes.'}, status=503)
+        return Response({
+            'two_factor_required': True,
+            'challenge': desafio,
+            'expires_in': _twofa.DESAFIO_TTL,
+            'recovery_available': cfg.recovery_remaining > 0,
+        })
+
     login(request, user)
+    _marcar_hora_do_login(request)
 
     from audit.models import AuditLog
     from audit.middleware import get_current_ip
@@ -249,7 +326,7 @@ def login_view(request):
         object_repr='Entrou no sistema', ip_address=get_current_ip(),
     )
 
-    return Response(serialize_user(user))
+    return Response({**serialize_user(user), **estado_do_2fa(user, request.session)})
 
 
 @api_view(['POST'])
@@ -300,7 +377,9 @@ def me_view(request):
             perms = get_user_permissions(user)
             perms.phone = (data['phone'] or '').strip()
             perms.save(update_fields=['phone'])
-    return Response(serialize_user(user))
+    # `two_factor_blocked` vai junto: é por ele que o front decide entre travar a
+    # tela e apenas avisar — e quem calcula é o mesmo código do middleware.
+    return Response({**serialize_user(user), **estado_do_2fa(user, request.session)})
 
 
 # Formatos de imagem aceitos para a foto de perfil (o conteúdo é revalidado
@@ -445,7 +524,7 @@ def user_list(request):
     # Carrega de uma vez o que serialize_user consulta por usuário (permissões,
     # perfil/cargo, agências) e os Termos, que valem para todos.
     users = (users
-             .select_related('permissions__profile', 'permissions__job_role')
+             .select_related('permissions__profile', 'permissions__job_role', 'two_factor')
              .prefetch_related('agency_memberships__agency'))
     from config_api.models import TermsAndConditions
     terms = TermsAndConditions.get()
@@ -748,7 +827,8 @@ def user_update(request, pk):
     else:
         get_user_permissions(user).save()
     if (('phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
-            or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data)
+            or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
+            or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
         perms = get_user_permissions(user)
         fields = []
@@ -770,6 +850,16 @@ def user_update(request, pk):
             perms.lock_photo = bool(data.get('lock_photo')); fields.append('lock_photo')
         if 'lock_profile' in data:
             perms.lock_profile = bool(data.get('lock_profile')); fields.append('lock_profile')
+        if 'require_two_factor' in data:
+            novo_valor = bool(data.get('require_two_factor'))
+            # A marca de tempo só se mexe quando o estado MUDA: religar depois de
+            # desligar recomeça a contagem; salvar a tela de novo, com a exigência
+            # já ligada, não pode reiniciá-la e derrubar quem está trabalhando.
+            if novo_valor != perms.require_two_factor:
+                perms.require_two_factor_since = timezone.now() if novo_valor else None
+                fields.append('require_two_factor_since')
+            perms.require_two_factor = novo_valor
+            fields.append('require_two_factor')
         perms.save(update_fields=fields)
     # Se virou conta interna (staff/superusuário), deixa de ser usuário de agência →
     # remove os vínculos de agência (senão continuava aparecendo na agência).

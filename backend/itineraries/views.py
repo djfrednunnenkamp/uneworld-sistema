@@ -229,19 +229,29 @@ class ItineraryDepartureViewSet(viewsets.ModelViewSet):
             qs = qs.filter(itinerary_id=itinerary) if itinerary else qs.none()
         return _scope_child_to_visible(qs, self.request)
 
-    # Mexer nas saídas acende "Público · pendente" (roteiro publicado).
+    # Mexer nas saídas acende "Público · pendente" (roteiro publicado) e refaz os
+    # aeroportos base da lista de passageiros: são estas saídas que o pop-up de
+    # embarque oferece como escolha rápida para cada passageiro.
+    @staticmethod
+    def _refletir_na_lista(itinerary):
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(itinerary)
+
     def perform_create(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_update(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_destroy(self, instance):
         it = instance.itinerary
         instance.delete()
         _touch_unpublished(it)
+        self._refletir_na_lista(it)
 
     @action(detail=False, methods=['post'], url_path='reorder')
     def reorder(self, request):
@@ -256,6 +266,7 @@ class ItineraryDepartureViewSet(viewsets.ModelViewSet):
         if first and first.itinerary_id:
             _touch_unpublished(first.itinerary)
             _audit(request, 'update', first.itinerary, changes={'Aeroportos de saída': {'antes': '—', 'depois': 'reordenados'}})
+            self._refletir_na_lista(first.itinerary)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1322,6 +1333,73 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return Response(_pricing_snapshot(self.get_object()))
         except Exception:
             return Response({})
+
+    @action(detail=True, methods=['post'], url_path='images-zip')
+    def images_zip(self, request, pk=None):
+        """ZIP com os ARQUIVOS ORIGINAIS das imagens escolhidas do roteiro.
+
+        Body: {"image_ids": [12, 7, 30]} — a ordem importa: é a mesma em que o
+        prompt dos slides cita cada foto, e vira o número no nome do arquivo.
+
+        Existe porque o navegador não deixa entregar várias imagens de outro
+        jeito: a área de transferência aceita UMA imagem por vez, e um download
+        por foto esbarra no bloqueio de "vários downloads" do Chrome — só o
+        primeiro chegava. Um arquivo só resolve os dois.
+        """
+        import io, re, zipfile
+        from urllib.parse import quote
+        from django.http import HttpResponse
+
+        obj = self.get_object()
+        ids = [int(x) for x in (request.data.get('image_ids') or []) if str(x).isdigit()]
+        if not ids:
+            return Response({'error': 'Escolha ao menos uma imagem.'}, status=400)
+
+        # Só imagens DESTE roteiro: id de outro roteiro no corpo não pode virar
+        # download de material alheio.
+        imagens = {im.id: im for im in ItineraryImage.objects
+                   .filter(pk__in=ids, itinerary_id=obj.id)
+                   .select_related('city', 'country')}
+        if not imagens:
+            return Response({'error': 'Nenhuma imagem encontrada neste roteiro.'}, status=404)
+
+        def safe(s):
+            return (re.sub(r'[\\/:*?"<>|]+', '-', (s or '').strip()).strip('. ')[:60]).strip()
+
+        buf = io.BytesIO()
+        usados, incluidas = set(), 0
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as zf:
+            # ZIP_STORED (sem compressão): JPEG/PNG já vêm comprimidos — deflate
+            # gastaria CPU para não ganhar quase nada.
+            for pos, iid in enumerate(ids, start=1):
+                im = imagens.get(iid)
+                if im is None or not im.image:
+                    continue
+                base = safe(im.caption) or safe(im.city.name if im.city_id else '') or 'foto'
+                ext = (im.image.name.rsplit('.', 1)[-1] if '.' in im.image.name else 'jpg').lower()[:5]
+                nome = f'{pos:02d}-{base}.{ext}'
+                n = 2
+                while nome in usados:
+                    nome = f'{pos:02d}-{base}-{n}.{ext}'
+                    n += 1
+                usados.add(nome)
+                try:
+                    with im.image.open('rb') as fh:
+                        zf.writestr(nome, fh.read())
+                    incluidas += 1
+                except Exception:
+                    # Arquivo sumido do storage não pode derrubar o ZIP inteiro:
+                    # as outras fotos ainda servem.
+                    continue
+
+        if not incluidas:
+            return Response({'error': 'Não foi possível ler os arquivos das imagens.'}, status=404)
+
+        nome_zip = (safe(obj.name) or f'roteiro-{obj.id}') + ' - fotos.zip'
+        resp = HttpResponse(buf.getvalue(), content_type='application/zip')
+        resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(nome_zip)}"
+        resp['X-Images-Count'] = str(incluidas)
+        return resp
 
     @action(detail=True, methods=['get'], url_path='pricing')
     def pricing(self, request, pk=None):
@@ -2687,19 +2765,30 @@ class ItineraryInventoryBlockViewSet(viewsets.ModelViewSet):
             return qs.filter(itinerary_id=it) if it else qs.none()
         return qs
 
-    # Qualquer mexida num bloqueio acende "Público · pendente" (roteiro publicado).
+    # Qualquer mexida num bloqueio acende "Público · pendente" (roteiro publicado)
+    # e reflete na lista de passageiros: é aqui que o MAPA DE ÔNIBUS da viagem é
+    # escolhido, e a lista trabalha com esse mesmo mapa (assentos, embarque).
+    # Sem isto o mapa só chegava lá no próximo save do roteiro inteiro.
+    @staticmethod
+    def _refletir_na_lista(itinerary):
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(itinerary)
+
     def perform_create(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_update(self, serializer):
         obj = serializer.save()
         _touch_unpublished(obj.itinerary)
+        self._refletir_na_lista(obj.itinerary)
 
     def perform_destroy(self, instance):
         it = instance.itinerary
         instance.delete()
         _touch_unpublished(it)
+        self._refletir_na_lista(it)
 
     @action(detail=False, methods=['post'], url_path='reorder')
     def reorder(self, request):
@@ -2710,6 +2799,8 @@ class ItineraryInventoryBlockViewSet(viewsets.ModelViewSet):
         first = ItineraryInventoryBlock.objects.filter(pk__in=ids).select_related('itinerary').first()
         if first:
             _touch_unpublished(first.itinerary)
+            # A ordem decide qual é o ônibus principal do roteiro.
+            self._refletir_na_lista(first.itinerary)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
