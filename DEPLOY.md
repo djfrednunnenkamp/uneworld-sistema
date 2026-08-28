@@ -132,7 +132,7 @@ Edite cada linha do `.env`:
 | Variável | O que colocar |
 |---|---|
 | `SECRET_KEY` | O valor gerado acima |
-| `TOTP_ENCRYPTION_KEY` | Chave da autenticação em duas etapas — gere com `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. **Sem ela o servidor não sobe.** Guarde no cofre de senhas: perdê-la obriga todo mundo com 2FA a reconfigurar o aplicativo. |
+| `TOTP_ENCRYPTION_KEY` | Chave da autenticação em duas etapas — gere com `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Sem ela o servidor **sobe assim mesmo**, com uma chave derivada da `SECRET_KEY`, e avisa (`core.W900` no `manage.py check`) — mas aí o 2FA de todo mundo morre junto com a `SECRET_KEY`. Publique a sua e guarde no cofre de senhas: perdê-la obriga todo mundo com 2FA a reconfigurar o aplicativo. |
 | `TOTP_ISSUER` | Nome que aparece no aplicativo autenticador (padrão `UneWorld`) |
 | `DEBUG` | `False` |
 | `ALLOWED_HOSTS` | Seu domínio, ex: `uneworld.com.br,www.uneworld.com.br` |

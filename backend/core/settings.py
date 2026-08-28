@@ -550,6 +550,14 @@ SESSION_COOKIE_AGE = config('SESSION_COOKIE_AGE', default=60 * 60 * 12, cast=int
 # em TODO request (era 1 UPDATE por GET). O SlidingSessionMiddleware renova a
 # expiração no máximo a cada 5 min — mesmo comportamento, com granularidade de
 # minutos em vez de por-request.
+# `/api/auth/` (django.contrib.auth.urls) existe para o fluxo de sessão do
+# Django. Sem destino de saída, o `logout` RENDERIZA a página "você saiu" do
+# admin — e uma página HTML no meio da API é resposta errada para quem chamou
+# por JSON, além de quebrar quando os estáticos ainda não foram coletados (é o
+# que fazia dois testes de sessão estourarem 500). Com destino, ele responde um
+# redirecionamento seco e some com o template.
+LOGOUT_REDIRECT_URL = '/'
+
 SESSION_SAVE_EVERY_REQUEST = False
 # A sessão continua no BANCO (backend padrão). Não use 'cached_db' aqui: o
 # backend de cache do Django propaga exceção de conexão ao GRAVAR a sessão, ou
