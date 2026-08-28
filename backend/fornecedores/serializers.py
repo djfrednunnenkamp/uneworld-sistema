@@ -30,7 +30,7 @@ class FornecedorSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'status', 'category', 'category_label', 'person_type',
             'airline_abbr', 'city', 'country', 'cpf', 'cnpj', 'cpf_display', 'cnpj_display',
-            'document_display', 'company_name', 'supplier_network',
+            'document_display', 'company_name', 'supplier_network', 'cost_category',
             'notes', 'created_by', 'created_by_name', 'created_at', 'updated_at',
             'is_deleted', 'deleted_at',
         ]
@@ -96,6 +96,8 @@ class FornecedorListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'status', 'category', 'category_label', 'airline_abbr',
             'city', 'country', 'cpf', 'cnpj', 'cpf_display', 'cnpj_display',
-            'document_display', 'company_name', 'supplier_network',
+            # `cost_category` também na LISTA: é dela que o pop-up de custo puxa a
+            # categoria quando alguém escolhe o fornecedor na busca.
+            'document_display', 'company_name', 'supplier_network', 'cost_category',
             'is_deleted', 'deleted_at',
         ]
