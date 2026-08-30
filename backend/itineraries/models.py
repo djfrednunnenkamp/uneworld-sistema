@@ -614,14 +614,14 @@ class ItineraryImage(models.Model):
     processing_speed    = models.FloatField('Velocidade do FFmpeg (x)', null=True, blank=True)
     processing_attempts = models.PositiveIntegerField('Tentativas de processamento', default=0)
     video_normalized = models.FileField('Vídeo normalizado (MP4/H.264)', upload_to=secure_itinerary_video_norm_path,
-                                        null=True, blank=True)
+                                        storage=public_media_storage, null=True, blank=True)
     # Versão WebM (VP9/Opus) — fallback para navegadores/players Linux sem decoder
     # H.264. Gerada ADICIONALMENTE ao MP4; pode faltar (VP9 falhou/desligado) sem
     # impedir a reprodução do MP4.
     video_normalized_webm = models.FileField('Vídeo normalizado (WebM/VP9)', upload_to=secure_itinerary_video_webm_path,
-                                             null=True, blank=True)
+                                             storage=public_media_storage, null=True, blank=True)
     thumbnail       = models.FileField('Miniatura do vídeo', upload_to=secure_itinerary_thumb_path,
-                                       null=True, blank=True)
+                                       storage=public_media_storage, null=True, blank=True)
     orig_name       = models.CharField('Nome original', max_length=255, blank=True, default='')
     orig_size       = models.BigIntegerField('Tamanho original (bytes)', null=True, blank=True)
     detected_mime   = models.CharField('MIME detectado', max_length=100, blank=True, default='')
