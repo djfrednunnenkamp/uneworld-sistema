@@ -16,6 +16,7 @@ import threading
 import uuid
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.db import close_old_connections, connection
 
 GROUP = 'dashboard'
 
@@ -39,6 +40,12 @@ def run_job(kind, label, fn):
                'done': done, 'total': max(total, done, 1), 'status': 'running'})
 
     def runner():
+        # Cada thread usa a PRÓPRIA conexão DB; fecha conexões velhas herdadas ao
+        # entrar e a sua ao sair (evita conexão pendurada — ver audit/models.py:
+        # com CONN_MAX_AGE > 0, close_old_connections() manteria a conexão aberta
+        # por "ainda ser nova", e como a thread morre logo em seguida, cada
+        # importação vazaria uma conexão do Postgres até o GC).
+        close_old_connections()
         progress(0, 1)
         try:
             result = fn(progress) or {}
@@ -48,6 +55,11 @@ def run_job(kind, label, fn):
                 if get_channel_layer() else None
         except Exception as e:
             _send({'job_id': job_id, 'kind': kind, 'label': label, 'status': 'error', 'error': str(e)})
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
 
     threading.Thread(target=runner, daemon=True).start()
     return job_id
