@@ -204,6 +204,12 @@ class UserPermissions(models.Model):
     # Permissão restrita: SÓ editar/enviar as imagens das LÂMINAS do roteiro (nada mais).
     roteiros_laminas_edit = models.BooleanField(default=False)
 
+    # Contatos (departamentos + pessoas da página pública /contato do site).
+    contacts_view   = models.BooleanField(default=False)
+    contacts_create = models.BooleanField(default=False)
+    contacts_edit   = models.BooleanField(default=False)
+    contacts_delete = models.BooleanField(default=False)
+
     # Treinamentos (vídeos/palestras exibidos na página pública /treinamentos-uneworld).
     trainings_view    = models.BooleanField(default=False)   # ver a lista de treinamentos
     trainings_create  = models.BooleanField(default=False)   # criar treinamentos
