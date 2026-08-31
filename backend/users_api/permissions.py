@@ -101,6 +101,9 @@ PERMISSION_FIELDS = [
     'trainings_edit',
     'trainings_delete',
     'trainings_publish',
+    # Conteúdo da home (textos e imagens da página inicial do site)
+    'home_content_view',
+    'home_content_edit',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',
