@@ -199,6 +199,13 @@ class UserPermissions(models.Model):
     contacts_edit   = models.BooleanField(default=False)
     contacts_delete = models.BooleanField(default=False)
 
+    # Treinamentos (vídeos/palestras exibidos na página pública /treinamentos-uneworld).
+    trainings_view    = models.BooleanField(default=False)   # ver a lista de treinamentos
+    trainings_create  = models.BooleanField(default=False)   # criar treinamentos
+    trainings_edit    = models.BooleanField(default=False)   # editar treinamentos
+    trainings_delete  = models.BooleanField(default=False)
+    trainings_publish = models.BooleanField(default=False)   # publicar/despublicar no site
+
     # Lâminas (gerador de cartazes de roteiros).
     laminas_view        = models.BooleanField(default=False)   # ver e fazer lâminas (base)
     laminas_agency_logo = models.BooleanField(default=False)   # fazer lâmina com a logo/dados das agências

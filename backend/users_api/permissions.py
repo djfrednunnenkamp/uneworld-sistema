@@ -100,6 +100,12 @@ PERMISSION_FIELDS = [
     'contacts_create',
     'contacts_edit',
     'contacts_delete',
+    # Treinamentos (vídeos/palestras exibidos na página pública /treinamentos-uneworld)
+    'trainings_view',
+    'trainings_create',
+    'trainings_edit',
+    'trainings_delete',
+    'trainings_publish',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',
