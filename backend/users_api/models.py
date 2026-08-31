@@ -204,6 +204,12 @@ class UserPermissions(models.Model):
     # Permissão restrita: SÓ editar/enviar as imagens das LÂMINAS do roteiro (nada mais).
     roteiros_laminas_edit = models.BooleanField(default=False)
 
+    # Contatos (departamentos + pessoas da página pública /contato do site).
+    contacts_view   = models.BooleanField(default=False)
+    contacts_create = models.BooleanField(default=False)
+    contacts_edit   = models.BooleanField(default=False)
+    contacts_delete = models.BooleanField(default=False)
+
     # Lâminas (gerador de cartazes de roteiros).
     laminas_view        = models.BooleanField(default=False)   # ver e fazer lâminas (base)
     laminas_agency_logo = models.BooleanField(default=False)   # fazer lâmina com a logo/dados das agências

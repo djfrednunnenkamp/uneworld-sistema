@@ -95,6 +95,11 @@ PERMISSION_FIELDS = [
     'roteiros_docs_delete_own',
     'roteiros_images_from_gallery',
     'roteiros_laminas_edit',
+    # Contatos (departamentos + pessoas da página pública /contato)
+    'contacts_view',
+    'contacts_create',
+    'contacts_edit',
+    'contacts_delete',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',
