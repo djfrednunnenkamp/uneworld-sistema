@@ -110,6 +110,7 @@ urlpatterns = [
     path('api/itineraries/', include('itineraries.urls')),
     path('api/contacts/', include('contacts.urls')),
     path('api/trainings/', include('trainings.urls')),
+    path('api/sitecontent/', include('sitecontent.urls')),
     path('api/financeiro/', include('financeiro.urls')),
     path('api/laminas/', include('laminas.urls')),
     path('api/drive/', include('drive.urls')),
