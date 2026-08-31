@@ -36,6 +36,7 @@ INSTALLED_APPS = [
     'agenda',
     'contracts',
     'itineraries',
+    'trainings',
     'laminas',
     'drive',
     'vouchers',

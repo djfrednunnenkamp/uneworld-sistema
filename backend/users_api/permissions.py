@@ -95,6 +95,12 @@ PERMISSION_FIELDS = [
     'roteiros_docs_delete_own',
     'roteiros_images_from_gallery',
     'roteiros_laminas_edit',
+    # Treinamentos (vídeos/palestras exibidos na página pública /treinamentos-uneworld)
+    'trainings_view',
+    'trainings_create',
+    'trainings_edit',
+    'trainings_delete',
+    'trainings_publish',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',
