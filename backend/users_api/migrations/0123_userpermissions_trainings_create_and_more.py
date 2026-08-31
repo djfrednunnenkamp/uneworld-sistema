@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('users_api', '0123_userpermissions_contacts_create_and_more'),
+        ('users_api', '0122_userpermissions_cpf_userpermissions_former_email_and_more'),
     ]
 
     operations = [
