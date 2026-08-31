@@ -217,6 +217,10 @@ class UserPermissions(models.Model):
     trainings_delete  = models.BooleanField(default=False)
     trainings_publish = models.BooleanField(default=False)   # publicar/despublicar no site
 
+    # Conteúdo da home (textos e imagens da página inicial do site).
+    home_content_view = models.BooleanField(default=False)
+    home_content_edit = models.BooleanField(default=False)   # inclui publicar (dispara o rebuild do site)
+
     # Lâminas (gerador de cartazes de roteiros).
     laminas_view        = models.BooleanField(default=False)   # ver e fazer lâminas (base)
     laminas_agency_logo = models.BooleanField(default=False)   # fazer lâmina com a logo/dados das agências
