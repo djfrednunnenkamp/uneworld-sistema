@@ -95,12 +95,20 @@ PERMISSION_FIELDS = [
     'roteiros_docs_delete_own',
     'roteiros_images_from_gallery',
     'roteiros_laminas_edit',
+    # Contatos (departamentos + pessoas da página pública /contato)
+    'contacts_view',
+    'contacts_create',
+    'contacts_edit',
+    'contacts_delete',
     # Treinamentos (vídeos/palestras exibidos na página pública /treinamentos-uneworld)
     'trainings_view',
     'trainings_create',
     'trainings_edit',
     'trainings_delete',
     'trainings_publish',
+    # Conteúdo da home (textos e imagens da página inicial do site)
+    'home_content_view',
+    'home_content_edit',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',

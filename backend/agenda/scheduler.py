@@ -8,6 +8,8 @@ logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL = 3600  # 1 hora
 EXCHANGE_INTERVAL = 60  # 1 minuto — câmbio precisa de precisão de minutos
+REAP_INTERVAL = 300  # 5 min — faxina de conexões Postgres órfãs (ver dashboard/consumers.py)
+REAP_IDLE_MINUTES = 15  # bem acima do CONN_MAX_AGE (60s): não pega conexão em uso normal
 
 _started = False
 
@@ -19,6 +21,7 @@ def start():
     _started = True
     threading.Thread(target=_loop, daemon=True).start()
     threading.Thread(target=_exchange_loop, daemon=True).start()
+    threading.Thread(target=_db_reaper_loop, daemon=True).start()
 
 
 def _loop():
@@ -57,6 +60,56 @@ def _exchange_loop():
         finally:
             connections.close_all()
         time.sleep(EXCHANGE_INTERVAL)
+
+
+def _db_reaper_loop():
+    """Faxina periódica de conexões Postgres órfãs — rede de segurança contra
+    QUALQUER vazamento de conexão, não só o já identificado em
+    `dashboard/consumers.py`. Não fica em `agenda` por afinidade de domínio
+    (é infraestrutura, não agenda) — fica aqui por reaproveitar a thread de
+    background já existente e testada, com o mesmo cuidado de fechar a
+    própria conexão a cada ciclo.
+
+    Por que uma faxina e não só fechar direito no código que abre a conexão:
+    fechar exige rodar na MESMA thread do SO que abriu, e `sync_to_async`
+    (asgiref) sob Daphne puro-ASGI não garante isso entre chamadas — pode
+    devolver uma thread diferente a cada vez. `close_old_connections()` (do
+    próprio Django, e o que o Channels já chama em volta de todo acesso
+    síncrono ao banco) só fecha conexão que já passou do CONN_MAX_AGE, e só
+    se rodar de novo NAQUELA thread — que pode nunca mais ser tocada. A
+    faxina aqui não depende de threads: mata direto no Postgres, pelo próprio
+    `pg_stat_activity`, qualquer conexão do usuário da app ociosa por tempo
+    bem maior que qualquer uso normal (CONN_MAX_AGE é 60s; o limiar aqui é
+    15 min)."""
+    from django.conf import settings
+    from django.db import connections
+    if settings.DATABASES['default']['ENGINE'] != 'django.db.backends.postgresql':
+        return
+    while True:
+        try:
+            reap_idle_connections()
+        except Exception as e:
+            logger.exception('[FAXINA CONEXÕES] erro no ciclo: %s', e)
+        finally:
+            connections.close_all()
+        time.sleep(REAP_INTERVAL)
+
+
+def reap_idle_connections():
+    from django.db import connection
+    with connection.cursor() as cur:
+        cur.execute("""
+            SELECT pg_terminate_backend(pid)
+            FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND usename = current_user
+              AND pid <> pg_backend_pid()
+              AND state = 'idle'
+              AND state_change < now() - make_interval(mins => %s)
+        """, [REAP_IDLE_MINUTES])
+        n = cur.rowcount
+        if n:
+            logger.info('[FAXINA CONEXÕES] %s conexão(ões) Postgres ociosa(s) há mais de %s min encerrada(s).', n, REAP_IDLE_MINUTES)
 
 
 def run_once():
