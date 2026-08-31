@@ -78,6 +78,7 @@ INSTALLED_APPS = [
     'contracts',
     'itineraries',
     'trainings',
+    'sitecontent',
     'laminas',
     'drive',
     'vouchers',
@@ -233,6 +234,17 @@ AWS_S3_REGION_NAME      = config('AWS_REGION', default='us-east-2')
 AWS_STORAGE_BUCKET_NAME = config('S3_BUCKET', default='')
 S3_PUBLIC_PREFIX        = config('S3_PREFIX', default='').strip('/')
 _USE_S3_PUBLIC = bool(AWS_STORAGE_BUCKET_NAME and AWS_ACCESS_KEY_ID)
+
+# --- Publicar o site (uneworld-lp) a partir do painel ----------------------------
+# O site é estático e só lê a intranet no BUILD — editar conteúdo aqui não muda
+# nada no ar sozinho. `sitecontent.views.publish_site` dispara o rebuild+deploy via
+# `workflow_dispatch` do GitHub Actions. PAT precisa dos escopos `repo`+`workflow`.
+# Sem GITHUB_TOKEN/GITHUB_LP_REPO no .env, o botão de publicar fica indisponível
+# (501) — salvar continua funcionando normalmente.
+GITHUB_TOKEN      = config('GITHUB_TOKEN', default='')
+GITHUB_LP_REPO    = config('GITHUB_LP_REPO', default='PersonalizeIT/uneworld-lp')
+GITHUB_LP_WORKFLOW = config('GITHUB_LP_WORKFLOW', default='frontend-build-deploy.yml')
+GITHUB_LP_BRANCH  = config('GITHUB_LP_BRANCH', default='master')
 
 STORAGES = {
     # Documentos SENSÍVEIS (docs de passageiro/roteiro, contratos, Drive, assinatura
