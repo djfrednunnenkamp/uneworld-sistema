@@ -402,7 +402,10 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
     # Qualquer mexida num navio acende "Público · pendente" (roteiro publicado).
     def perform_create(self, serializer):
         obj = serializer.save()
-        copiar_cabines_do_navio(obj)
+        # `forcar` porque adicionar o navio é um ato deliberado: as cabines dele
+        # têm de aparecer mesmo num roteiro que já tinha outras. A cópia só
+        # ACRESCENTA o que falta — nunca reescreve o que foi ajustado ali.
+        copiar_cabines_do_navio(obj, forcar=True)
         _touch_unpublished(obj.itinerary)
 
     def perform_update(self, serializer):
@@ -420,11 +423,13 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
 
         As cabines do roteiro são uma CÓPIA congelada (roteiro vendido não muda
         sozinho quando alguém edita o navio). Este é o botão que aceita a
-        mudança: traz o que falta e devolve quantas entraram."""
+        mudança: acerta os nomes pela correlação, funde o que virou a mesma
+        cabine e traz o que falta."""
         boat = self.get_object()
+        renomeadas, fundidas = reconciliar_cabines_do_roteiro(boat.itinerary_id)
         criadas = copiar_cabines_do_navio(boat, forcar=True)
         _touch_unpublished(boat.itinerary)
-        return Response({'criadas': criadas})
+        return Response({'criadas': criadas, 'renomeadas': renomeadas, 'fundidas': fundidas})
 
 
 def copiar_cabines_do_navio(itinerary_boat, forcar=False):
@@ -442,9 +447,9 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
 
     Só cria o que ainda não existe lá (mesma cabine + ocupação), então repetir a
     chamada não duplica nada e nunca reescreve uma linha que alguém ajustou no
-    roteiro. Sem `forcar`, não faz nada se o roteiro já tiver cabine própria — é
-    o caso do roteiro montado antes deste vínculo existir, que não pode ganhar
-    cabine nova pelas costas."""
+    roteiro. Sem `forcar`, não faz nada se o roteiro já tiver cabine própria —
+    guarda para quem chama de longe; quem adiciona o navio ou aperta o ↻ passa
+    `forcar=True`, porque ali o pedido é explícito."""
     from config_api.models import ConfigAccommodation, ConfigBoatSector, ConfigShipCabin
     if not itinerary_boat.config_boat_id:
         return 0
@@ -472,6 +477,62 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     ]
     ConfigShipCabin.objects.bulk_create(novas)
     return len(novas)
+
+
+def reconciliar_cabines_do_roteiro(itinerary_id):
+    """Acerta as cabines JÁ COPIADAS no roteiro pela correlação entre navios.
+
+    Quem correlaciona depois de o navio já estar no roteiro tem lá as linhas com
+    o nome do barco ("fff"). Esta função as renomeia para o nome do catálogo e,
+    quando dois navios passam a apontar para a mesma cabine, FUNDE as duas
+    listas numa só — que é justamente o ponto de correlacionar.
+
+    Fundir não pode perder referência: antes de apagar a linha repetida, tudo o
+    que apontava para ela (custo, contrato, reserva, bloqueio) passa a apontar
+    para a que fica. Devolve (renomeadas, fundidas).
+    """
+    from config_api.models import ConfigBoatSector, ConfigShipCabin
+    navios = ItineraryBoat.objects.filter(itinerary_id=itinerary_id).values_list('config_boat_id', flat=True)
+    mapa = {}
+    for s in ConfigBoatSector.objects.filter(boat_id__in=[n for n in navios if n]).select_related('equivalent'):
+        if s.equivalent_id and s.equivalent.name.strip() != s.name.strip():
+            mapa[s.name.strip()] = s.equivalent.name.strip()
+    if not mapa:
+        return 0, 0
+
+    linhas = list(ConfigShipCabin.objects.filter(itinerary_id=itinerary_id))
+    porChave = {((c.category or '').strip(), c.name.strip()): c for c in linhas}
+    renomeadas = fundidas = 0
+    for c in linhas:
+        atual = (c.category or '').strip()
+        novo = mapa.get(atual)
+        if not novo:
+            continue
+        chave = (novo, c.name.strip())
+        fica = porChave.get(chave)
+        if fica is not None and fica.pk != c.pk:
+            _repontar_cabine(c, fica)
+            c.delete()
+            fundidas += 1
+            continue
+        porChave.pop((atual, c.name.strip()), None)
+        c.category = novo
+        c.save(update_fields=['category'])
+        porChave[chave] = c
+        renomeadas += 1
+    return renomeadas, fundidas
+
+
+def _repontar_cabine(velha, nova):
+    """Manda para `nova` tudo o que apontava para `velha` — custo, contrato,
+    reserva, bloqueio. Percorre as relações do modelo em vez de listá-las à mão:
+    uma FK nova para cabine passa a ser cuidada aqui sem ninguém lembrar."""
+    from config_api.models import ConfigShipCabin
+    for rel in ConfigShipCabin._meta.related_objects:
+        if not (rel.one_to_many or rel.one_to_one):
+            continue
+        campo = rel.field.name
+        rel.related_model.objects.filter(**{campo: velha}).update(**{campo: nova})
 
 
 class ItineraryDocumentFolderViewSet(viewsets.ModelViewSet):

@@ -8,8 +8,8 @@ congelada: o que se mexer no navio depois não volta sozinho para cá.
 from django.test import TestCase
 
 from config_api.models import ConfigAccommodation, ConfigBoat, ConfigBoatSector, ConfigShipCabin
-from itineraries.models import Itinerary, ItineraryBoat
-from itineraries.views import copiar_cabines_do_navio
+from itineraries.models import Itinerary, ItineraryAccommodationLine, ItineraryBoat
+from itineraries.views import copiar_cabines_do_navio, reconciliar_cabines_do_roteiro
 
 
 class CabinesDoNavioNoRoteiroTest(TestCase):
@@ -75,6 +75,35 @@ class CabinesDoNavioNoRoteiroTest(TestCase):
         self.assertEqual(sorted(set(ConfigShipCabin.objects.filter(itinerary=self.roteiro)
                                     .values_list('category', flat=True))),
                          ['Balcão Juliet Inferior', 'Varanda'])
+
+    def test_correlacionar_depois_junta_o_que_ja_estava_no_roteiro(self):
+        """Correlacionar DEPOIS de o navio já estar no roteiro acerta o que está lá."""
+        outro = ConfigBoat.objects.create(name='MSC Outro')
+        ConfigBoatSector.objects.create(boat=outro, name='Balcão Panorâmico')
+        copiar_cabines_do_navio(self._vinculo(), forcar=True)
+        vinculo2 = ItineraryBoat.objects.create(itinerary=self.roteiro, config_boat=outro, name=outro.name)
+        copiar_cabines_do_navio(vinculo2, forcar=True)
+        # Três cabines diferentes × 2 acomodações: nada junto ainda.
+        self.assertEqual(ConfigShipCabin.objects.filter(itinerary=self.roteiro).count(), 6)
+
+        # Uma linha de preço aponta para a cabine que vai ser fundida — não pode se perder.
+        catalogo = ConfigShipCabin.objects.create(name='Varanda')
+        alvo = ConfigShipCabin.objects.get(itinerary=self.roteiro, category='Balcão Panorâmico', name='Single')
+        linha = ItineraryAccommodationLine.objects.create(itinerary=self.roteiro, ship_cabin=alvo,
+                                                         accommodation_label='Balcão Panorâmico — Single')
+
+        ConfigBoatSector.objects.filter(boat=self.navio, name='Cabine Externa').update(equivalent=catalogo)
+        ConfigBoatSector.objects.filter(boat=outro, name='Balcão Panorâmico').update(equivalent=catalogo)
+        renomeadas, fundidas = reconciliar_cabines_do_roteiro(self.roteiro.id)
+
+        self.assertEqual((renomeadas, fundidas), (2, 2))
+        self.assertEqual(sorted(set(ConfigShipCabin.objects.filter(itinerary=self.roteiro)
+                                    .values_list('category', flat=True))),
+                         ['Balcão Juliet Inferior', 'Varanda'])
+        self.assertEqual(ConfigShipCabin.objects.filter(itinerary=self.roteiro).count(), 4)
+        linha.refresh_from_db()
+        self.assertIsNotNone(linha.ship_cabin_id)
+        self.assertEqual(linha.ship_cabin.category, 'Varanda')
 
     def test_cabine_repetida_no_mesmo_navio_nao_entra(self):
         from django.db.utils import IntegrityError
