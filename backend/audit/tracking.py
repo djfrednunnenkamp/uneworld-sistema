@@ -265,7 +265,7 @@ FIELD_LABELS = {
     'payment_plan': 'Plano de pagamento', 'payment_plans': 'Planos de pagamento',
     'a_vista_discount_mode': 'Desconto à vista (tipo)', 'a_vista_discount_value': 'Desconto à vista (valor)',
     'a_vista_payment_method': 'Forma à vista', 'is_published': 'Publicado',
-    'info_general': 'Informações gerais', 'info_included': 'O que está incluso',
+    'info_general': 'A experiência', 'info_included': 'O que está incluso',
     'info_not_included': 'O que não está incluso', 'info_optionals': 'Opcionais',
     'info_tips': 'Dicas', 'info_documents': 'Documentos necessários',
     'info_promo_rules': 'Regras da promoção', 'info_insurance': 'Seguro',

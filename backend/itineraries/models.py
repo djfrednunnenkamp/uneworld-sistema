@@ -146,7 +146,7 @@ class Itinerary(models.Model):
     a_vista_payment_method  = models.CharField('Forma de pagamento à vista', max_length=100, blank=True)
 
     # Aba "Informações do Roteiro": campos de texto rico (HTML), editados na intranet.
-    info_general       = models.TextField('Informações', blank=True, default='')
+    info_general       = models.TextField('A experiência', blank=True, default='')
     info_included      = models.TextField('Incluso no Pacote', blank=True, default='')
     info_not_included  = models.TextField('Não Incluso no Pacote', blank=True, default='')
     info_optionals     = models.TextField('Opcionais', blank=True, default='')
