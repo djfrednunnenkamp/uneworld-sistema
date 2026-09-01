@@ -64,8 +64,21 @@ class Itinerary(models.Model):
     # Capacidade total de pessoas do roteiro (nº de lugares no bloqueio aéreo).
     capacity        = models.PositiveIntegerField('Capacidade (pessoas)', null=True, blank=True)
     trip_type   = models.CharField('Tipo', max_length=20, choices=TYPE_CHOICES, default='aereo')
-    # Produto próprio da UneWorld (operação própria) vs. de terceiro/parceiro.
-    is_own_product = models.BooleanField('Produto próprio da UneWorld', default=True)
+    # COMO o roteiro é operado (a modalidade) e DE QUEM ele é (a origem). Eram um
+    # interruptor só ("produto próprio da UneWorld, sim/não"), que misturava as
+    # duas perguntas: um bloqueio de assentos numa saída regular de parceiro não
+    # tinha como ser dito. A ordenação do site ("próprios primeiro") olha a
+    # ORIGEM — é o que separa o que é da casa do que é de terceiro.
+    PRODUCT_KIND_CHOICES = [
+        ('proprio',          'Produto próprio'),
+        ('bloqueios',        'Bloqueios'),
+        ('saidas_regulares', 'Saídas regulares'),
+    ]
+    product_kind   = models.CharField('Modalidade', max_length=20,
+                                       choices=PRODUCT_KIND_CHOICES, default='proprio')
+    PRODUCT_ORIGIN_CHOICES = [('uneworld', 'Produto UneWorld'), ('parceiros', 'Parceiros')]
+    product_origin = models.CharField('Origem do produto', max_length=12,
+                                       choices=PRODUCT_ORIGIN_CHOICES, default='uneworld')
     # Selo/etiqueta em destaque no canto da capa (ex.: "ÚLTIMAS VAGAS"). Texto +
     # cor de fundo escolhidos pelo usuário; aparece na vitrine e nos previews.
     badge_text     = models.CharField('Texto do selo', max_length=40, blank=True, default='')

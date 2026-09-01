@@ -257,7 +257,7 @@ FIELD_LABELS = {
     'room_group': 'Grupo (quarto)', 'accommodation_type': 'Tipo de acomodação',
     'payer_name': 'Pagante', 'payer_document': 'Doc. do pagante',
     # ── Roteiro (Itinerary) e filhos ──
-    'slug': 'Slug', 'trip_type': 'Tipo', 'is_own_product': 'Produto próprio',
+    'slug': 'Slug', 'trip_type': 'Tipo', 'product_kind': 'Modalidade', 'product_origin': 'Origem do produto',
     'has_voo': 'Transporte aéreo', 'has_barco': 'Transporte marítimo',
     'has_terrestre': 'Transporte terrestre', 'continent': 'Continente',
     'maritime_company': 'Companhia marítima',

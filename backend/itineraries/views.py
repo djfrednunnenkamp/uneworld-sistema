@@ -750,7 +750,7 @@ def compute_site_order(pool=None):
         auto = dated + undated
     # 2) próprios primeiro (sort ESTÁVEL preserva a ordem do campo dentro do grupo).
     if own_first:
-        auto = sorted(auto, key=lambda r: 0 if r.is_own_product else 1)
+        auto = sorted(auto, key=lambda r: 0 if r.product_origin == 'uneworld' else 1)
 
     pinned = {}
     for r in items:
