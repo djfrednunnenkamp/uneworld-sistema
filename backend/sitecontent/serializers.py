@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import HomeContent, HomeDestinationCard
+from .models import HomeContent, HomeDestinationCard, SiteContent
 
 
 class HomeDestinationCardSerializer(serializers.ModelSerializer):
@@ -32,3 +32,18 @@ class HomeContentSerializer(serializers.ModelSerializer):
     # `destination_cards` lê de `obj._ordered_cards` — um atributo comum
     # (não uma relação real), montado pela view (`views.py`) antes de
     # serializar, pra evitar uma query própria de dentro do serializer.
+
+
+class SiteContentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SiteContent
+        fields = [
+            'footer_address', 'footer_email',
+            'footer_emergency_phone', 'footer_emergency_phone_link',
+            'footer_emergency_schedule', 'footer_emergency_note',
+            'footer_facebook_url', 'footer_instagram_url',
+            'especialidades_title', 'especialidades_subtitle', 'especialidades_cta_label',
+            'trabalhe_title', 'trabalhe_subtitle',
+            'updated_at',
+        ]
+        read_only_fields = ['updated_at']
