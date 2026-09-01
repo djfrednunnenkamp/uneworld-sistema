@@ -428,27 +428,33 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
 
 
 def copiar_cabines_do_navio(itinerary_boat, forcar=False):
-    """Copia as cabines do NAVIO para o ROTEIRO quando ele é adicionado.
+    """Monta as cabines do ROTEIRO quando o navio entra nele.
 
-    Só copia o que ainda não existe lá (mesma categoria + nome), então repetir a
+    São duas metades: os SETORES vêm do navio (é o que existe no casco) e as
+    CATEGORIAS vêm do modelo padrão de Configurações (é decisão comercial). Uma
+    linha para cada cruzamento — "Balcão Juliet Inferior · Duplo Casal".
+
+    Só cria o que ainda não existe lá (mesmo setor + nome), então repetir a
     chamada não duplica nada e nunca reescreve uma cabine que alguém ajustou no
     roteiro. Sem `forcar`, não faz nada se o roteiro já tiver cabine própria — é
     o caso do roteiro montado antes deste vínculo existir, que não pode ganhar
     cabine nova pelas costas."""
-    from config_api.models import ConfigShipCabin
+    from config_api.models import ConfigBoatSector, ConfigShipCabin
     if not itinerary_boat.config_boat_id:
         return 0
-    doNavio = ConfigShipCabin.objects.filter(boat_id=itinerary_boat.config_boat_id, itinerary__isnull=True)
-    if not doNavio.exists():
+    setores = list(ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id)
+                   .values_list('name', flat=True))
+    modelo = list(ConfigShipCabin.objects.filter(itinerary__isnull=True))
+    if not setores or not modelo:
         return 0
     jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id)
     if jaTem.exists() and not forcar:
         return 0
-    existentes = {(c.category or '', c.name) for c in jaTem}
+    existentes = {((c.category or '').strip(), c.name) for c in jaTem}
     novas = [
-        ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, category=c.category,
+        ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, category=setor,
                         name=c.name, capacity=c.capacity, is_couple=c.is_couple)
-        for c in doNavio if (c.category or '', c.name) not in existentes
+        for setor in setores for c in modelo if (setor, c.name) not in existentes
     ]
     ConfigShipCabin.objects.bulk_create(novas)
     return len(novas)

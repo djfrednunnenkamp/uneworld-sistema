@@ -514,43 +514,54 @@ class ConfigAccommodation(models.Model):
         return self.name
 
 
-def cabin_photo_path(instance, filename):
+def cabin_photo_path(instance, filename):   # a foto do SETOR de cabines
     """Nome único (uuid) para a foto de uma categoria de cabine."""
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'bin'
     return f'cabines/{uuid.uuid4().hex}.{ext}'
 
 
-class ConfigBoatCabinPhoto(models.Model):
-    """A FOTO de uma categoria de cabine de um navio.
+class ConfigBoatSector(models.Model):
+    """Um SETOR de cabines do navio — "Balcão Juliet Inferior", "Cabine Externa".
 
-    A foto é do SETOR, não de cada tipo: "Balcão Juliet Superior" tem uma foto,
-    e o Duplo Casal, o Duplo Twin e o Single daquele setor mostram todos ela. Um
-    navio costuma ter três ou quatro dessas, não vinte.
+    É a única divisão de cabine que pertence ao navio: o setor existe no barco,
+    tem a foto do barco e não muda de roteiro para roteiro. As CATEGORIAS que
+    moram dentro dele (Duplo Casal, Twin, Single) são decisão comercial e vêm do
+    modelo padrão (Configurações › Cabines de navio) na hora em que o navio
+    entra num roteiro — lá elas podem ser ajustadas roteiro a roteiro.
 
-    A ligação com a cabine é pelo NOME da categoria (o mesmo texto que está em
-    `ConfigShipCabin.category`), e não por uma chave: a categoria é escrita à mão
-    na cabine, e uma tabela de categorias obrigaria a cadastrar o setor antes de
-    poder escrevê-lo.
+    A foto é do setor, não da categoria: as três cabines do "Balcão Juliet
+    Superior" mostram todas a mesma. Um navio tem três ou quatro dessas.
     """
-    boat     = models.ForeignKey('config_api.ConfigBoat', on_delete=models.CASCADE, related_name='cabin_photos')
-    category = models.CharField('Categoria / setor', max_length=200)
-    image    = models.ImageField('Foto', upload_to=cabin_photo_path, storage=public_media_storage)
+    boat  = models.ForeignKey('config_api.ConfigBoat', on_delete=models.CASCADE, related_name='sectors')
+    name  = models.CharField('Setor', max_length=200)
+    # Sem foto é comum: o setor nasce só com o nome e a foto vem depois.
+    image = models.ImageField('Foto', upload_to=cabin_photo_path, storage=public_media_storage,
+                              null=True, blank=True)
 
     class Meta:
-        ordering = ['category']
-        constraints = [models.UniqueConstraint(fields=['boat', 'category'], name='uniq_foto_categoria_cabine')]
-        verbose_name = 'Foto de categoria de cabine'
-        verbose_name_plural = 'Fotos de categoria de cabine'
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(fields=['boat', 'name'], name='uniq_setor_do_navio')]
+        verbose_name = 'Setor de cabines'
+        verbose_name_plural = 'Setores de cabines'
 
     def __str__(self):
-        return f'{self.category} — {self.boat_id}'
+        return self.name
 
 
 class ConfigShipCabin(models.Model):
-    """Tipo de cabine de navio (aba Valores › Navio). Igual ao tipo de acomodação:
-    nome + capacidade + se é para casal. Opcionalmente agrupado em uma categoria/
-    setor (ex.: "Balcão Juliet Inferior") para organizar os tipos (Duplo/Twin/
-    Single) do mesmo setor. Cadastrado nas Configurações."""
+    """Categoria de cabine de navio. Igual ao tipo de acomodação: nome +
+    capacidade + se é para casal.
+
+    Dois escopos, e a diferença importa:
+      sem roteiro → o MODELO PADRÃO (Configurações › Cabines de navio): a lista
+                    de categorias que todo navio oferece (Duplo Casal, Twin,
+                    Single). Aqui `category` fica vazia — setor é coisa do
+                    navio, não do modelo;
+      com roteiro → a cópia FIXA feita quando o navio entrou no roteiro, uma
+                    linha por SETOR do navio × categoria do modelo. Aqui
+                    `category` é o nome do setor. Mexer no navio depois não
+                    mexe aqui — roteiro vendido não muda sozinho.
+    """
     category  = models.CharField('Categoria / setor', max_length=200, blank=True, default='', db_index=True)
     name      = models.CharField('Nome', max_length=200)
     capacity  = models.PositiveIntegerField('Capacidade (pessoas)', default=1)
@@ -558,30 +569,18 @@ class ConfigShipCabin(models.Model):
     # Vínculo OPCIONAL com um roteiro (igual à acomodação): null = global; setado
     # = exclusivo do roteiro.
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
-    # Vínculo OPCIONAL com um NAVIO. Os três escopos de uma cabine:
-    #   sem navio e sem roteiro → o MODELO PADRÃO (Configurações › Cabines de
-    #                             navio), de onde um navio novo copia as suas;
-    #   com navio               → as cabines DAQUELE navio (o cadastro dele);
-    #   com roteiro             → a cópia FIXA no roteiro, feita quando o navio
-    #                             entrou nele. Mexer no navio depois não mexe
-    #                             aqui — roteiro vendido não muda sozinho.
-    boat      = models.ForeignKey('config_api.ConfigBoat', null=True, blank=True, on_delete=models.CASCADE, related_name='cabins')
-
     class Meta:
         ordering = ['category', 'name']
-        # Nome único DENTRO de cada categoria, em cada escopo: no modelo padrão,
-        # dentro de cada navio e dentro de cada roteiro.
+        # Nome único dentro de cada escopo: no modelo padrão e, por setor,
+        # dentro de cada roteiro.
         constraints = [
             models.UniqueConstraint(fields=['category', 'name'],
-                                    condition=models.Q(itinerary__isnull=True, boat__isnull=True),
-                                    name='uniq_global_cabin'),
-            models.UniqueConstraint(fields=['boat', 'category', 'name'],
                                     condition=models.Q(itinerary__isnull=True),
-                                    name='uniq_navio_cabin'),
+                                    name='uniq_global_cabin'),
             models.UniqueConstraint(fields=['itinerary', 'category', 'name'], name='uniq_roteiro_cabin'),
         ]
-        verbose_name = 'Tipo de cabine'
-        verbose_name_plural = 'Tipos de cabine'
+        verbose_name = 'Categoria de cabine'
+        verbose_name_plural = 'Categorias de cabine'
 
     def __str__(self):
         return f'{self.category} - {self.name}' if self.category else self.name

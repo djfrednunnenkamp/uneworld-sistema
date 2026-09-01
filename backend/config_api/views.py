@@ -24,7 +24,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
-                     ConfigInclusion, ConfigSpecialDate, ConfigBoatCabinPhoto,
+                     ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
@@ -2162,18 +2162,12 @@ def _scoped_config_qs(qs, view):
     it = view.request.query_params.get('itinerary')
     if it:
         return qs.filter(itinerary_id=it)
-    # `?boat=` só existe para as cabines: são as daquele navio (o cadastro dele).
-    boat = view.request.query_params.get('boat')
-    if boat and hasattr(qs.model, 'boat'):
-        return qs.filter(boat_id=boat, itinerary__isnull=True)
     forr = view.request.query_params.get('for')
     if forr:
         scoped = qs.filter(itinerary_id=forr)
         return scoped if scoped.exists() else qs.filter(itinerary__isnull=True)
-    # Sem escopo nenhum: o modelo padrão. Cabine de navio não entra aqui — ela
-    # pertence ao navio, e o padrão é só o que não tem navio nem roteiro.
-    qs = qs.filter(itinerary__isnull=True)
-    return qs.filter(boat__isnull=True) if hasattr(qs.model, 'boat') else qs
+    # Sem escopo nenhum: o modelo padrão.
+    return qs.filter(itinerary__isnull=True)
 
 
 class AccommodationSerializer(serializers.ModelSerializer):
@@ -2213,7 +2207,7 @@ class ShipCabinSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigShipCabin
-        fields = ['id', 'category', 'name', 'capacity', 'is_couple', 'itinerary', 'boat']
+        fields = ['id', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
         validators = []   # unicidade por escopo (itinerary, category, name) — ver abaixo
 
     def validate(self, attrs):
@@ -2221,30 +2215,43 @@ class ShipCabinSerializer(serializers.ModelSerializer):
         cat  = attrs.get('category', getattr(self.instance, 'category', ''))
         itin = attrs.get('itinerary', getattr(self.instance, 'itinerary', None))
         # A unicidade é POR ESCOPO: o mesmo "Cabine Externa / Single" pode existir
-        # no modelo padrão, em cada navio e em cada roteiro.
-        boat = attrs.get('boat', getattr(self.instance, 'boat', None))
-        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin, boat=boat)
+        # no modelo padrão e em cada roteiro.
+        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():
-            raise serializers.ValidationError({'name': 'Já existe uma cabine com esse nome nesta categoria aqui.'})
+            raise serializers.ValidationError({'name': 'Já existe uma cabine com esse nome aqui.'})
         return attrs
 
 
-class BoatCabinPhotoSerializer(serializers.ModelSerializer):
+class BoatSectorSerializer(serializers.ModelSerializer):
     class Meta:
-        model  = ConfigBoatCabinPhoto
-        fields = ['id', 'boat', 'category', 'image']
+        model  = ConfigBoatSector
+        fields = ['id', 'boat', 'name', 'image']
+
+    def validate(self, attrs):
+        boat = attrs.get('boat', getattr(self.instance, 'boat', None))
+        nome = (attrs.get('name', getattr(self.instance, 'name', '')) or '').strip()
+        if not nome:
+            raise serializers.ValidationError({'name': 'Escreva o nome do setor.'})
+        qs = ConfigBoatSector.objects.filter(boat=boat, name__iexact=nome)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError({'name': 'Este navio já tem um setor com esse nome.'})
+        attrs['name'] = nome
+        return attrs
 
 
-class BoatCabinPhotoViewSet(viewsets.ModelViewSet):
-    """A foto de cada categoria de cabine de um navio. Filtra por ?boat=<id>."""
-    serializer_class = BoatCabinPhotoSerializer
+class BoatSectorViewSet(viewsets.ModelViewSet):
+    """Os setores de cabine de um navio (nome + foto). Filtra por ?boat=<id>."""
+    serializer_class = BoatSectorSerializer
     pagination_class = None
+    parser_classes   = [MultiPartParser, FormParser, JSONParser]
     get_permissions  = _settings_perm('settings_boats')
 
     def get_queryset(self):
-        qs = ConfigBoatCabinPhoto.objects.all()
+        qs = ConfigBoatSector.objects.all()
         if self.action == 'list':
             boat = self.request.query_params.get('boat')
             return qs.filter(boat_id=boat) if boat else qs.none()
