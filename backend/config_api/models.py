@@ -1115,6 +1115,17 @@ class ConfigBoat(models.Model):
     # False = barco criado só para um roteiro (não aparece no catálogo geral).
     is_global   = models.BooleanField('No catálogo geral', default=True, db_index=True)
 
+    # ── A ficha do navio ─────────────────────────────────────────────────────
+    # O que o passageiro pergunta antes de escolher a cabine: o que tem a bordo,
+    # de quando é o navio (e de quando é a última reforma — num navio de 1998
+    # reformado ano passado, a reforma conta mais que o ano de construção),
+    # quanta gente leva e quantos decks tem.
+    attractions      = models.JSONField('Atrações', default=list, blank=True)
+    built_year       = models.PositiveSmallIntegerField('Ano de construção', null=True, blank=True)
+    refurbished_year = models.PositiveSmallIntegerField('Ano da última reforma', null=True, blank=True)
+    capacity         = models.PositiveIntegerField('Capacidade (passageiros)', null=True, blank=True)
+    decks            = models.PositiveSmallIntegerField('Decks', null=True, blank=True)
+
     class Meta:
         ordering = ['name']
         verbose_name = 'Barco'

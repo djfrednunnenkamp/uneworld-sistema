@@ -1254,7 +1254,22 @@ class BoatSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigBoat
-        fields = ['id', 'name', 'website', 'description', 'is_global', 'media']
+        fields = ['id', 'name', 'website', 'description', 'is_global', 'media',
+                  'attractions', 'built_year', 'refurbished_year', 'capacity', 'decks']
+
+    def validate_attractions(self, value):
+        """Lista de textos limpos: sem vazio, sem repetido e sem item quilométrico.
+        O que chega da tela é o que vai para o PDF — não dá para confiar."""
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Formato inválido.')
+        vistos, saida = set(), []
+        for item in value[:60]:
+            t = ' '.join(str(item or '').split())[:120]
+            chave = t.casefold()
+            if t and chave not in vistos:
+                vistos.add(chave)
+                saida.append(t)
+        return saida
 
 
 class BoatViewSet(viewsets.ModelViewSet):
