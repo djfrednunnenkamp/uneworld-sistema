@@ -22,9 +22,9 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      BusMap, BusMapRow, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryCategory, ConfigContinent,
-                     ConfigItineraryType, ConfigMaritimeCompany, ConfigCurrency, ConfigKeyword, ConfigCostCategory,
+                     ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
-                     ConfigInclusion, ConfigHighlight, ConfigSpecialDate,
+                     ConfigInclusion, ConfigSpecialDate,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
@@ -887,20 +887,7 @@ class ItineraryCategoryViewSet(viewsets.ModelViewSet):
     get_permissions = _settings_perm('settings_itinerary_categories')
 
 
-# ── Listas do Roteiro: Tipos de Roteiro, Companhias Marítimas, Moedas ──
-
-class ItineraryTypeSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigItineraryType
-        fields = ['id', 'name']
-
-
-class ItineraryTypeViewSet(viewsets.ModelViewSet):
-    queryset = ConfigItineraryType.objects.all()
-    serializer_class = ItineraryTypeSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_itinerary_types')
-
+# ── Listas do Roteiro: Companhias Marítimas, Moedas ──
 
 class MaritimeCompanySerializer(serializers.ModelSerializer):
     class Meta:
@@ -941,23 +928,6 @@ class CurrencyViewSet(viewsets.ModelViewSet):
     serializer_class = CurrencySerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_currencies')
-
-
-class KeywordSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigKeyword
-        fields = ['id', 'name']
-
-
-class KeywordViewSet(viewsets.ModelViewSet):
-    serializer_class = KeywordSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_keywords')
-
-    def get_queryset(self):
-        qs = ConfigKeyword.objects.all()
-        q = self.request.query_params.get('q', '').strip()
-        return qs.filter(name__icontains=q) if q else qs
 
 
 class CostCategorySerializer(serializers.ModelSerializer):
@@ -1081,23 +1051,6 @@ class InclusionViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = ConfigInclusion.objects.all()
-        q = self.request.query_params.get('q', '').strip()
-        return qs.filter(name__icontains=q) if q else qs
-
-
-class HighlightSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigHighlight
-        fields = ['id', 'name']
-
-
-class HighlightViewSet(viewsets.ModelViewSet):
-    serializer_class = HighlightSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_highlights')
-
-    def get_queryset(self):
-        qs = ConfigHighlight.objects.all()
         q = self.request.query_params.get('q', '').strip()
         return qs.filter(name__icontains=q) if q else qs
 

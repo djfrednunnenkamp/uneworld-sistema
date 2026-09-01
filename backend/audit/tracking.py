@@ -258,9 +258,9 @@ FIELD_LABELS = {
     'payer_name': 'Pagante', 'payer_document': 'Doc. do pagante',
     # ── Roteiro (Itinerary) e filhos ──
     'slug': 'Slug', 'trip_type': 'Tipo', 'is_own_product': 'Produto próprio',
-    'is_featured': 'Destaque', 'has_voo': 'Transporte aéreo', 'has_barco': 'Transporte marítimo',
+    'has_voo': 'Transporte aéreo', 'has_barco': 'Transporte marítimo',
     'has_terrestre': 'Transporte terrestre', 'continent': 'Continente',
-    'itinerary_type': 'Tipo de roteiro', 'maritime_company': 'Companhia marítima',
+    'maritime_company': 'Companhia marítima',
     'base_currency': 'Moeda base', 'custom_clauses': 'Cláusulas personalizadas',
     'payment_plan': 'Plano de pagamento', 'payment_plans': 'Planos de pagamento',
     'a_vista_discount_mode': 'Desconto à vista (tipo)', 'a_vista_discount_value': 'Desconto à vista (valor)',

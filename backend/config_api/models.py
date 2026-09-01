@@ -926,21 +926,6 @@ class ConfigContinent(models.Model):
         return self.name
 
 
-class ConfigItineraryType(models.Model):
-    """Tipo de roteiro como LISTA extensível (ex.: Aéreo, Terrestre, Marítimo,
-    Cruzeiro, Rodoviário). Complementa — não substitui — o campo de choices
-    Itinerary.trip_type ('aereo'/'terrestre'), que é preservado por compatibilidade."""
-    name = models.CharField('Nome', max_length=120, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Tipo de Roteiro'
-        verbose_name_plural = 'Tipos de Roteiro'
-
-    def __str__(self):
-        return self.name
-
-
 class ConfigMaritimeCompany(models.Model):
     """Companhia marítima / de cruzeiro (ex.: MSC, Costa, Royal Caribbean)."""
     name    = models.CharField('Nome', max_length=200, unique=True)
@@ -950,20 +935,6 @@ class ConfigMaritimeCompany(models.Model):
         ordering = ['name']
         verbose_name = 'Companhia Marítima'
         verbose_name_plural = 'Companhias Marítimas'
-
-    def __str__(self):
-        return self.name
-
-
-class ConfigKeyword(models.Model):
-    """Palavra-chave de roteiro (tag). Cadastrada em Configurações e escolhida nos
-    roteiros; pode ser criada na hora pelo popup do roteiro."""
-    name = models.CharField('Nome', max_length=120, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Palavra-chave'
-        verbose_name_plural = 'Palavras-chave'
 
     def __str__(self):
         return self.name
@@ -1027,20 +998,6 @@ class ConfigInclusion(models.Model):
         ordering = ['name']
         verbose_name = 'Incluso'
         verbose_name_plural = 'Inclusos'
-
-    def __str__(self):
-        return self.name
-
-
-class ConfigHighlight(models.Model):
-    """Destaque de um pacote/roteiro (ex.: Guia em português, City tour incluso,
-    Hotéis 5 estrelas). Cadastrado em Configurações e escolhido nos roteiros."""
-    name = models.CharField('Nome', max_length=200, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Destaque'
-        verbose_name_plural = 'Destaques'
 
     def __str__(self):
         return self.name

@@ -2,7 +2,7 @@ import re
 from django.db import transaction
 from rest_framework import serializers
 
-from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigKeyword, ConfigInclusion, ConfigHighlight, ConfigItineraryType, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
+from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
 from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
@@ -290,27 +290,9 @@ class ItineraryFlightSerializer(serializers.ModelSerializer):
                   'departs_at', 'arrives_at', 'order']
 
 
-class KeywordMiniSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = ConfigKeyword
-        fields = ['id', 'name']
-
-
 class InclusionMiniSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ConfigInclusion
-        fields = ['id', 'name']
-
-
-class HighlightMiniSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = ConfigHighlight
-        fields = ['id', 'name']
-
-
-class ItineraryTypeMiniSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = ConfigItineraryType
         fields = ['id', 'name']
 
 
@@ -565,7 +547,6 @@ class ItinerarySerializer(serializers.ModelSerializer):
     shared_agencies_data = serializers.SerializerMethodField()
 
     # ── Novos campos (WordPress) — todos ADITIVOS e opcionais ──
-    itinerary_type_name   = serializers.CharField(source='itinerary_type.name', read_only=True, default=None)
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
     # cities/countries/airports: escrita por IDs (M2M); *_data: leitura resumida.
     cities        = serializers.PrimaryKeyRelatedField(queryset=ConfigCity.objects.all(), many=True, required=False)
@@ -576,14 +557,8 @@ class ItinerarySerializer(serializers.ModelSerializer):
     continents_data = ContinentMiniSerializer(source='continents', many=True, read_only=True)
     airports      = serializers.PrimaryKeyRelatedField(queryset=Airport.objects.all(), many=True, required=False)
     airports_data = AirportMiniSerializer(source='airports', many=True, read_only=True)
-    keywords      = serializers.PrimaryKeyRelatedField(queryset=ConfigKeyword.objects.all(), many=True, required=False)
-    keywords_data = KeywordMiniSerializer(source='keywords', many=True, read_only=True)
     inclusions      = serializers.PrimaryKeyRelatedField(queryset=ConfigInclusion.objects.all(), many=True, required=False)
     inclusions_data = InclusionMiniSerializer(source='inclusions', many=True, read_only=True)
-    highlights      = serializers.PrimaryKeyRelatedField(queryset=ConfigHighlight.objects.all(), many=True, required=False)
-    highlights_data = HighlightMiniSerializer(source='highlights', many=True, read_only=True)
-    itinerary_types      = serializers.PrimaryKeyRelatedField(queryset=ConfigItineraryType.objects.all(), many=True, required=False)
-    itinerary_types_data = ItineraryTypeMiniSerializer(source='itinerary_types', many=True, read_only=True)
     special_dates        = serializers.PrimaryKeyRelatedField(queryset=ConfigSpecialDate.objects.all(), many=True, required=False)
     special_dates_data   = SpecialDateMiniSerializer(source='special_dates', many=True, read_only=True)
     days          = ItineraryDaySerializer(many=True, required=False)      # gravável (upsert)
@@ -665,7 +640,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'is_own_product', 'is_featured', 'badge_text', 'badge_color',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'is_own_product', 'badge_text', 'badge_color',
                   'has_voo', 'has_barco', 'has_terrestre',
                   'clauses', 'custom_clauses', 'clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
@@ -707,13 +682,10 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'terrestre_notes', 'terrestre_notes_template', 'terrestre_notes_template_linked',
                   'boat_notes', 'boat_notes_template', 'boat_notes_template_linked',
                   # novos:
-                  'itinerary_type', 'itinerary_type_name',
                   'maritime_company', 'maritime_company_name',
                   'cities', 'cities_data', 'countries', 'countries_data',
-                  'airports', 'airports_data', 'keywords', 'keywords_data',
+                  'airports', 'airports_data',
                   'inclusions', 'inclusions_data', 'inclusion_counts',
-                  'highlights', 'highlights_data',
-                  'itinerary_types', 'itinerary_types_data',
                   'special_dates', 'special_dates_data',
                   'days', 'images', 'map_points',
                   'status', 'is_published', 'has_unpublished_changes', 'published_at',
@@ -729,7 +701,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
         # apenas 'roteiros_edit' mandaria um roteiro pra lixeira via PATCH, furando a
         # permissão de exclusão (superusuário).
         #
-        # NOTA (relacionamentos obrigatórios): category/continent/itinerary_type NÃO são
+        # NOTA (relacionamentos obrigatórios): category/continent NÃO são
         # tornados obrigatórios de propósito — o fluxo de criação (ItineraryCreateModal
         # envia só name+datas) e roteiros já existentes com esses campos nulos quebrariam.
         # A obrigatoriedade é aplicada onde é seguro: nas child tables novas (day_number
@@ -819,7 +791,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
         # passageiros 1:1 (que o resto do sistema assume existir) formam uma unidade.
         # Uma falha no meio deixaria um roteiro pela metade, sem lista/acomodações.
         with transaction.atomic():
-            itinerary = super().create(validated_data)   # trata cities (M2M), itinerary_type, maritime_company
+            itinerary = super().create(validated_data)   # trata cities (M2M) e maritime_company
             self._sync_publish_from_visibility(itinerary, validated_data)
             self._save_accommodation_lines(itinerary, accommodation_lines)
             if days is not None:
@@ -832,8 +804,8 @@ class ItinerarySerializer(serializers.ModelSerializer):
     # M2M do roteiro que precisam entrar no log (o diff escalar não os pega).
     _M2M_AUDIT = {
         'countries': 'Países', 'cities': 'Cidades', 'continents': 'Continentes',
-        'airports': 'Aeroportos', 'keywords': 'Palavras-chave', 'inclusions': 'Inclusos',
-        'highlights': 'Destaques', 'itinerary_types': 'Tipos de roteiro', 'special_dates': 'Datas especiais',
+        'airports': 'Aeroportos', 'inclusions': 'Inclusos',
+        'special_dates': 'Datas especiais',
         'shared_agencies': 'Agências com acesso',
     }
 
@@ -907,7 +879,6 @@ class ItineraryListSerializer(serializers.ModelSerializer):
     continent_names       = serializers.SerializerMethodField()
     countries_data        = serializers.SerializerMethodField()
     # Aditivos (o frontend ignora campos extras) — úteis para novas colunas na listagem.
-    itinerary_type_name   = serializers.CharField(source='itinerary_type.name', read_only=True, default=None)
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
     cover                 = serializers.SerializerMethodField()   # miniatura da capa
     custo_real_done       = serializers.SerializerMethodField()   # financeiro (custo real) concluído
@@ -922,7 +893,7 @@ class ItineraryListSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
                   'badge_text', 'badge_color',
                   'category_name', 'continent_name', 'continent_names', 'countries_data',
-                  'itinerary_type_name', 'maritime_company_name', 'cover', 'custo_real_done',
+                  'maritime_company_name', 'cover', 'custo_real_done',
                   'status', 'is_published', 'has_unpublished_changes', 'order', 'is_own_product', 'pinned_position',
                   'visibility', 'shared_agencies_count', 'shared_agencies_data',
                   'pub_name', 'pub_start_date', 'pub_end_date',

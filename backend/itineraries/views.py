@@ -773,11 +773,11 @@ def compute_site_order(pool=None):
 
 class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = Itinerary.objects.select_related(
-        'category', 'continent', 'itinerary_type', 'maritime_company', 'pricing',
+        'category', 'continent', 'maritime_company', 'pricing',
     ).prefetch_related(
         'accommodation_lines__accommodation_type',
-        'cities__state__country__continent', 'countries__continent', 'airports', 'keywords', 'inclusions', 'highlights',
-        'itinerary_types', 'special_dates', 'continents',
+        'cities__state__country__continent', 'countries__continent', 'airports', 'inclusions',
+        'special_dates', 'continents',
         'days__city', 'days__images', 'images', 'shared_agencies', 'map_points__photos',
     )
     pagination_class = StandardResultsPagination
@@ -1001,8 +1001,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             copy.save()
 
             # Many-to-many (apontam para itens de configuração — seguros de compartilhar)
-            for f in ('continents', 'cities', 'countries', 'airports', 'keywords', 'inclusions',
-                      'highlights', 'itinerary_types', 'special_dates', 'clauses'):
+            for f in ('continents', 'cities', 'countries', 'airports', 'inclusions',
+                      'special_dates', 'clauses'):
                 getattr(copy, f).set(getattr(orig, f).all())
 
             # Aéreo: partidas + voos

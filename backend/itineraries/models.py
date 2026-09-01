@@ -66,8 +66,6 @@ class Itinerary(models.Model):
     trip_type   = models.CharField('Tipo', max_length=20, choices=TYPE_CHOICES, default='aereo')
     # Produto próprio da UneWorld (operação própria) vs. de terceiro/parceiro.
     is_own_product = models.BooleanField('Produto próprio da UneWorld', default=True)
-    # Marca o roteiro como destaque (ex.: aparecer em vitrine/home).
-    is_featured    = models.BooleanField('Destaque do roteiro', default=False)
     # Selo/etiqueta em destaque no canto da capa (ex.: "ÚLTIMAS VAGAS"). Texto +
     # cor de fundo escolhidos pelo usuário; aparece na vitrine e nos previews.
     badge_text     = models.CharField('Texto do selo', max_length=40, blank=True, default='')
@@ -89,12 +87,8 @@ class Itinerary(models.Model):
 
     # ── Classificação (campos migrados do WordPress) ──
     # ADITIVOS: não substituem `trip_type` (choices aereo/terrestre) nem `category`,
-    # que continuam existindo e funcionando. `itinerary_type` é a taxonomia extensível
-    # por lista; `maritime_company` só se aplica a roteiros marítimos/cruzeiros;
-    # `cities` são as cidades visitadas (múltipla seleção).
-    itinerary_type   = models.ForeignKey('config_api.ConfigItineraryType', null=True, blank=True,
-                                          on_delete=models.SET_NULL, related_name='itineraries',
-                                          verbose_name='Tipo de roteiro (lista)')
+    # que continuam existindo e funcionando. `maritime_company` só se aplica a
+    # roteiros marítimos/cruzeiros; `cities` são as cidades visitadas.
     maritime_company = models.ForeignKey('config_api.ConfigMaritimeCompany', null=True, blank=True,
                                           on_delete=models.SET_NULL, related_name='itineraries',
                                           verbose_name='Companhia marítima')
@@ -104,16 +98,10 @@ class Itinerary(models.Model):
                                                related_name='itineraries', verbose_name='Países')
     airports         = models.ManyToManyField('config_api.Airport', blank=True,
                                                related_name='itineraries', verbose_name='Aeroportos')
-    keywords         = models.ManyToManyField('config_api.ConfigKeyword', blank=True,
-                                               related_name='itineraries', verbose_name='Palavras-chave')
     inclusions       = models.ManyToManyField('config_api.ConfigInclusion', blank=True,
                                                related_name='itineraries', verbose_name='Inclusos no pacote')
     # Quantidade por item incluso: {"<inclusion_id>": <qtde>}. Ausente/1 = uma vez.
     inclusion_counts = models.JSONField('Quantidades dos inclusos', default=dict, blank=True)
-    highlights       = models.ManyToManyField('config_api.ConfigHighlight', blank=True,
-                                               related_name='itineraries', verbose_name='Destaques')
-    itinerary_types  = models.ManyToManyField('config_api.ConfigItineraryType', blank=True,
-                                               related_name='typed_itineraries', verbose_name='Tipos de roteiro')
     special_dates    = models.ManyToManyField('config_api.ConfigSpecialDate', blank=True,
                                                related_name='itineraries', verbose_name='Datas especiais')
 
