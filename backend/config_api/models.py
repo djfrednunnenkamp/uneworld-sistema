@@ -549,18 +549,21 @@ class ConfigBoatSector(models.Model):
 
 
 class ConfigShipCabin(models.Model):
-    """Categoria de cabine de navio. Igual ao tipo de acomodação: nome +
-    capacidade + se é para casal.
+    """Cabine de navio. Dois escopos, e a diferença importa:
 
-    Dois escopos, e a diferença importa:
-      sem roteiro → o MODELO PADRÃO (Configurações › Cabines de navio): a lista
-                    de categorias que todo navio oferece (Duplo Casal, Twin,
-                    Single). Aqui `category` fica vazia — setor é coisa do
-                    navio, não do modelo;
-      com roteiro → a cópia FIXA feita quando o navio entrou no roteiro, uma
-                    linha por SETOR do navio × categoria do modelo. Aqui
-                    `category` é o nome do setor. Mexer no navio depois não
-                    mexe aqui — roteiro vendido não muda sozinho.
+      sem roteiro → o MODELO PADRÃO (Configurações › Cabines de navio): só os
+                    NOMES das cabines (Interior, Externa, Varanda, Suíte), que é
+                    a lista de onde um navio novo parte para montar os setores
+                    dele. Aqui só `name` vale — `category`, `capacity` e
+                    `is_couple` ficam no padrão e não são usados: ocupação
+                    (Duplo Casal, Twin, Single) é tipo de ACOMODAÇÃO, não cabine;
+
+      com roteiro → a cópia FIXA feita quando o navio entrou no roteiro: uma
+                    linha por cabine do navio × acomodação — `category` é a
+                    cabine ("Balcão Juliet Inferior") e `name`/`capacity`/
+                    `is_couple` são a ocupação. É assim que o preço agrupa
+                    (categoria + capacidade). Mexer no navio depois não mexe
+                    aqui — roteiro vendido não muda sozinho.
     """
     category  = models.CharField('Categoria / setor', max_length=200, blank=True, default='', db_index=True)
     name      = models.CharField('Nome', max_length=200)

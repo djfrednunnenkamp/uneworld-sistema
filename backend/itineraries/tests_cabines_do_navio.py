@@ -1,13 +1,13 @@
 """As cabines que um roteiro recebe quando o navio entra nele.
 
-São duas metades, e a divisão é o ponto: o SETOR vem do navio (existe no casco,
-é igual em qualquer roteiro) e a CATEGORIA vem do modelo padrão de Configurações
-(é decisão comercial). O roteiro recebe uma linha por cruzamento, congelada — o
-que se mexer no navio depois não volta sozinho para cá.
+São duas metades, e a divisão é o ponto: a CABINE vem do navio (os setores dele,
+que existem no casco) e a OCUPAÇÃO vem das acomodações (Single, Duplo Casal,
+Duplo Twin — o que se vende). O roteiro recebe uma linha por cruzamento,
+congelada: o que se mexer no navio depois não volta sozinho para cá.
 """
 from django.test import TestCase
 
-from config_api.models import ConfigBoat, ConfigBoatSector, ConfigShipCabin
+from config_api.models import ConfigAccommodation, ConfigBoat, ConfigBoatSector, ConfigShipCabin
 from itineraries.models import Itinerary, ItineraryBoat
 from itineraries.views import copiar_cabines_do_navio
 
@@ -17,28 +17,28 @@ class CabinesDoNavioNoRoteiroTest(TestCase):
         self.navio = ConfigBoat.objects.create(name='MSC Teste')
         for nome in ('Balcão Juliet Inferior', 'Cabine Externa'):
             ConfigBoatSector.objects.create(boat=self.navio, name=nome)
-        # O modelo padrão: só categorias, sem setor. (O banco de teste já nasce
-        # com as categorias semeadas pela migração — aqui vale só o que o teste põe.)
-        ConfigShipCabin.objects.filter(itinerary__isnull=True).delete()
-        ConfigShipCabin.objects.create(name='Duplo Casal', capacity=2, is_couple=True)
-        ConfigShipCabin.objects.create(name='Single', capacity=1)
+        # A ocupação vem das acomodações. (O banco de teste já nasce com as
+        # semeadas pela migração — aqui vale só o que o teste põe.)
+        ConfigAccommodation.objects.filter(itinerary__isnull=True).delete()
+        ConfigAccommodation.objects.create(name='Duplo Casal', capacity=2, is_couple=True)
+        ConfigAccommodation.objects.create(name='Single', capacity=1)
         self.roteiro = Itinerary.objects.create(name='Roteiro de teste')
 
     def _vinculo(self):
         return ItineraryBoat.objects.create(itinerary=self.roteiro, config_boat=self.navio, name=self.navio.name)
 
-    def test_cruza_setor_do_navio_com_categoria_do_modelo(self):
+    def test_cruza_cabine_do_navio_com_acomodacao(self):
         criadas = copiar_cabines_do_navio(self._vinculo())
         self.assertEqual(criadas, 4)
         self.assertEqual(
             sorted(ConfigShipCabin.objects.filter(itinerary=self.roteiro).values_list('category', 'name')),
             [('Balcão Juliet Inferior', 'Duplo Casal'), ('Balcão Juliet Inferior', 'Single'),
              ('Cabine Externa', 'Duplo Casal'), ('Cabine Externa', 'Single')])
-        # A capacidade vem junto da categoria.
+        # A capacidade vem junto da acomodação.
         casal = ConfigShipCabin.objects.get(itinerary=self.roteiro, category='Cabine Externa', name='Duplo Casal')
         self.assertEqual((casal.capacity, casal.is_couple), (2, True))
 
-    def test_navio_sem_setor_nao_traz_nada(self):
+    def test_navio_sem_cabine_nao_traz_nada(self):
         ConfigBoatSector.objects.filter(boat=self.navio).delete()
         self.assertEqual(copiar_cabines_do_navio(self._vinculo()), 0)
         self.assertFalse(ConfigShipCabin.objects.filter(itinerary=self.roteiro).exists())
@@ -54,7 +54,13 @@ class CabinesDoNavioNoRoteiroTest(TestCase):
         self.assertEqual(copiar_cabines_do_navio(vinculo, forcar=True), 0)
         self.assertEqual(ConfigShipCabin.objects.filter(itinerary=self.roteiro).count(), 5)
 
-    def test_setor_repetido_no_mesmo_navio_nao_entra(self):
+    def test_acomodacao_do_roteiro_manda_na_global(self):
+        ConfigAccommodation.objects.create(itinerary=self.roteiro, name='Cabine Individual', capacity=1)
+        self.assertEqual(copiar_cabines_do_navio(self._vinculo()), 2)
+        self.assertEqual(sorted(set(ConfigShipCabin.objects.filter(itinerary=self.roteiro)
+                                    .values_list('name', flat=True))), ['Cabine Individual'])
+
+    def test_cabine_repetida_no_mesmo_navio_nao_entra(self):
         from django.db.utils import IntegrityError
         with self.assertRaises(IntegrityError):
             ConfigBoatSector.objects.create(boat=self.navio, name='Cabine Externa')

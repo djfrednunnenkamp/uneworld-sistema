@@ -430,22 +430,29 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
 def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     """Monta as cabines do ROTEIRO quando o navio entra nele.
 
-    São duas metades: os SETORES vêm do navio (é o que existe no casco) e as
-    CATEGORIAS vêm do modelo padrão de Configurações (é decisão comercial). Uma
-    linha para cada cruzamento — "Balcão Juliet Inferior · Duplo Casal".
+    São duas metades, e cada uma vem de onde nasce: a CABINE vem do navio (os
+    setores dele — é o que existe no casco) e a OCUPAÇÃO vem das acomodações
+    (Single, Duplo Casal, Duplo Twin, Triplo — é o que se vende). Uma linha para
+    cada cruzamento: "Balcão Juliet Inferior · Duplo Casal", que é exatamente
+    como o preço agrupa (categoria + capacidade).
 
-    Só cria o que ainda não existe lá (mesmo setor + nome), então repetir a
-    chamada não duplica nada e nunca reescreve uma cabine que alguém ajustou no
+    As acomodações são as RESOLVIDAS do roteiro: as próprias, se ele tiver, senão
+    as globais — a mesma regra do `?for=`.
+
+    Só cria o que ainda não existe lá (mesma cabine + ocupação), então repetir a
+    chamada não duplica nada e nunca reescreve uma linha que alguém ajustou no
     roteiro. Sem `forcar`, não faz nada se o roteiro já tiver cabine própria — é
     o caso do roteiro montado antes deste vínculo existir, que não pode ganhar
     cabine nova pelas costas."""
-    from config_api.models import ConfigBoatSector, ConfigShipCabin
+    from config_api.models import ConfigAccommodation, ConfigBoatSector, ConfigShipCabin
     if not itinerary_boat.config_boat_id:
         return 0
     setores = list(ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id)
                    .values_list('name', flat=True))
-    modelo = list(ConfigShipCabin.objects.filter(itinerary__isnull=True))
-    if not setores or not modelo:
+    ocupacoes = list(ConfigAccommodation.objects.filter(itinerary_id=itinerary_boat.itinerary_id))
+    if not ocupacoes:
+        ocupacoes = list(ConfigAccommodation.objects.filter(itinerary__isnull=True))
+    if not setores or not ocupacoes:
         return 0
     jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id)
     if jaTem.exists() and not forcar:
@@ -453,8 +460,8 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     existentes = {((c.category or '').strip(), c.name) for c in jaTem}
     novas = [
         ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, category=setor,
-                        name=c.name, capacity=c.capacity, is_couple=c.is_couple)
-        for setor in setores for c in modelo if (setor, c.name) not in existentes
+                        name=a.name, capacity=a.capacity, is_couple=a.is_couple)
+        for setor in setores for a in ocupacoes if (setor, a.name) not in existentes
     ]
     ConfigShipCabin.objects.bulk_create(novas)
     return len(novas)
