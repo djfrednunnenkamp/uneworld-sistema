@@ -665,7 +665,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'is_own_product', 'is_featured', 'badge_text', 'badge_color',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'is_own_product', 'is_featured', 'badge_text', 'badge_color',
                   'has_voo', 'has_barco', 'has_terrestre',
                   'clauses', 'custom_clauses', 'clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
@@ -919,7 +919,7 @@ class ItineraryListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
                   'badge_text', 'badge_color',
                   'category_name', 'continent_name', 'continent_names', 'countries_data',
                   'itinerary_type_name', 'maritime_company_name', 'cover', 'custo_real_done',

@@ -51,6 +51,10 @@ class Itinerary(models.Model):
     ]
 
     name        = models.CharField('Nome da viagem', max_length=300)
+    # Linha de apoio do título — o que o nome não cabe dizer ("11 dias · saída
+    # garantida", "Réveillon em Lisboa"). Aparece embaixo do nome no roteiro e
+    # acompanha o título onde ele for mostrado; vazio = simplesmente não existe.
+    subtitle    = models.CharField('Subtítulo', max_length=200, blank=True, default='')
     slug        = models.SlugField('Slug', max_length=350, unique=True, blank=True)
     start_date  = models.DateField('Data de início', null=True, blank=True)
     end_date    = models.DateField('Data de término', null=True, blank=True)
