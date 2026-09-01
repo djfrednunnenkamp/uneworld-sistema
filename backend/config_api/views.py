@@ -24,7 +24,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
-                     ConfigInclusion, ConfigSpecialDate,
+                     ConfigInclusion, ConfigSpecialDate, ConfigBoatCabinPhoto,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
@@ -2229,6 +2229,26 @@ class ShipCabinSerializer(serializers.ModelSerializer):
         if qs.exists():
             raise serializers.ValidationError({'name': 'Já existe uma cabine com esse nome nesta categoria aqui.'})
         return attrs
+
+
+class BoatCabinPhotoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = ConfigBoatCabinPhoto
+        fields = ['id', 'boat', 'category', 'image']
+
+
+class BoatCabinPhotoViewSet(viewsets.ModelViewSet):
+    """A foto de cada categoria de cabine de um navio. Filtra por ?boat=<id>."""
+    serializer_class = BoatCabinPhotoSerializer
+    pagination_class = None
+    get_permissions  = _settings_perm('settings_boats')
+
+    def get_queryset(self):
+        qs = ConfigBoatCabinPhoto.objects.all()
+        if self.action == 'list':
+            boat = self.request.query_params.get('boat')
+            return qs.filter(boat_id=boat) if boat else qs.none()
+        return qs
 
 
 class ShipCabinViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):

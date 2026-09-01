@@ -514,6 +514,38 @@ class ConfigAccommodation(models.Model):
         return self.name
 
 
+def cabin_photo_path(instance, filename):
+    """Nome único (uuid) para a foto de uma categoria de cabine."""
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'bin'
+    return f'cabines/{uuid.uuid4().hex}.{ext}'
+
+
+class ConfigBoatCabinPhoto(models.Model):
+    """A FOTO de uma categoria de cabine de um navio.
+
+    A foto é do SETOR, não de cada tipo: "Balcão Juliet Superior" tem uma foto,
+    e o Duplo Casal, o Duplo Twin e o Single daquele setor mostram todos ela. Um
+    navio costuma ter três ou quatro dessas, não vinte.
+
+    A ligação com a cabine é pelo NOME da categoria (o mesmo texto que está em
+    `ConfigShipCabin.category`), e não por uma chave: a categoria é escrita à mão
+    na cabine, e uma tabela de categorias obrigaria a cadastrar o setor antes de
+    poder escrevê-lo.
+    """
+    boat     = models.ForeignKey('config_api.ConfigBoat', on_delete=models.CASCADE, related_name='cabin_photos')
+    category = models.CharField('Categoria / setor', max_length=200)
+    image    = models.ImageField('Foto', upload_to=cabin_photo_path, storage=public_media_storage)
+
+    class Meta:
+        ordering = ['category']
+        constraints = [models.UniqueConstraint(fields=['boat', 'category'], name='uniq_foto_categoria_cabine')]
+        verbose_name = 'Foto de categoria de cabine'
+        verbose_name_plural = 'Fotos de categoria de cabine'
+
+    def __str__(self):
+        return f'{self.category} — {self.boat_id}'
+
+
 class ConfigShipCabin(models.Model):
     """Tipo de cabine de navio (aba Valores › Navio). Igual ao tipo de acomodação:
     nome + capacidade + se é para casal. Opcionalmente agrupado em uma categoria/
