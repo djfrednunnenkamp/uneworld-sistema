@@ -671,7 +671,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'info_lamina_template', 'info_lamina_template_linked',
                   'info_weather_template', 'info_weather_template_linked',
                   'info_what_to_bring_template', 'info_what_to_bring_template_linked',
-                  'flight_notes', 'flight_notes_template', 'flight_notes_template_linked',
+                  'flight_notes', 'flight_notes_template', 'flight_notes_template_linked', 'baggage',
                   'hotel_notes', 'hotel_notes_template', 'hotel_notes_template_linked',
                   'accommodation_notes', 'accommodation_notes_template', 'accommodation_notes_template_linked',
                   'terrestre_notes', 'terrestre_notes_template', 'terrestre_notes_template_linked',

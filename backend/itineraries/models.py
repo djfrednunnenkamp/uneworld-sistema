@@ -160,6 +160,16 @@ class Itinerary(models.Model):
     # (Voo/Hotéis/Valores/Terrestre/Barco), com suporte a template (igual aos campos
     # de Informações do Roteiro).
     flight_notes        = models.TextField('Observações dos Voos', blank=True, default='')
+    # REGRA DE BAGAGEM do roteiro, estruturada — quantas malas despachadas e de
+    # mão, com peso e medida de cada uma. Vinha escrita à mão na observação dos
+    # voos, onde cada roteiro dizia de um jeito e nada podia ser somado, checado
+    # ou repetido no PDF sem alguém reescrever.
+    #
+    # {'despachadas': {...}, 'mao': {...}, 'observacao': ''} — cada mala com
+    # quantidade, peso_kg e a MEDIDA, que vem nos dois formatos que as companhias
+    # usam: 'lados' (55 × 35 × 25 cm) ou 'soma' (a soma dos três lados, 158 cm).
+    # Ver `utils/bagagem.js` no front, que é quem formata isso para gente ler.
+    baggage             = models.JSONField('Bagagem', default=dict, blank=True)
     hotel_notes         = models.TextField('Observações dos Hotéis', blank=True, default='')
     accommodation_notes = models.TextField('Observações dos Valores', blank=True, default='')
     terrestre_notes     = models.TextField('Observações do Terrestre', blank=True, default='')

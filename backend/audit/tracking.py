@@ -260,7 +260,7 @@ FIELD_LABELS = {
     'slug': 'Slug', 'trip_type': 'Tipo', 'product_kind': 'Modalidade', 'product_origin': 'Origem do produto',
     'has_voo': 'Transporte aéreo', 'has_barco': 'Transporte marítimo',
     'has_terrestre': 'Transporte terrestre', 'continent': 'Continente',
-    'maritime_company': 'Companhia marítima',
+    'maritime_company': 'Companhia marítima', 'baggage': 'Bagagem',
     'base_currency': 'Moeda base', 'custom_clauses': 'Cláusulas personalizadas',
     'payment_plan': 'Plano de pagamento', 'payment_plans': 'Planos de pagamento',
     'a_vista_discount_mode': 'Desconto à vista (tipo)', 'a_vista_discount_value': 'Desconto à vista (valor)',
