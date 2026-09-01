@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1170" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#444"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0D47A1"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8A6100"/>
+    </marker>
+    <marker id="arrowDashed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9E7A00"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2E7D32"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="1170" fill="#FFFFFF"/>
+
+  <!-- Title -->
+  <text x="500" y="32" text-anchor="middle" font-size="20" font-weight="700" fill="#222">
+    Como a Intranet publica conteúdo no site (uneworld-lp)
+  </text>
+  <text x="500" y="52" text-anchor="middle" font-size="12.5" fill="#666">
+    O site é estático: só lê a Intranet durante o build. O visitante nunca fala com a Intranet API.
+  </text>
+
+  <!-- 1. Equipe -->
+  <rect x="250" y="76" width="400" height="60" rx="10" fill="#FFF3E0" stroke="#F57C00" stroke-width="1.5"/>
+  <text x="450" y="102" text-anchor="middle" font-size="14.5" font-weight="700" fill="#7A4A00">Equipe UneWorld</text>
+  <text x="450" y="120" text-anchor="middle" font-size="12" fill="#7A4A00">(operadora de turismo)</text>
+
+  <!-- arrow 1 -->
+  <line x1="450" y1="136" x2="450" y2="176" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="470" y="161" font-size="12" fill="#333">① login (e-mail/senha)</text>
+
+  <!-- 2. Intranet Web -->
+  <rect x="250" y="176" width="400" height="110" rx="10" fill="#E3F2FD" stroke="#1565C0" stroke-width="1.5"/>
+  <text x="450" y="202" text-anchor="middle" font-size="15" font-weight="700" fill="#0D47A1">Intranet Web</text>
+  <text x="450" y="220" text-anchor="middle" font-size="12" fill="#0D47A1">(React) — painel interno</text>
+  <text x="450" y="240" text-anchor="middle" font-size="12" fill="#0D47A1">Home, Rodapé, Contatos, Treinamentos, Roteiros</text>
+  <rect x="365" y="252" width="170" height="24" rx="5" fill="#0D47A1"/>
+  <text x="450" y="269" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">Salvar e Publicar</text>
+
+  <!-- arrow 2a -->
+  <line x1="450" y1="286" x2="450" y2="314" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="470" y="304" font-size="12" fill="#333">② REST /api/** (sessão + CSRF) — edita conteúdo do site</text>
+
+  <!-- arrow 2b (publish) -->
+  <line x1="450" y1="314" x2="450" y2="356" stroke="#0D47A1" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+  <text x="470" y="338" font-size="12" font-weight="600" fill="#0D47A1">③ POST /api/sitecontent/publish/</text>
+  <text x="470" y="352" font-size="11" fill="#0D47A1">(clique em "Salvar e Publicar")</text>
+
+  <!-- 3. Intranet API -->
+  <rect x="250" y="356" width="400" height="190" rx="10" fill="#E3F2FD" stroke="#1565C0" stroke-width="1.5"/>
+  <text x="450" y="382" text-anchor="middle" font-size="15" font-weight="700" fill="#0D47A1">Intranet API</text>
+  <text x="450" y="400" text-anchor="middle" font-size="12" fill="#0D47A1">(Django REST) — sessão/cookie</text>
+  <text x="450" y="422" text-anchor="middle" font-size="11.5" fill="#0D47A1">/api/sitecontent/*  /api/itineraries/*</text>
+  <text x="450" y="438" text-anchor="middle" font-size="11.5" fill="#0D47A1">/api/contacts/*  /api/trainings/*</text>
+  <rect x="335" y="454" width="230" height="60" rx="6" fill="#0D47A1"/>
+  <text x="450" y="474" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">publish_site()</text>
+  <text x="450" y="490" text-anchor="middle" font-size="10.5" fill="#DCE8FA">dispara o deploy do uneworld-lp</text>
+  <text x="450" y="504" text-anchor="middle" font-size="10.5" fill="#DCE8FA">via GitHub REST API</text>
+
+  <!-- PostgreSQL side box -->
+  <rect x="700" y="420" width="170" height="60" rx="10" fill="#E8F5E9" stroke="#2E7D32" stroke-width="1.5"/>
+  <text x="785" y="455" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5E20">PostgreSQL</text>
+  <line x1="650" y1="450" x2="696" y2="450" stroke="#444" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="672" y="440" text-anchor="middle" font-size="10.5" fill="#333">ORM</text>
+
+  <!-- arrow 3 -->
+  <line x1="450" y1="546" x2="450" y2="586" stroke="#8A6100" stroke-width="2" marker-end="url(#arrowGold)"/>
+  <text x="470" y="564" font-size="12" font-weight="600" fill="#8A6100">④ workflow_dispatch</text>
+  <text x="470" y="578" font-size="11" fill="#8A6100">GitHub REST API (PAT repo+workflow)</text>
+
+  <!-- 4. GitHub Actions -->
+  <rect x="250" y="586" width="400" height="220" rx="10" fill="#FFF8E1" stroke="#F9A825" stroke-width="1.5"/>
+  <text x="450" y="612" text-anchor="middle" font-size="15" font-weight="700" fill="#8A6100">GitHub Actions</text>
+  <text x="450" y="630" text-anchor="middle" font-size="11.5" fill="#8A6100">repo PersonalizeIT/uneworld-lp</text>
+  <text x="450" y="646" text-anchor="middle" font-size="11.5" fill="#8A6100">frontend-build-deploy.yml</text>
+  <rect x="280" y="660" width="340" height="100" rx="6" fill="#FFF3C4" stroke="#E0B94D"/>
+  <text x="450" y="678" text-anchor="middle" font-size="11.5" font-weight="700" fill="#6B4E00">npm run build (Astro)</text>
+  <text x="450" y="694" text-anchor="middle" font-size="10.5" fill="#6B4E00">login com conta de leitura própria</text>
+  <text x="450" y="710" text-anchor="middle" font-size="10.5" fill="#6B4E00">busca conteúdo publicado na Intranet</text>
+  <text x="450" y="726" text-anchor="middle" font-size="10.5" fill="#6B4E00">gera páginas estáticas</text>
+  <text x="450" y="742" text-anchor="middle" font-size="10.5" fill="#6B4E00">(output: "static" → dist/)</text>
+  <text x="450" y="776" text-anchor="middle" font-size="11.5" fill="#8A6100">aws s3 sync dist/ --delete</text>
+  <text x="450" y="792" text-anchor="middle" font-size="11.5" fill="#8A6100">+ invalidação de cache CloudFront</text>
+
+  <!-- dashed loop-back: GitHub Actions build reads Intranet API -->
+  <path d="M250,696 C110,696 110,500 246,500" fill="none" stroke="#9E7A00" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrowDashed)"/>
+  <text x="20" y="566" font-size="10.8" fill="#9E7A00">⑤ login (conta de leitura)</text>
+  <text x="20" y="580" font-size="10.8" fill="#9E7A00">+ GET itineraries/sitecontent/</text>
+  <text x="20" y="594" font-size="10.8" fill="#9E7A00">contacts/trainings</text>
+  <text x="20" y="608" font-size="10.8" fill="#9E7A00">— só durante o build</text>
+
+  <!-- arrow 4 -->
+  <line x1="450" y1="806" x2="450" y2="846" stroke="#2E7D32" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <text x="470" y="822" font-size="12" font-weight="600" fill="#2E7D32">⑥ deploy</text>
+  <text x="470" y="836" font-size="11" fill="#2E7D32">sync do dist/ + invalidação de cache</text>
+
+  <!-- 5. CloudFront + S3 -->
+  <rect x="250" y="846" width="400" height="110" rx="10" fill="#F1F8E9" stroke="#2E7D32" stroke-width="1.5"/>
+  <text x="450" y="874" text-anchor="middle" font-size="15" font-weight="700" fill="#1B5E20">CloudFront + S3</text>
+  <text x="450" y="892" text-anchor="middle" font-size="12" fill="#1B5E20">site estático uneworld-lp (Astro)</text>
+  <text x="450" y="910" text-anchor="middle" font-size="11" fill="#1B5E20">HTML já pronto — nada é consultado em tempo real</text>
+  <text x="450" y="926" text-anchor="middle" font-size="11" fill="#1B5E20">na Intranet API</text>
+
+  <!-- arrow 5 (visitor request, pointing up into the site) -->
+  <line x1="450" y1="1006" x2="450" y2="960" stroke="#37474F" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="470" y="985" font-size="12" font-weight="600" fill="#37474F">⑦ HTTPS</text>
+  <text x="470" y="999" font-size="11" fill="#37474F">recebe HTML já pronto</text>
+
+  <!-- 6. Visitante -->
+  <rect x="250" y="1006" width="400" height="70" rx="10" fill="#ECEFF1" stroke="#546E7A" stroke-width="1.5"/>
+  <text x="450" y="1036" text-anchor="middle" font-size="14" font-weight="600" fill="#37474F">Visitante do site</text>
+  <text x="450" y="1054" text-anchor="middle" font-size="11.5" fill="#37474F">(navegador)</text>
+
+  <!-- Bottom note -->
+  <rect x="40" y="1096" width="920" height="56" rx="8" fill="#FFF3E0" stroke="#F57C00"/>
+  <text x="500" y="1118" text-anchor="middle" font-size="12.5" font-weight="700" fill="#7A4A00">
+    O navegador do visitante NUNCA fala com a Intranet API — quem se autentica e lê os dados é o
+  </text>
+  <text x="500" y="1134" text-anchor="middle" font-size="12.5" font-weight="700" fill="#7A4A00">
+    processo de build (GitHub Actions), uma única vez por publicação (passo ③).
+  </text>
+</svg>
