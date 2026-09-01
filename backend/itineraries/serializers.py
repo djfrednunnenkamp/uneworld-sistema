@@ -1014,7 +1014,7 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
                   'currency', 'unit_value', 'exchange_rate', 'quantity', 'basis', 'occupancy', 'nights',
                   'rateio_rule', 'rateio_qty', 'flight_departure', 'terrestre_departure',
                   'accommodation_type', 'accommodation_type_name', 'accommodation_capacity',
-                  'is_fee', 'fee_capacities',
+                  'is_fee', 'fee_capacities', 'optional_id', 'optional_label',
                   'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
                   'flight_segment', 'flight_segment_name', 'flight_class', 'flight_class_name',
                   'tax_kind', 'tax_value', 'tax_name',

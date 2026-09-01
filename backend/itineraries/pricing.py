@@ -225,6 +225,9 @@ def compute(itinerary, pax=None):
     ship_on  = bool(getattr(itinerary, 'has_barco', False))
     train_on = bool(getattr(itinerary, 'has_trem', False))
     def _entra(i):
+        # Opcional é vendido À PARTE: quem compra o pacote não paga por ele.
+        if i.optional_id:
+            return False
         if i.ship_cabin_id:
             return train_on if getattr(i.ship_cabin, 'kind', 'navio') == 'trem' else ship_on
         return ship_on if (i.category or '').strip() == 'Transporte marítimo' else True

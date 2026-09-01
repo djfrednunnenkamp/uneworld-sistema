@@ -1116,6 +1116,15 @@ class ItineraryCostItem(models.Model):
     # as acomodações com essa capacidade (ex.: capacidade 2 = duplo casal e duplo
     # twin, que têm o mesmo preço). None = não usa escopo por capacidade.
     accommodation_capacity = models.PositiveSmallIntegerField('Capacidade da acomodação', null=True, blank=True)
+    # OPCIONAL (adicional vendido à parte): o custo é de um item da lista
+    # "Opcionais" das Informações do Roteiro. Guardado pelo id do item da lista
+    # (`data-id` do <li>) e não por FK, porque a lista é HTML — e com o RÓTULO
+    # do lado, denormalizado, para o custo sobreviver ao adicional ser renomeado
+    # ou apagado, como já acontece com a acomodação. Custo de opcional NÃO entra
+    # no preço do pacote: quem compra o pacote não paga por ele.
+    optional_id    = models.CharField('Opcional (id do item)', max_length=64, blank=True, default='', db_index=True)
+    optional_label = models.CharField('Opcional (nome)', max_length=200, blank=True, default='')
+
     # "Taxa" (Aplica a › Taxa): NÃO entra no preço net; vira valor separado que
     # alimenta a coluna de Taxas da acomodação. fee_capacities lista as capacidades
     # a que a taxa se aplica (ex.: [1] single, [2] duplo, [1,2] ambos, com o MESMO valor).
