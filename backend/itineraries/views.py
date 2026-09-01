@@ -431,7 +431,8 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     """Monta as cabines do ROTEIRO quando o navio entra nele.
 
     São duas metades, e cada uma vem de onde nasce: a CABINE vem do navio (os
-    setores dele — é o que existe no casco) e a OCUPAÇÃO vem das acomodações
+    setores dele — é o que existe no casco, pelo nome do catálogo quando há
+    correspondência) e a OCUPAÇÃO vem das acomodações
     (Single, Duplo Casal, Duplo Twin, Triplo — é o que se vende). Uma linha para
     cada cruzamento: "Balcão Juliet Inferior · Duplo Casal", que é exatamente
     como o preço agrupa (categoria + capacidade).
@@ -447,8 +448,14 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     from config_api.models import ConfigAccommodation, ConfigBoatSector, ConfigShipCabin
     if not itinerary_boat.config_boat_id:
         return 0
-    setores = list(ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id)
-                   .values_list('name', flat=True))
+    # Vale o nome do CATÁLOGO quando a cabine do navio tem correspondência: é o
+    # que faz dois navios com nomes diferentes ("Balcão Juliet Inferior" e
+    # "Varanda Inferior") caírem na mesma linha de preço do roteiro.
+    setores = []
+    for s in ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id).select_related('equivalent'):
+        nome = s.equivalent.name if s.equivalent_id else s.name
+        if nome not in setores:
+            setores.append(nome)
     ocupacoes = list(ConfigAccommodation.objects.filter(itinerary_id=itinerary_boat.itinerary_id))
     if not ocupacoes:
         ocupacoes = list(ConfigAccommodation.objects.filter(itinerary__isnull=True))

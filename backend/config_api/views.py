@@ -2225,9 +2225,12 @@ class ShipCabinSerializer(serializers.ModelSerializer):
 
 
 class BoatSectorSerializer(serializers.ModelSerializer):
+    boat_name       = serializers.CharField(source='boat.name', read_only=True)
+    equivalent_name = serializers.CharField(source='equivalent.name', read_only=True)
+
     class Meta:
         model  = ConfigBoatSector
-        fields = ['id', 'boat', 'name', 'image']
+        fields = ['id', 'boat', 'boat_name', 'name', 'image', 'equivalent', 'equivalent_name']
 
     def validate(self, attrs):
         boat = attrs.get('boat', getattr(self.instance, 'boat', None))
@@ -2240,21 +2243,43 @@ class BoatSectorSerializer(serializers.ModelSerializer):
         if qs.exists():
             raise serializers.ValidationError({'name': 'Este navio já tem um setor com esse nome.'})
         attrs['name'] = nome
+
+        # A correspondência com o catálogo é de UMA para uma dentro do navio.
+        equiv = attrs.get('equivalent', getattr(self.instance, 'equivalent', None))
+        if equiv is not None:
+            outra = ConfigBoatSector.objects.filter(boat=boat, equivalent=equiv)
+            if self.instance:
+                outra = outra.exclude(pk=self.instance.pk)
+            if outra.exists():
+                raise serializers.ValidationError(
+                    {'equivalent': f'"{outra.first().name}" já corresponde a essa cabine neste navio.'})
+        elif 'equivalent' not in attrs and not self.instance:
+            # Cabine nova cujo nome já existe no catálogo nasce correspondida —
+            # é o caso de quem partiu da lista padrão e não mudou nada.
+            achada = ConfigShipCabin.objects.filter(itinerary__isnull=True, name__iexact=nome).first()
+            if achada and not ConfigBoatSector.objects.filter(boat=boat, equivalent=achada).exists():
+                attrs['equivalent'] = achada
         return attrs
 
 
 class BoatSectorViewSet(viewsets.ModelViewSet):
-    """Os setores de cabine de um navio (nome + foto). Filtra por ?boat=<id>."""
+    """Os setores de cabine de um navio (nome + foto + a cabine equivalente do
+    catálogo). Filtra por ?boat=<id>; ?all=1 traz os de todos os navios, que é o
+    que a tela de correlação precisa."""
     serializer_class = BoatSectorSerializer
     pagination_class = None
     parser_classes   = [MultiPartParser, FormParser, JSONParser]
     get_permissions  = _settings_perm('settings_boats')
 
     def get_queryset(self):
-        qs = ConfigBoatSector.objects.all()
+        qs = ConfigBoatSector.objects.select_related('boat', 'equivalent')
         if self.action == 'list':
             boat = self.request.query_params.get('boat')
-            return qs.filter(boat_id=boat) if boat else qs.none()
+            if boat:
+                return qs.filter(boat_id=boat)
+            if self.request.query_params.get('all'):
+                return qs.order_by('boat__name', 'name')
+            return qs.none()
         return qs
 
 

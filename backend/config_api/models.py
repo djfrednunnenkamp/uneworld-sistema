@@ -537,10 +537,25 @@ class ConfigBoatSector(models.Model):
     # Sem foto é comum: o setor nasce só com o nome e a foto vem depois.
     image = models.ImageField('Foto', upload_to=cabin_photo_path, storage=public_media_storage,
                               null=True, blank=True)
+    # A CABINE DO CATÁLOGO que esta corresponde (Configurações › Cabines de
+    # navio). Cada navio batiza a cabine do seu jeito — "Balcão Juliet Inferior"
+    # num, "Varanda Inferior" noutro — e é isto que diz que as duas são a mesma
+    # coisa na hora de vender: o roteiro passa a agrupá-las sob o nome do
+    # catálogo, em vez de virar duas linhas de preço para o mesmo produto.
+    equivalent = models.ForeignKey('config_api.ConfigShipCabin', null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name='+',
+                                   verbose_name='Cabine equivalente')
 
     class Meta:
         ordering = ['name']
-        constraints = [models.UniqueConstraint(fields=['boat', 'name'], name='uniq_setor_do_navio')]
+        constraints = [
+            models.UniqueConstraint(fields=['boat', 'name'], name='uniq_setor_do_navio'),
+            # Um navio não pode ter duas cabines valendo a mesma do catálogo:
+            # a correspondência é de uma para uma dentro do barco.
+            models.UniqueConstraint(fields=['boat', 'equivalent'],
+                                    condition=models.Q(equivalent__isnull=False),
+                                    name='uniq_equivalencia_no_navio'),
+        ]
         verbose_name = 'Setor de cabines'
         verbose_name_plural = 'Setores de cabines'
 

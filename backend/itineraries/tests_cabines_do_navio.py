@@ -60,6 +60,22 @@ class CabinesDoNavioNoRoteiroTest(TestCase):
         self.assertEqual(sorted(set(ConfigShipCabin.objects.filter(itinerary=self.roteiro)
                                     .values_list('name', flat=True))), ['Cabine Individual'])
 
+    def test_navios_com_nomes_diferentes_caem_na_mesma_linha(self):
+        """Dois navios, mesma cabine com nomes diferentes: no roteiro é uma só."""
+        catalogo = ConfigShipCabin.objects.create(name='Varanda')
+        ConfigBoatSector.objects.filter(boat=self.navio, name='Cabine Externa').update(equivalent=catalogo)
+        outro = ConfigBoat.objects.create(name='MSC Outro')
+        ConfigBoatSector.objects.create(boat=outro, name='Balcão Panorâmico', equivalent=catalogo)
+
+        self.assertEqual(copiar_cabines_do_navio(self._vinculo()), 4)
+        vinculo2 = ItineraryBoat.objects.create(itinerary=self.roteiro, config_boat=outro, name=outro.name)
+        # O segundo navio não acrescenta nada: a cabine dele já está lá, com o
+        # nome do catálogo.
+        self.assertEqual(copiar_cabines_do_navio(vinculo2, forcar=True), 0)
+        self.assertEqual(sorted(set(ConfigShipCabin.objects.filter(itinerary=self.roteiro)
+                                    .values_list('category', flat=True))),
+                         ['Balcão Juliet Inferior', 'Varanda'])
+
     def test_cabine_repetida_no_mesmo_navio_nao_entra(self):
         from django.db.utils import IntegrityError
         with self.assertRaises(IntegrityError):
