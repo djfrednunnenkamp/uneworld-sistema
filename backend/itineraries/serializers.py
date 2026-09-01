@@ -623,10 +623,9 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   # Campos rich das "Informações do Roteiro" — renderizados CRUS via
                   # innerHTML no PDF do roteiro (generateItineraryHTML) e entram no
                   # published_data da vitrine. Sem sanitizar aqui = stored XSS (A-12).
-                  'info_general', 'info_optionals', 'info_tips', 'info_documents',
-                  'info_insurance', 'info_promo_rules', 'info_extras', 'info_values',
-                  'info_lamina', 'info_included', 'info_not_included',
-                  'info_required_docs', 'info_weather', 'info_what_to_bring'):
+                  'info_general', 'info_optionals', 'info_documents',
+                  'info_insurance', 'info_extras', 'info_lamina', 'info_included', 'info_not_included',
+                  'info_weather', 'info_what_to_bring'):
             if attrs.get(f):
                 attrs[f] = sanitize_html(attrs[f])
         return attrs
@@ -650,9 +649,9 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
                   # Aba "Informações do Roteiro" (textos ricos):
                   'info_general', 'info_included', 'info_not_included', 'info_optionals',
-                  'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
-                  'info_values', 'info_extras', 'info_lamina',
-                  'info_required_docs', 'info_weather', 'info_what_to_bring',
+                  'info_documents', 'info_insurance',
+                  'info_extras', 'info_lamina',
+                  'info_weather', 'info_what_to_bring',
                   'notes', 'map_embed_url',
                   # Aparência do mapa nativo (estilo + cores do modo ilustrado).
                   'map_style', 'map_land_color', 'map_water_color', 'map_highlight_color',
@@ -666,14 +665,10 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'info_included_template', 'info_included_template_linked',
                   'info_not_included_template', 'info_not_included_template_linked',
                   'info_optionals_template', 'info_optionals_template_linked',
-                  'info_tips_template', 'info_tips_template_linked',
                   'info_documents_template', 'info_documents_template_linked',
-                  'info_promo_rules_template', 'info_promo_rules_template_linked',
                   'info_insurance_template', 'info_insurance_template_linked',
-                  'info_values_template', 'info_values_template_linked',
                   'info_extras_template', 'info_extras_template_linked',
                   'info_lamina_template', 'info_lamina_template_linked',
-                  'info_required_docs_template', 'info_required_docs_template_linked',
                   'info_weather_template', 'info_weather_template_linked',
                   'info_what_to_bring_template', 'info_what_to_bring_template_linked',
                   'flight_notes', 'flight_notes_template', 'flight_notes_template_linked',

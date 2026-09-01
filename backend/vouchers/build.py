@@ -40,9 +40,9 @@ def resolve_blocks(voucher, settings_obj=None):
 INFO_FIELDS = [
     ('info_general', 'A experiência'), ('info_included', 'Incluso no Pacote'),
     ('info_not_included', 'Não Incluso no Pacote'), ('info_optionals', 'Opcionais'),
-    ('info_tips', 'Dicas de Viagem'), ('info_documents', 'Documentos Necessários'),
-    ('info_promo_rules', 'Regras Promoção'), ('info_insurance', 'Seguros'),
-    ('info_values', 'Informações sobre Valores'), ('info_extras', 'Extras'),
+    ('info_documents', 'Documentos Necessários'),
+    ('info_insurance', 'Seguros'),
+    ('info_extras', 'Extras'),
     ('info_lamina', 'Texto informativo da lâmina'),
     ('flight_notes', 'Observações dos Voos'), ('hotel_notes', 'Observações dos Hotéis'),
     ('accommodation_notes', 'Observações dos Valores'),

@@ -150,14 +150,10 @@ class Itinerary(models.Model):
     info_included      = models.TextField('Incluso no Pacote', blank=True, default='')
     info_not_included  = models.TextField('Não Incluso no Pacote', blank=True, default='')
     info_optionals     = models.TextField('Opcionais', blank=True, default='')
-    info_tips          = models.TextField('Dicas de Viagem', blank=True, default='')
     info_documents     = models.TextField('Documentos Necessários', blank=True, default='')
-    info_promo_rules   = models.TextField('Regras Promoção', blank=True, default='')
     info_insurance     = models.TextField('Seguros', blank=True, default='')
-    info_values        = models.TextField('Informações sobre Valores', blank=True, default='')
     info_extras        = models.TextField('Extras', blank=True, default='')
     info_lamina        = models.TextField('Texto informativo da lâmina', blank=True, default='')
-    info_required_docs  = models.TextField('Documentos Obrigatórios', blank=True, default='')
     info_weather        = models.TextField('Clima Previsto', blank=True, default='')
     info_what_to_bring  = models.TextField('O Que Levar', blank=True, default='')
     # Observações por aba (bagagem, políticas, etc.) — editadas nas próprias abas
@@ -235,22 +231,14 @@ class Itinerary(models.Model):
     info_not_included_template_linked = models.BooleanField(default=False)
     info_optionals_template         = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_optionals_template_linked  = models.BooleanField(default=False)
-    info_tips_template              = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_tips_template_linked       = models.BooleanField(default=False)
     info_documents_template         = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_documents_template_linked  = models.BooleanField(default=False)
-    info_promo_rules_template       = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_promo_rules_template_linked = models.BooleanField(default=False)
     info_insurance_template         = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_insurance_template_linked  = models.BooleanField(default=False)
-    info_values_template            = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_values_template_linked     = models.BooleanField(default=False)
     info_extras_template            = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_extras_template_linked     = models.BooleanField(default=False)
     info_lamina_template            = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_lamina_template_linked     = models.BooleanField(default=False)
-    info_required_docs_template        = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_required_docs_template_linked = models.BooleanField(default=False)
     info_weather_template              = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_weather_template_linked       = models.BooleanField(default=False)
     info_what_to_bring_template        = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
@@ -750,15 +738,12 @@ class ItineraryFieldTemplate(models.Model):
     Roteiro'. Cada template pertence a UM campo. Ao ser editado nas Configurações,
     reaplica o conteúdo aos roteiros vinculados (vínculo vivo ligado)."""
     FIELD_CHOICES = [
-        ('general',      'Informações'),
+        ('general',      'A experiência'),
         ('included',     'Incluso no Pacote'),
         ('not_included', 'Não Incluso no Pacote'),
         ('optionals',    'Opcionais'),
-        ('tips',         'Dicas de Viagem'),
         ('documents',    'Documentos Necessários'),
-        ('promo_rules',  'Regras Promoção'),
         ('insurance',    'Seguros'),
-        ('values',       'Informações sobre Valores'),
         ('extras',       'Extras'),
         ('lamina',       'Texto informativo da lâmina'),
         ('flights',      'Observações dos Voos'),
@@ -766,7 +751,6 @@ class ItineraryFieldTemplate(models.Model):
         ('accommodation','Observações dos Valores'),
         ('terrestre',    'Observações do Terrestre'),
         ('boat',         'Observações do Barco'),
-        ('required_docs', 'Documentos Obrigatórios'),
         ('weather',       'Clima Previsto'),
         ('what_to_bring', 'O Que Levar'),
     ]
@@ -776,11 +760,8 @@ class ItineraryFieldTemplate(models.Model):
         'included':     ('info_included',     'info_included_template',     'info_included_template_linked'),
         'not_included': ('info_not_included', 'info_not_included_template', 'info_not_included_template_linked'),
         'optionals':    ('info_optionals',    'info_optionals_template',    'info_optionals_template_linked'),
-        'tips':         ('info_tips',         'info_tips_template',         'info_tips_template_linked'),
         'documents':    ('info_documents',    'info_documents_template',    'info_documents_template_linked'),
-        'promo_rules':  ('info_promo_rules',  'info_promo_rules_template',  'info_promo_rules_template_linked'),
         'insurance':    ('info_insurance',    'info_insurance_template',    'info_insurance_template_linked'),
-        'values':       ('info_values',       'info_values_template',       'info_values_template_linked'),
         'extras':       ('info_extras',       'info_extras_template',       'info_extras_template_linked'),
         'lamina':       ('info_lamina',       'info_lamina_template',       'info_lamina_template_linked'),
         'flights':      ('flight_notes',        'flight_notes_template',        'flight_notes_template_linked'),
@@ -788,7 +769,6 @@ class ItineraryFieldTemplate(models.Model):
         'accommodation':('accommodation_notes', 'accommodation_notes_template', 'accommodation_notes_template_linked'),
         'terrestre':    ('terrestre_notes',     'terrestre_notes_template',     'terrestre_notes_template_linked'),
         'boat':         ('boat_notes',          'boat_notes_template',          'boat_notes_template_linked'),
-        'required_docs': ('info_required_docs', 'info_required_docs_template', 'info_required_docs_template_linked'),
         'weather':       ('info_weather', 'info_weather_template', 'info_weather_template_linked'),
         'what_to_bring': ('info_what_to_bring', 'info_what_to_bring_template', 'info_what_to_bring_template_linked'),
     }

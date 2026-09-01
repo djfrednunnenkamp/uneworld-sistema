@@ -840,9 +840,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     _LIST_DEFER = (
         'published_data', 'payment_plan', 'payment_plans', 'custom_clauses',
         'info_general', 'info_included', 'info_not_included', 'info_optionals',
-        'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
-        'info_values', 'info_extras', 'info_lamina', 'info_required_docs',
-        'info_weather', 'info_what_to_bring',
+        'info_documents', 'info_insurance',
+        'info_extras', 'info_lamina', 'info_weather', 'info_what_to_bring',
         'flight_notes', 'hotel_notes', 'accommodation_notes', 'terrestre_notes',
         'boat_notes',
     )
