@@ -526,12 +526,26 @@ class ConfigShipCabin(models.Model):
     # Vínculo OPCIONAL com um roteiro (igual à acomodação): null = global; setado
     # = exclusivo do roteiro.
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
+    # Vínculo OPCIONAL com um NAVIO. Os três escopos de uma cabine:
+    #   sem navio e sem roteiro → o MODELO PADRÃO (Configurações › Cabines de
+    #                             navio), de onde um navio novo copia as suas;
+    #   com navio               → as cabines DAQUELE navio (o cadastro dele);
+    #   com roteiro             → a cópia FIXA no roteiro, feita quando o navio
+    #                             entrou nele. Mexer no navio depois não mexe
+    #                             aqui — roteiro vendido não muda sozinho.
+    boat      = models.ForeignKey('config_api.ConfigBoat', null=True, blank=True, on_delete=models.CASCADE, related_name='cabins')
 
     class Meta:
         ordering = ['category', 'name']
-        # Nome único DENTRO de cada categoria — nos globais e dentro de cada roteiro.
+        # Nome único DENTRO de cada categoria, em cada escopo: no modelo padrão,
+        # dentro de cada navio e dentro de cada roteiro.
         constraints = [
-            models.UniqueConstraint(fields=['category', 'name'], condition=models.Q(itinerary__isnull=True), name='uniq_global_cabin'),
+            models.UniqueConstraint(fields=['category', 'name'],
+                                    condition=models.Q(itinerary__isnull=True, boat__isnull=True),
+                                    name='uniq_global_cabin'),
+            models.UniqueConstraint(fields=['boat', 'category', 'name'],
+                                    condition=models.Q(itinerary__isnull=True),
+                                    name='uniq_navio_cabin'),
             models.UniqueConstraint(fields=['itinerary', 'category', 'name'], name='uniq_roteiro_cabin'),
         ]
         verbose_name = 'Tipo de cabine'

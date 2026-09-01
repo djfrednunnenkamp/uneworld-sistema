@@ -2162,11 +2162,18 @@ def _scoped_config_qs(qs, view):
     it = view.request.query_params.get('itinerary')
     if it:
         return qs.filter(itinerary_id=it)
+    # `?boat=` só existe para as cabines: são as daquele navio (o cadastro dele).
+    boat = view.request.query_params.get('boat')
+    if boat and hasattr(qs.model, 'boat'):
+        return qs.filter(boat_id=boat, itinerary__isnull=True)
     forr = view.request.query_params.get('for')
     if forr:
         scoped = qs.filter(itinerary_id=forr)
         return scoped if scoped.exists() else qs.filter(itinerary__isnull=True)
-    return qs.filter(itinerary__isnull=True)
+    # Sem escopo nenhum: o modelo padrão. Cabine de navio não entra aqui — ela
+    # pertence ao navio, e o padrão é só o que não tem navio nem roteiro.
+    qs = qs.filter(itinerary__isnull=True)
+    return qs.filter(boat__isnull=True) if hasattr(qs.model, 'boat') else qs
 
 
 class AccommodationSerializer(serializers.ModelSerializer):
@@ -2206,14 +2213,17 @@ class ShipCabinSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigShipCabin
-        fields = ['id', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
+        fields = ['id', 'category', 'name', 'capacity', 'is_couple', 'itinerary', 'boat']
         validators = []   # unicidade por escopo (itinerary, category, name) — ver abaixo
 
     def validate(self, attrs):
         name = attrs.get('name', getattr(self.instance, 'name', None))
         cat  = attrs.get('category', getattr(self.instance, 'category', ''))
         itin = attrs.get('itinerary', getattr(self.instance, 'itinerary', None))
-        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin)
+        # A unicidade é POR ESCOPO: o mesmo "Cabine Externa / Single" pode existir
+        # no modelo padrão, em cada navio e em cada roteiro.
+        boat = attrs.get('boat', getattr(self.instance, 'boat', None))
+        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin, boat=boat)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():

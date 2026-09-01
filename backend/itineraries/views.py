@@ -402,6 +402,7 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
     # Qualquer mexida num navio acende "Público · pendente" (roteiro publicado).
     def perform_create(self, serializer):
         obj = serializer.save()
+        copiar_cabines_do_navio(obj)
         _touch_unpublished(obj.itinerary)
 
     def perform_update(self, serializer):
@@ -412,6 +413,45 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
         it = instance.itinerary
         instance.delete()
         _touch_unpublished(it)
+
+    @action(detail=True, methods=['post'], url_path='atualizar-cabines')
+    def atualizar_cabines(self, request, pk=None):
+        """Repuxa as cabines do navio para o roteiro, por pedido explícito.
+
+        As cabines do roteiro são uma CÓPIA congelada (roteiro vendido não muda
+        sozinho quando alguém edita o navio). Este é o botão que aceita a
+        mudança: traz o que falta e devolve quantas entraram."""
+        boat = self.get_object()
+        criadas = copiar_cabines_do_navio(boat, forcar=True)
+        _touch_unpublished(boat.itinerary)
+        return Response({'criadas': criadas})
+
+
+def copiar_cabines_do_navio(itinerary_boat, forcar=False):
+    """Copia as cabines do NAVIO para o ROTEIRO quando ele é adicionado.
+
+    Só copia o que ainda não existe lá (mesma categoria + nome), então repetir a
+    chamada não duplica nada e nunca reescreve uma cabine que alguém ajustou no
+    roteiro. Sem `forcar`, não faz nada se o roteiro já tiver cabine própria — é
+    o caso do roteiro montado antes deste vínculo existir, que não pode ganhar
+    cabine nova pelas costas."""
+    from config_api.models import ConfigShipCabin
+    if not itinerary_boat.config_boat_id:
+        return 0
+    doNavio = ConfigShipCabin.objects.filter(boat_id=itinerary_boat.config_boat_id, itinerary__isnull=True)
+    if not doNavio.exists():
+        return 0
+    jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id)
+    if jaTem.exists() and not forcar:
+        return 0
+    existentes = {(c.category or '', c.name) for c in jaTem}
+    novas = [
+        ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, category=c.category,
+                        name=c.name, capacity=c.capacity, is_couple=c.is_couple)
+        for c in doNavio if (c.category or '', c.name) not in existentes
+    ]
+    ConfigShipCabin.objects.bulk_create(novas)
+    return len(novas)
 
 
 class ItineraryDocumentFolderViewSet(viewsets.ModelViewSet):
