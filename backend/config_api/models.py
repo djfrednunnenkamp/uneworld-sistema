@@ -514,6 +514,11 @@ class ConfigAccommodation(models.Model):
         return self.name
 
 
+# Navio e trem andam juntos no sistema: são veículos com cabine, e o que muda é
+# o rótulo. Ver o comentário em ConfigBoat.
+TIPO_DE_VEICULO = [('navio', 'Navio'), ('trem', 'Trem')]
+
+
 def cabin_photo_path(instance, filename):   # a foto do SETOR de cabines
     """Nome único (uuid) para a foto de uma categoria de cabine."""
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'bin'
@@ -580,6 +585,9 @@ class ConfigShipCabin(models.Model):
                     (categoria + capacidade). Mexer no navio depois não mexe
                     aqui — roteiro vendido não muda sozinho.
     """
+    # De qual VEÍCULO é esta cabine — o catálogo de trem não se mistura com o de
+    # navio. Na cópia do roteiro ela nasce com o tipo do veículo que a trouxe.
+    kind      = models.CharField('Tipo', max_length=10, choices=TIPO_DE_VEICULO, default='navio', db_index=True)
     category  = models.CharField('Categoria / setor', max_length=200, blank=True, default='', db_index=True)
     name      = models.CharField('Nome', max_length=200)
     capacity  = models.PositiveIntegerField('Capacidade (pessoas)', default=1)
@@ -588,11 +596,11 @@ class ConfigShipCabin(models.Model):
     # = exclusivo do roteiro.
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
     class Meta:
-        ordering = ['category', 'name']
+        ordering = ['kind', 'category', 'name']
         # Nome único dentro de cada escopo: no modelo padrão e, por setor,
         # dentro de cada roteiro.
         constraints = [
-            models.UniqueConstraint(fields=['category', 'name'],
+            models.UniqueConstraint(fields=['kind', 'category', 'name'],
                                     condition=models.Q(itinerary__isnull=True),
                                     name='uniq_global_cabin'),
             models.UniqueConstraint(fields=['itinerary', 'category', 'name'], name='uniq_roteiro_cabin'),
@@ -1171,7 +1179,15 @@ class ConfigHotelMedia(models.Model):
 
 
 class ConfigBoat(models.Model):
-    """Catálogo de barcos (Configurações). Nome, site, descrição e mídias."""
+    """Catálogo de navios E TRENS (Configurações). Nome, site, descrição e mídias.
+
+    Trem e navio são a mesma coisa para o sistema: um veículo com cabines, que
+    entra no roteiro com data de embarque e cujas cabines viram linha de preço.
+    Em vez de duplicar tabela, serializer, tela e — pior — as FKs de preço,
+    contrato e reserva que apontam para a cabine, o que muda é o `kind`. Quem
+    lista filtra por ele; o resto do sistema nem precisa saber.
+    """
+    kind        = models.CharField('Tipo', max_length=10, choices=TIPO_DE_VEICULO, default='navio', db_index=True)
     name        = models.CharField('Nome', max_length=300, db_index=True)
     website     = models.CharField('Site', max_length=500, blank=True)
     description = models.TextField('Descrição', blank=True, default='')
@@ -1191,8 +1207,8 @@ class ConfigBoat(models.Model):
 
     class Meta:
         ordering = ['name']
-        verbose_name = 'Barco'
-        verbose_name_plural = 'Barcos'
+        verbose_name = 'Navio/trem'
+        verbose_name_plural = 'Navios e trens'
 
     def __str__(self):
         return self.name

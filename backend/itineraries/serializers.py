@@ -270,7 +270,7 @@ class ItineraryBoatSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ItineraryBoat
-        fields = ['id', 'itinerary', 'config_boat', 'config_boat_data', 'config_boat_linked',
+        fields = ['id', 'kind', 'itinerary', 'config_boat', 'config_boat_data', 'config_boat_linked',
                   'name', 'website', 'check_in', 'check_out', 'notes', 'order']
 
     def validate_notes(self, v):
@@ -640,7 +640,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
     class Meta:
         model  = Itinerary
         fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
-                  'has_voo', 'has_barco', 'has_terrestre',
+                  'has_voo', 'has_barco', 'has_terrestre', 'has_trem',
                   'clauses', 'custom_clauses', 'clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
                   'base_currency',

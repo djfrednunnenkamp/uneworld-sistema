@@ -387,7 +387,8 @@ class ItineraryHotelViewSet(viewsets.ModelViewSet):
 
 
 class ItineraryBoatViewSet(viewsets.ModelViewSet):
-    """Barcos reservados de um roteiro (aba Barco). Filtra por ?itinerary=<id>."""
+    """Navios e trens reservados de um roteiro (abas Navio e Trem). Filtra por
+    ?itinerary=<id>, e ?kind=navio|trem separa as duas abas."""
     serializer_class = ItineraryBoatSerializer
     pagination_class = None
     get_permissions  = _roteiro_edit_permissions
@@ -396,7 +397,10 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
         qs = ItineraryBoat.objects.all()
         if self.action == 'list':
             itinerary = self.request.query_params.get('itinerary')
-            return qs.filter(itinerary_id=itinerary) if itinerary else qs.none()
+            if not itinerary:
+                return qs.none()
+            # Sem `kind` a lista é de NAVIOS: é o que todo chamador antigo espera.
+            return qs.filter(itinerary_id=itinerary, kind=self.request.query_params.get('kind') or 'navio')
         return qs
 
     # Qualquer mexida num navio acende "Público · pendente" (roteiro publicado).
@@ -426,7 +430,7 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
         mudança: acerta os nomes pela correlação, funde o que virou a mesma
         cabine e traz o que falta."""
         boat = self.get_object()
-        renomeadas, fundidas = reconciliar_cabines_do_roteiro(boat.itinerary_id)
+        renomeadas, fundidas = reconciliar_cabines_do_roteiro(boat.itinerary_id, boat.kind)
         criadas = copiar_cabines_do_navio(boat, forcar=True)
         _touch_unpublished(boat.itinerary)
         return Response({'criadas': criadas, 'renomeadas': renomeadas, 'fundidas': fundidas})
@@ -471,15 +475,15 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
         return 0
     existentes = {((c.category or '').strip(), c.name) for c in jaTem}
     novas = [
-        ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, category=setor,
-                        name=a.name, capacity=a.capacity, is_couple=a.is_couple)
+        ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, kind=itinerary_boat.kind,
+                        category=setor, name=a.name, capacity=a.capacity, is_couple=a.is_couple)
         for setor in setores for a in ocupacoes if (setor, a.name) not in existentes
     ]
     ConfigShipCabin.objects.bulk_create(novas)
     return len(novas)
 
 
-def reconciliar_cabines_do_roteiro(itinerary_id):
+def reconciliar_cabines_do_roteiro(itinerary_id, kind='navio'):
     """Acerta as cabines JÁ COPIADAS no roteiro pela correlação entre navios.
 
     Quem correlaciona depois de o navio já estar no roteiro tem lá as linhas com
@@ -492,7 +496,7 @@ def reconciliar_cabines_do_roteiro(itinerary_id):
     para a que fica. Devolve (renomeadas, fundidas).
     """
     from config_api.models import ConfigBoatSector, ConfigShipCabin
-    navios = ItineraryBoat.objects.filter(itinerary_id=itinerary_id).values_list('config_boat_id', flat=True)
+    navios = ItineraryBoat.objects.filter(itinerary_id=itinerary_id, kind=kind).values_list('config_boat_id', flat=True)
     mapa = {}
     for s in ConfigBoatSector.objects.filter(boat_id__in=[n for n in navios if n]).select_related('equivalent'):
         if s.equivalent_id and s.equivalent.name.strip() != s.name.strip():
@@ -500,7 +504,7 @@ def reconciliar_cabines_do_roteiro(itinerary_id):
     if not mapa:
         return 0, 0
 
-    linhas = list(ConfigShipCabin.objects.filter(itinerary_id=itinerary_id))
+    linhas = list(ConfigShipCabin.objects.filter(itinerary_id=itinerary_id, kind=kind))
     porChave = {((c.category or '').strip(), c.name.strip()): c for c in linhas}
     renomeadas = fundidas = 0
     for c in linhas:

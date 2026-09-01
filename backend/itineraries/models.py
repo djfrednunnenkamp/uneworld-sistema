@@ -87,6 +87,7 @@ class Itinerary(models.Model):
     # (Voo/Barco/Terrestre). Independentes: um roteiro pode ter mais de um.
     has_voo        = models.BooleanField('Transporte aéreo (Voo)', default=False)
     has_barco      = models.BooleanField('Transporte marítimo (Barco)', default=False)
+    has_trem       = models.BooleanField('Transporte ferroviário (Trem)', default=False)
     has_terrestre  = models.BooleanField('Transporte terrestre', default=False)
     # Categoria puxa da lista "Categorias de acomodação" (Configurações › Categorias),
     # onde ficam Standard/Luxo/Internacional/Nacional etc.
@@ -893,8 +894,13 @@ class ItineraryHotel(models.Model):
 
 
 class ItineraryBoat(models.Model):
-    """Barco reservado do roteiro (aba 'Barco'). Espelha o hotel, alimentado
-    pelo catálogo de Barcos (Configurações)."""
+    """Navio OU TREM reservado do roteiro (abas 'Navio' e 'Trem'). Espelha o
+    hotel, alimentado pelo catálogo de Navios/Trens (Configurações).
+
+    O `kind` diz de qual aba a linha é. Trem e navio funcionam igual — veículo
+    com cabines, data de embarque, cabine virando linha de preço — e separar em
+    duas tabelas duplicaria também as FKs de preço, contrato e reserva."""
+    kind      = models.CharField('Tipo', max_length=10, default='navio', db_index=True)
     itinerary = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='boats')
     config_boat = models.ForeignKey('config_api.ConfigBoat', null=True, blank=True,
                                     on_delete=models.SET_NULL, related_name='+')
