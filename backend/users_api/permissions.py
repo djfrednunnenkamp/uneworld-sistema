@@ -370,8 +370,9 @@ def memberships_com_agencia(user):
     return list(user.agency_memberships.select_related('agency').all())
 
 
-def permissoes_ligadas_em_lote():
-    """`{user_id: [permissão…]}` de TODO MUNDO, numa consulta só.
+def permissoes_ligadas_em_lote(user_ids=None):
+    """`{user_id: [permissão…]}` de todo mundo (ou só de `user_ids`), numa
+    consulta só.
 
     A listagem precisa das permissões ligadas de cada linha. Perguntando uma a
     uma (`permissions_ligadas`), o Django monta um objeto de 465 colunas
@@ -388,9 +389,18 @@ def permissoes_ligadas_em_lote():
 
     citar = connection.ops.quote_name
     colunas = ', '.join(citar(campo) for campo in PERMISSION_FIELDS)
+    sql = f'SELECT {citar("user_id")}, {colunas} FROM {citar(UserPermissions._meta.db_table)}'
+    # Uma lista curta (a lixeira, o pop-up de um usuário) não precisa varrer as
+    # 465 colunas de todo mundo — são 2.100 linhas para responder por quatro.
+    parametros = []
+    if user_ids is not None:
+        ids = list(user_ids)
+        if not ids:
+            return {}
+        sql += f' WHERE {citar("user_id")} IN ({", ".join(["%s"] * len(ids))})'
+        parametros = ids
     with connection.cursor() as cursor:
-        cursor.execute(
-            f'SELECT {citar("user_id")}, {colunas} FROM {citar(UserPermissions._meta.db_table)}')
+        cursor.execute(sql, parametros)
         return {
             linha[0]: [campo for campo, ligada in zip(PERMISSION_FIELDS, linha[1:]) if ligada]
             for linha in cursor.fetchall()

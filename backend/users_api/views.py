@@ -178,6 +178,133 @@ def _two_factor_ligado(u):
     return TwoFactorConfig.objects.filter(user_id=u.pk, is_enabled=True).exists()
 
 
+# ── A LISTAGEM DE USUÁRIOS ───────────────────────────────────────────────────
+# Ela não monta objetos do Django: lê COLUNAS (`.values()`) e devolve dicionários.
+#
+# Com 2.100 usuários, instanciar User + UserPermissions (esta com 465 colunas
+# adiadas) + os vínculos de agência custava ~1s de processador e 3,3 MB de JSON
+# por abertura da tela — para desenhar vinte colunas. Lendo só o que a lista
+# mostra, filtra, ordena e exporta, sobra uma fração disso.
+#
+# O que só o pop-up de um usuário usa (recorte da foto, limite de armazenamento,
+# 2FA, cargo, comissão…) NÃO vem aqui: chega quando ele abre, por
+# `GET /api/users/<id>/`, que devolve o cadastro inteiro.
+
+CAMPOS_DA_LISTA = (
+    'id', 'username', 'email', 'first_name', 'last_name',
+    'is_staff', 'is_superuser', 'is_active', 'date_joined', 'last_login',
+    'password',                       # só para saber se a conta tem senha; nunca sai na resposta
+    'permissions__phone', 'permissions__cpf', 'permissions__birth_date',
+    'permissions__former_email', 'permissions__avatar',
+    'permissions__is_seller', 'permissions__is_promoter',
+    'permissions__job_role__name', 'permissions__profile_id', 'permissions__profile__name',
+    'permissions__is_deleted', 'permissions__deleted_at', 'permissions__updated_at',
+)
+
+CAMPOS_DO_SELETOR = (
+    'id', 'username', 'email', 'first_name', 'last_name',
+    'is_staff', 'is_superuser', 'is_active',
+    'permissions__avatar', 'permissions__is_deleted',
+)
+
+
+def _url_do_avatar(nome):
+    """A URL da foto a partir do NOME do arquivo — sem instanciar o modelo.
+    Quem responde é o mesmo storage do campo, então vale para o disco local e
+    para o S3 igualmente."""
+    if not nome:
+        return None
+    from .models import UserPermissions
+    return UserPermissions._meta.get_field('avatar').storage.url(nome)
+
+
+def _vinculos_de_agencia(so_estes=None):
+    """`{user_id: [(agency_id, nome de exibição)…]}` — duas consultas para a
+    lista inteira. O nome sai da propriedade do próprio modelo de agência (é ela
+    que decide entre nome fantasia, razão social e responsável), para a lista não
+    inventar uma regra de nome própria."""
+    from agencies.models import Agency, AgencyMember
+    from collections import defaultdict
+    membros = AgencyMember.objects.all()
+    if so_estes is not None:
+        membros = membros.filter(user_id__in=so_estes)
+    pares = list(membros.values_list('user_id', 'agency_id'))
+    nomes = {a.id: a.display_name for a in Agency.objects.filter(
+        id__in={aid for _, aid in pares}).only(
+        'id', 'person_type', 'company_name', 'name', 'last_name', 'responsible', 'email')}
+    por_usuario = defaultdict(list)
+    for uid, aid in pares:
+        por_usuario[uid].append((aid, nomes.get(aid) or f'Agência #{aid}'))
+    return por_usuario
+
+
+def linhas_da_listagem(users, seletor=False):
+    """As linhas prontas da listagem de usuários (lista completa ou seletor)."""
+    from django.contrib.auth.hashers import is_password_usable
+
+    linhas = list(users.values(*(CAMPOS_DO_SELETOR if seletor else CAMPOS_DA_LISTA)))
+    # Lista curta (a lixeira, um admin de agência) pergunta pelos vínculos DELA;
+    # a lista inteira leva todos de uma vez, que sai mais barato do que mandar
+    # dois mil identificadores para o banco.
+    ids = [r['id'] for r in linhas]
+    curta = len(ids) <= 500
+    vinculos = _vinculos_de_agencia(ids if curta else None)
+    ligadas = {} if seletor else permissoes_ligadas_em_lote(ids if curta else None)
+    todas = [] if seletor else list(PERMISSION_FIELDS)
+
+    prontas = []
+    for r in linhas:
+        uid = r['id']
+        interno = r['is_superuser'] or r['is_staff']
+        agencias = vinculos.get(uid, [])
+        # "Usuário de agência" é quem tem vínculo e NÃO é equipe interna — a
+        # mesma regra de `agency_scope_ids`.
+        de_agencia = bool(agencias) and not interno
+        nome = f"{r['first_name']} {r['last_name']}".strip() or r['username']
+        base = {
+            'id':             uid,
+            'username':       r['username'],
+            'email':          r['email'],
+            'full_name':      nome,
+            'avatar_url':     _url_do_avatar(r['permissions__avatar']),
+            'is_staff':       r['is_staff'],
+            'is_superuser':   r['is_superuser'],
+            'is_active':      r['is_active'],
+            'is_deleted':     bool(r['permissions__is_deleted']),
+            'is_agency_user': de_agencia,
+        }
+        if seletor:
+            prontas.append(base)
+            continue
+        cpf = r['permissions__cpf'] or ''
+        prontas.append({
+            **base,
+            'first_name':    r['first_name'],
+            'last_name':     r['last_name'],
+            'phone':         r['permissions__phone'] or '',
+            'cpf':           format_cpf(cpf) if cpf else '',
+            'birth_date':    r['permissions__birth_date'].isoformat() if r['permissions__birth_date'] else None,
+            'former_email':  r['permissions__former_email'] or '',
+            'agency_ids':    [aid for aid, _ in agencias] if de_agencia else [],
+            'agencies':      [{'id': aid, 'name': nome_ag} for aid, nome_ag in agencias] if de_agencia else [],
+            'is_seller':     bool(r['permissions__is_seller']),
+            'is_promoter':   bool(r['permissions__is_promoter']),
+            'job_role_name': r['permissions__job_role__name'],
+            # A senha só é lida para responder "esta conta já tem senha?" — o
+            # hash não entra na resposta.
+            'has_account':   is_password_usable(r['password'] or ''),
+            'date_joined':   r['date_joined'],
+            'last_login':    r['last_login'],
+            'updated_at':    r['permissions__updated_at'],
+            # Superusuário tem todas por definição, não por linha no banco.
+            'perms_on':      todas if r['is_superuser'] else ligadas.get(uid, []),
+            'profile_id':    r['permissions__profile_id'],
+            'profile_name':  r['permissions__profile__name'],
+            'deleted_at':    r['permissions__deleted_at'],
+        })
+    return prontas
+
+
 def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
     """`enxuto=True` troca o dicionário de 465 permissões por `perms_on`, a lista
     das ligadas — é o que a LISTAGEM manda (ver `permissions_ligadas`). O front
@@ -548,17 +675,10 @@ def user_list(request):
         users = (User.objects
                  .filter(agency_memberships__agency_id__in=admin_ids, is_superuser=False, is_staff=False)
                  .distinct().order_by('username'))
-    # Carrega de uma vez o que serialize_user consulta por usuário (permissões,
-    # perfil/cargo, agências) e os Termos, que valem para todos.
-    users = (users
-             .select_related('permissions__profile', 'permissions__job_role', 'two_factor')
-             .prefetch_related('agency_memberships__agency')
-             # As 465 colunas de permissão NÃO vêm no objeto: montá-las custava
-             # ~1 milhão de conversões de tipo com a lista inteira. Elas chegam
-             # prontas em `ligadas`, numa consulta só. Nada aqui lê uma delas
-             # pelo objeto — se um dia ler, o Django buscaria por linha, e a
-             # listagem voltaria a arrastar.
-             .defer(*(f'permissions__{campo}' for campo in PERMISSION_FIELDS)))
+    # Nada de select_related/prefetch/defer: `linhas_da_listagem` lê COLUNAS
+    # (`.values()`), sem instanciar User nem UserPermissions — as 465 colunas de
+    # permissão chegam prontas, numa consulta só, e os vínculos de agência em
+    # outras duas. Era aqui que a listagem gastava o segundo dela.
     # Lixeira × lista: quem decide é o BANCO, não um `if` depois de montar
     # (quem decide é o BANCO, não um `if` depois de montar todo mundo:
     # filtrando em Python, abrir a lixeira — dois usuários — fazia o servidor
@@ -567,17 +687,10 @@ def user_list(request):
     from django.db.models import Q
     users = (users.filter(permissions__is_deleted=True) if show_deleted
              else users.filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True)))
-    from config_api.models import TermsAndConditions
-    terms = TermsAndConditions.get()
-    ligadas = permissoes_ligadas_em_lote()
-    todas = list(PERMISSION_FIELDS)
-    return Response([
-        serialize_user(
-            u, get_user_permissions(u), terms=terms, enxuto=True,
-            # Superusuário tem tudo por definição, não por linha no banco.
-            perms_on=todas if u.is_superuser else ligadas.get(u.id, []))
-        for u in users
-    ])
+    # `?para=seletor`: quem só vai desenhar um nome numa lista (o filtro do Log,
+    # o seletor de usuário da operadora) não precisa de permissões, agências nem
+    # datas — são 2.100 linhas, e o que ninguém lê é peso puro.
+    return Response(linhas_da_listagem(users, seletor=request.query_params.get('para') == 'seletor'))
 
 
 @api_view(['GET'])

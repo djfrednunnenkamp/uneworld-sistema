@@ -142,3 +142,73 @@ class ListaEmUmaConsultaTest(APITestCase):
         self.assertNotIn('users_delete', linha['perms_on'])
         # Superusuário: tudo, por definição — não por linha no banco.
         self.assertEqual(len(dados['chefe']['perms_on']), len(PERMISSION_FIELDS))
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class ListaSoComOQueATelaDesenhaTest(APITestCase):
+    """A listagem manda os campos da TELA; o resto chega ao abrir o pop-up.
+
+    Cinquenta campos por linha × 2.100 usuários eram 3,3 MB e ~1s de
+    processador por abertura da página, para desenhar vinte colunas. Estes
+    testes travam os dois lados: o que a lista precisa continua vindo, e o que
+    só o cadastro usa não volta a passear pela rede.
+    """
+
+    # O que a tela de Usuários mostra, filtra, ordena ou exporta.
+    DA_TELA = {
+        'id', 'username', 'email', 'first_name', 'last_name', 'full_name', 'phone',
+        'cpf', 'birth_date', 'former_email', 'avatar_url', 'is_agency_user', 'agency_ids',
+        'agencies', 'is_seller', 'is_promoter', 'job_role_name', 'is_staff', 'is_superuser',
+        'is_active', 'has_account', 'date_joined', 'last_login', 'updated_at', 'perms_on',
+        'profile_id', 'profile_name', 'is_deleted', 'deleted_at',
+    }
+    # O que SÓ o pop-up de um usuário usa — vem de `GET /api/users/<id>/`.
+    DO_CADASTRO = {
+        'avatar_original_url', 'avatar_crop', 'lock_photo', 'lock_profile',
+        'storage_limit_bytes', 'require_two_factor', 'show_on_site', 'job_role',
+        'seller_commission_percent', 'two_factor_enabled', 'needs_terms_acceptance',
+        'permissions',
+    }
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser('chefe', 'chefe@x.com', 'Senha!2345')
+        self.client.force_authenticate(self.admin)
+        ag = Agency.objects.create(name='Agência Teste')
+        self.membro = User.objects.create_user('ana', 'ana@x.com', 'Senha!2345')
+        AgencyMember.objects.create(user=self.membro, agency=ag)
+
+    def _linha(self, params=''):
+        r = self.client.get(f'/api/users/{params}')
+        self.assertEqual(r.status_code, 200)
+        return next(u for u in r.json() if u['id'] == self.membro.id)
+
+    def test_a_lista_traz_tudo_o_que_a_tela_desenha(self):
+        faltando = self.DA_TELA - set(self._linha())
+        self.assertEqual(faltando, set(), f'a lista deixou de mandar: {sorted(faltando)}')
+
+    def test_a_lista_nao_carrega_o_que_so_o_popup_usa(self):
+        sobrando = self.DO_CADASTRO & set(self._linha())
+        self.assertEqual(sobrando, set(), f'voltou para a lista o que é do cadastro: {sorted(sobrando)}')
+
+    def test_o_hash_da_senha_nunca_sai_na_resposta(self):
+        """A senha é LIDA (para dizer se a conta já existe), mas não sai daqui."""
+        self.assertNotIn('password', self._linha())
+        self.assertTrue(self._linha()['has_account'])
+
+    def test_seletor_manda_so_o_nome_e_a_foto(self):
+        linha = self._linha('?para=seletor')
+        self.assertEqual(set(linha), {
+            'id', 'username', 'email', 'full_name', 'avatar_url',
+            'is_staff', 'is_superuser', 'is_active', 'is_deleted', 'is_agency_user'})
+
+    def test_o_cadastro_inteiro_continua_em_um_usuario(self):
+        """O pop-up pede o usuário por id — é de lá que vêm os campos que a
+        lista deixou de mandar."""
+        r = self.client.get(f'/api/users/{self.membro.id}/')
+        self.assertEqual(r.status_code, 200)
+        corpo = r.json()
+        # As permissões vêm igual à listagem (`perms_on`, que o front reexpande);
+        # o resto do cadastro, que a lista não manda, tem de estar aqui.
+        self.assertIn('perms_on', corpo)
+        faltando = (self.DO_CADASTRO - {'permissions'}) - set(corpo)
+        self.assertEqual(faltando, set(), f'o cadastro não devolve: {sorted(faltando)}')
