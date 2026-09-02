@@ -825,6 +825,13 @@ class ItineraryDeparture(models.Model):
     itinerary = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='departures')
     airport   = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Aeroporto de saída')
     expected_pax = models.PositiveIntegerField('Passageiros previstos', null=True, blank=True)  # p/ o cálculo de Valores
+    # QUANTO SE DESCONTA quando o passageiro não quer a passagem ("sem aéreo").
+    # É por SAÍDA porque o bilhete de cada cidade custa o que custa — descontar
+    # o mesmo de quem sai de Curitiba e de quem sai do Rio seria inventar. Vazio
+    # = não se vende sem o aéreo por aqui. Vale para o contrato mais adiante.
+    without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
+    without_air_currency = models.CharField('Moeda do desconto', max_length=3, blank=True, default='')
+    without_air_note     = models.CharField('Observação', max_length=200, blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:

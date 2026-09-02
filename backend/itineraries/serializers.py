@@ -179,7 +179,8 @@ class ItineraryDepartureSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ItineraryDeparture
-        fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order']
+        fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order',
+                  'without_air_value', 'without_air_currency', 'without_air_note']
 
 
 class TerrestreCompanyMiniSerializer(serializers.ModelSerializer):
