@@ -35,6 +35,8 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
     search_fields   = ['name', 'company_name', 'email', 'cnpj', 'responsible']
+    # Procurar agência pelo documento digitado só com números.
+    search_number_fields = ['cnpj', 'cpf', 'phone', 'mobile']
     ordering_fields = ['name', 'created_at']
     MERGE_LABEL = 'Agência'
 
@@ -595,10 +597,18 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                 # absoluta para o front carregar pelo MediaImg.
                 av = getattr(getattr(u, 'permissions', None), 'avatar', None)
                 return request.build_absolute_uri(av.url) if av else None
+            def _cpf(u):
+                # O CPF vem junto porque a tela de editar PRECISA saber se a conta
+                # já tem um: sem ele o back recusa qualquer troca de nome/e-mail
+                # (é o CPF que diz de quem é a conta), e o pop-up tinha de pedi-lo.
+                from fornecedores.normalize import format_cpf
+                doc = getattr(getattr(u, 'permissions', None), 'cpf', '') or ''
+                return format_cpf(doc) if doc else ''
             return Response([{
                 'id':         m.id,
                 'user_id':    m.user.id,
                 'avatar':     _avatar(m.user),
+                'cpf':        _cpf(m.user),
                 'email':      m.user.email,
                 'first_name': m.user.first_name,
                 'last_name':  m.user.last_name,

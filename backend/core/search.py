@@ -13,7 +13,8 @@ bridge sqlite3 do CPython quando a mesma função aparece duas vezes na cláusul
 """
 import unicodedata
 
-from django.db.models import CharField, TextField, Transform
+from django.db.models import CharField, F, Q, TextField, Transform, Value
+from django.db.models.functions import Replace
 from django.db.backends.signals import connection_created
 from django.dispatch import receiver
 from rest_framework.filters import SearchFilter
@@ -71,3 +72,35 @@ class AccentInsensitiveSearchFilter(SearchFilter):
             if base.endswith(suffix):
                 return base[: -len(suffix)] + '__unaccent' + suffix
         return base
+
+    # ── Documentos e telefones: procurar SÓ pelos números ──────────────────
+    # Ninguém digita "93.553.980/0001-30"; digita "93553980". Como a coluna
+    # guarda o CNPJ formatado, o `icontains` normal não acha nada — e a tela
+    # respondia "nenhum resultado" para o documento certo. Quando o ViewSet
+    # declara `search_number_fields`, os números do que foi digitado também são
+    # procurados nesses campos com a pontuação removida.
+    NUMERO_MINIMO = 3          # menos que isso casaria meio cadastro
+    PONTUACAO = ('.', '-', '/', '(', ')', ' ')
+
+    def filter_queryset(self, request, queryset, view):
+        base = super().filter_queryset(request, queryset, view)
+        campos = getattr(view, 'search_number_fields', None) or []
+        if not campos:
+            return base
+        digitos = ''.join(c for t in self.get_search_terms(request) for c in t if c.isdigit())
+        if len(digitos) < self.NUMERO_MINIMO:
+            return base
+
+        anotacoes, condicao = {}, Q()
+        for i, campo in enumerate(campos):
+            alias = f'_so_numeros_{i}'
+            expressao = F(campo)
+            for sinal in self.PONTUACAO:
+                expressao = Replace(expressao, Value(sinal), Value(''))
+            anotacoes[alias] = expressao
+            condicao |= Q(**{f'{alias}__contains': digitos})
+
+        ids = list(queryset.annotate(**anotacoes).filter(condicao).values_list('pk', flat=True)[:500])
+        if not ids:
+            return base
+        return base | queryset.filter(pk__in=ids)
