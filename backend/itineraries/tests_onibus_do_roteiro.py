@@ -87,3 +87,22 @@ class OnibusDoRoteiroTest(APITestCase):
         corpo = self.client.get(f'/api/itineraries/buses/{bus.id}/').json()
         self.assertEqual(len(corpo['bus_map_data']['rows']), 1)
         self.assertEqual(corpo['bus_map_data']['rows'][0]['left_labels'], ['1', '2'])
+
+    def test_a_cidade_de_saida_vira_saida_do_roteiro(self):
+        """As saídas do roteiro (preço por saída, vouchers) passam a sair do
+        ônibus: não há mais um segundo campo pedindo a mesma cidade."""
+        from .models import ItineraryTerrestreDeparture
+        r = self.client.post('/api/itineraries/buses/', {
+            'itinerary': self.roteiro.id, 'bus_map': self.onibus.id, 'name': 'Spazzini DD',
+            'departure_city': self.cidade.id,
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        self.assertTrue(ItineraryTerrestreDeparture.objects
+                        .filter(itinerary=self.roteiro, city=self.cidade).exists())
+
+        # Trocar a cidade cria a nova e NÃO apaga a antiga (ela pode ter preço).
+        self.client.patch(f'/api/itineraries/buses/{r.json()["id"]}/',
+                          {'departure_city': self.outra.id}, format='json')
+        cidades = set(ItineraryTerrestreDeparture.objects
+                      .filter(itinerary=self.roteiro).values_list('city_id', flat=True))
+        self.assertEqual(cidades, {self.cidade.id, self.outra.id})

@@ -333,12 +333,33 @@ class ItineraryBusViewSet(viewsets.ModelViewSet):
             return qs.filter(itinerary_id=itinerary)
         return qs
 
+    def _garantir_saida(self, bus):
+        """A cidade de saída do ônibus É uma saída do roteiro.
+
+        As saídas do roteiro rodoviário (`ItineraryTerrestreDeparture`) são o que
+        o preço por saída (`pricing.py`) e os vouchers leem. Antes elas eram
+        digitadas à parte, ao lado do ônibus — o mesmo dado em dois lugares, e
+        quem preenchesse só um dos dois ficava com preço sem saída. Agora quem
+        manda é o ônibus: escolhida a cidade dele, a saída correspondente passa a
+        existir. Nada é apagado aqui — saída antiga pode ter preço lançado, e
+        sumir com ela por conta própria seria pior do que deixá-la.
+        """
+        if not bus.departure_city_id:
+            return
+        from .models import ItineraryTerrestreDeparture
+        ItineraryTerrestreDeparture.objects.get_or_create(
+            itinerary=bus.itinerary, city_id=bus.departure_city_id)
+
     # Mexer no ônibus do roteiro acende "Público · pendente" (roteiro publicado).
     def perform_create(self, serializer):
-        _touch_unpublished(serializer.save().itinerary)
+        bus = serializer.save()
+        self._garantir_saida(bus)
+        _touch_unpublished(bus.itinerary)
 
     def perform_update(self, serializer):
-        _touch_unpublished(serializer.save().itinerary)
+        bus = serializer.save()
+        self._garantir_saida(bus)
+        _touch_unpublished(bus.itinerary)
 
     def perform_destroy(self, instance):
         it = instance.itinerary
