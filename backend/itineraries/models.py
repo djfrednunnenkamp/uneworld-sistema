@@ -805,7 +805,16 @@ class ItineraryFieldTemplate(models.Model):
         targets = list(Itinerary.objects.filter(**{fk_col: self, linked_col: True}).values_list('pk', flat=True))
         if not targets:
             return
-        Itinerary.objects.filter(pk__in=targets).update(**{content_col: self.content})
+        from itineraries.listas import CAMPOS_DE_LISTA, mesclar_com_template
+        if self.field in CAMPOS_DE_LISTA:
+            # Campo de LISTA: o template não substitui a lista do roteiro — ele
+            # ocupa o topo e o rodapé, e o que o roteiro escreveu fica no meio.
+            # Por isso vai um a um, e não num update em massa.
+            for it in Itinerary.objects.filter(pk__in=targets).only('pk', content_col):
+                novo = mesclar_com_template(getattr(it, content_col) or '', self.content or '')
+                Itinerary.objects.filter(pk=it.pk).update(**{content_col: novo})
+        else:
+            Itinerary.objects.filter(pk__in=targets).update(**{content_col: self.content})
         # O update em massa burla o signal. Loga a reaplicação em cada roteiro afetado
         # com marcador conciso (o conteúdo do campo é texto longo — logar o diff inteiro
         # seria ruído; o essencial é QUE campo foi reaplicado de QUAL template).
