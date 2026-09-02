@@ -684,8 +684,22 @@ class Airport(models.Model):
         return ' — '.join(p for p in parts if p)
 
 
+def bus_media_path(instance, filename):
+    """Nome único (uuid) para as fotos do ônibus, preservando a extensão."""
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'bin'
+    return f'buses/{uuid.uuid4().hex}.{ext}'
+
+
 class BusMap(models.Model):
-    """Mapa de assentos de um ônibus, configurável fileira a fileira."""
+    """CADASTRO DE ÔNIBUS: a ficha do veículo e o mapa de assentos dele.
+
+    Começou como só o mapa (fileira a fileira), e é por isso que a tabela se
+    chama assim. Hoje guarda também o que o passageiro pergunta antes de
+    escolher a poltrona — nome, site, classe, descrição, o que tem a bordo e as
+    fotos —, do mesmo jeito que o navio e o trem (`ConfigBoat`). O mapa de
+    assentos continua aqui, nas `rows`; na tela ele virou um pop-up de dentro do
+    cadastro, porque é detalhe de layout, não a identidade do ônibus.
+    """
     DECK_COUNT_CHOICES = [(1, 'Andar único'), (2, 'Dois andares')]
 
     key        = models.SlugField('Chave', max_length=60, unique=True)
@@ -694,10 +708,16 @@ class BusMap(models.Model):
     is_active  = models.BooleanField('Ativo', default=True)
     deck_count = models.PositiveSmallIntegerField('Andares do ônibus', choices=DECK_COUNT_CHOICES, default=1)
 
+    # ── A ficha do ônibus ────────────────────────────────────────────────────
+    bus_class   = models.CharField('Classe', max_length=100, blank=True, default='')
+    website     = models.CharField('Site', max_length=500, blank=True, default='')
+    description = models.TextField('Descrição', blank=True, default='')
+    attractions = models.JSONField('A bordo', default=list, blank=True)
+
     class Meta:
         ordering = ['order', 'label']
-        verbose_name = 'Mapa de ônibus'
-        verbose_name_plural = 'Mapas de ônibus'
+        verbose_name = 'Ônibus'
+        verbose_name_plural = 'Ônibus'
 
     def __str__(self):
         return self.label
@@ -723,6 +743,26 @@ class BusMapRow(models.Model):
 
     def __str__(self):
         return f'{self.bus_map.label} · fileira {self.order + 1}'
+
+
+class BusMapMedia(models.Model):
+    """Foto ou vídeo de um ônibus — mesma receita das mídias do barco."""
+    IMAGE = 'image'
+    VIDEO = 'video'
+    bus_map     = models.ForeignKey(BusMap, on_delete=models.CASCADE, related_name='media')
+    file        = models.FileField('Arquivo', upload_to=bus_media_path, storage=public_media_storage)
+    kind        = models.CharField('Tipo', max_length=10, default=IMAGE)
+    order       = models.PositiveIntegerField('Ordem', default=0)
+    uploaded_at = models.DateTimeField('Enviado em', auto_now_add=True)
+    is_deleted  = models.BooleanField('Excluída', default=False, db_index=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Mídia de ônibus'
+        verbose_name_plural = 'Mídias de ônibus'
+
+    def __str__(self):
+        return f'{self.bus_map_id} · {self.kind}'
 
 
 class PermissionProfile(models.Model):

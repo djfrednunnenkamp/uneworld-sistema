@@ -19,7 +19,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigCity, ConfigVaccine, ConfigGender, ConfigProfCard,
                      CustomDocType, CustomDocField, CustomDocFieldOption,
                      ConfigAccommodation, ConfigShipCabin, ConfigListCategory, Airport, Airline,
-                     BusMap, BusMapRow, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
+                     BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
@@ -2545,12 +2545,36 @@ class BusMapRowSerializer(serializers.ModelSerializer):
         fields = ['id', 'deck', 'order', 'left_seats', 'right_seats', 'left_labels', 'right_labels']
 
 
+class BusMapMediaSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = BusMapMedia
+        fields = ['id', 'bus_map', 'file', 'url', 'kind', 'order']
+        extra_kwargs = {'file': {'write_only': True}}
+        read_only_fields = ['kind']
+
+    def get_url(self, obj):
+        try:
+            return obj.file.url
+        except ValueError:
+            return None
+
+
 class BusMapSerializer(serializers.ModelSerializer):
     rows = BusMapRowSerializer(many=True, required=False)
+    # As fotos só saem na leitura: quem envia é o endpoint de mídia (multipart),
+    # como no navio.
+    media = serializers.SerializerMethodField()
 
     class Meta:
         model  = BusMap
-        fields = ['id', 'key', 'label', 'order', 'is_active', 'deck_count', 'rows']
+        fields = ['id', 'key', 'label', 'order', 'is_active', 'deck_count', 'rows',
+                  'bus_class', 'website', 'description', 'attractions', 'media']
+
+    def get_media(self, obj):
+        itens = [m for m in obj.media.all() if not m.is_deleted]
+        return BusMapMediaSerializer(itens, many=True, context=self.context).data
 
     def _save_rows(self, bus_map, rows_data):
         bus_map.rows.all().delete()
@@ -2582,6 +2606,60 @@ class BusMapSerializer(serializers.ModelSerializer):
         if rows_data is not None:
             self._save_rows(instance, rows_data)
         return instance
+
+
+class BusMapMediaViewSet(viewsets.ModelViewSet):
+    """Fotos/vídeos de um ônibus (upload multipart) — mesma receita do barco."""
+    serializer_class = BusMapMediaSerializer
+    pagination_class = None
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    get_permissions = _settings_perm('settings_bus_maps', extra_write=['reorder', 'restore'])
+
+    def get_queryset(self):
+        qs = BusMapMedia.objects.all()
+        bus_map = self.request.query_params.get('bus_map')
+        if bus_map:
+            qs = qs.filter(bus_map_id=bus_map)
+        if self.action == 'list':
+            qs = qs.filter(is_deleted=False)
+        return qs
+
+    # Soft-delete, como no barco: excluir só marca (dá para restaurar pelo id).
+    def destroy(self, request, *args, **kwargs):
+        obj = self.get_object()
+        if not obj.is_deleted:
+            obj.is_deleted = True
+            obj.save(update_fields=['is_deleted'])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        obj = self.get_object()
+        if obj.is_deleted:
+            obj.is_deleted = False
+            obj.save(update_fields=['is_deleted'])
+        return Response(BusMapMediaSerializer(obj, context=self.get_serializer_context()).data)
+
+    def perform_create(self, serializer):
+        from passengers.validators import validate_media_file
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        f = self.request.FILES.get('file')
+        if not f:
+            raise DRFValidationError({'file': ['Envie um arquivo de imagem ou vídeo.']})
+        try:
+            kind_str, processed = validate_media_file(f)
+        except DjangoValidationError as e:
+            raise DRFValidationError({'file': e.messages})
+        kind = BusMapMedia.VIDEO if kind_str == 'video' else BusMapMedia.IMAGE
+        serializer.save(kind=kind, file=processed)
+
+    @action(detail=False, methods=['post'], url_path='reorder')
+    def reorder(self, request):
+        ids = request.data.get('ids', [])
+        for i, mid in enumerate(ids):
+            BusMapMedia.objects.filter(id=mid).update(order=i)
+        return Response({'ok': True})
 
 
 class BusMapViewSet(viewsets.ModelViewSet):
