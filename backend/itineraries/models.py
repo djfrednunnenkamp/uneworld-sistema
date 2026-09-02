@@ -939,8 +939,8 @@ class ItineraryBoat(models.Model):
 
 
 class ItineraryBus(models.Model):
-    """O ÔNIBUS do roteiro rodoviário: qual veículo roda, de onde ele sai e para
-    onde volta.
+    """O ÔNIBUS do roteiro rodoviário (um só): qual veículo roda, de onde ele sai
+    e para onde volta.
 
     Espelha o `ItineraryBoat` (navio/trem): o cadastro do ônibus mora em
     Configurações (`config_api.BusMap` — ficha, fotos e mapa de assentos) e aqui
@@ -952,7 +952,9 @@ class ItineraryBus(models.Model):
     "quase sempre" não é sempre: há roteiro que sobe de ônibus e volta de avião,
     ou que termina em outra cidade.
     """
-    itinerary      = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='buses')
+    # UM ônibus por roteiro: é um veículo que leva o grupo, não uma frota. A
+    # regra fica no banco para não depender de a tela lembrar dela.
+    itinerary      = models.OneToOneField(Itinerary, on_delete=models.CASCADE, related_name='bus')
     bus_map        = models.ForeignKey('config_api.BusMap', null=True, blank=True,
                                        on_delete=models.SET_NULL, related_name='+')
     name           = models.CharField('Nome do ônibus', max_length=200, blank=True, default='')

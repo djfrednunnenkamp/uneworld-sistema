@@ -68,3 +68,22 @@ class OnibusDoRoteiroTest(APITestCase):
         bus = ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Spazzini DD')
         self.assertEqual(self.client.delete(f'/api/itineraries/buses/{bus.id}/').status_code, 204)
         self.assertTrue(BusMap.objects.filter(id=self.onibus.id).exists())
+
+    def test_um_onibus_por_roteiro(self):
+        """Um roteiro rodoviário tem UM ônibus — é um veículo que leva o grupo,
+        não uma frota. A regra é do banco, não da tela."""
+        from django.db import IntegrityError, transaction
+        ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Spazzini DD')
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Outro')
+
+    def test_a_ficha_traz_o_mapa_de_assentos(self):
+        """A aba desenha o mapa ali mesmo: as fileiras vêm junto da ficha."""
+        from config_api.models import BusMapRow
+        BusMapRow.objects.create(bus_map=self.onibus, deck=1, order=0, left_seats=2, right_seats=2,
+                                 left_labels=['1', '2'], right_labels=['3', '4'])
+        bus = ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Spazzini DD')
+        corpo = self.client.get(f'/api/itineraries/buses/{bus.id}/').json()
+        self.assertEqual(len(corpo['bus_map_data']['rows']), 1)
+        self.assertEqual(corpo['bus_map_data']['rows'][0]['left_labels'], ['1', '2'])

@@ -189,16 +189,25 @@ class TerrestreCompanyMiniSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'is_favorite']
 
 
+class BusMapRowMiniSerializer(serializers.ModelSerializer):
+    class Meta:
+        from config_api.models import BusMapRow
+        model  = BusMapRow
+        fields = ['id', 'deck', 'order', 'left_seats', 'right_seats', 'left_labels', 'right_labels']
+
+
 class BusMapMiniSerializer(serializers.ModelSerializer):
     """A ficha do ônibus, do jeito que o roteiro precisa mostrar: classe, site,
-    descrição, o que tem a bordo e as fotos."""
+    descrição, o que tem a bordo, o mapa de assentos e as fotos."""
     media = serializers.SerializerMethodField()
+    rows  = BusMapRowMiniSerializer(many=True, read_only=True)
 
     class Meta:
         from config_api.models import BusMap
         model  = BusMap
+        # `rows` vem junto porque a aba desenha o mapa de assentos ali mesmo.
         fields = ['id', 'label', 'bus_class', 'website', 'description', 'attractions',
-                  'deck_count', 'is_global', 'media']
+                  'deck_count', 'is_global', 'rows', 'media']
 
     def get_media(self, obj):
         out = []
