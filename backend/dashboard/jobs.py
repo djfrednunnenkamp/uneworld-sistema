@@ -24,6 +24,7 @@ import time
 import uuid
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.db import close_old_connections, connection
 
 GROUP = 'dashboard'
 
@@ -123,6 +124,12 @@ def run_job(kind, label, fn, scope='config'):
 
     def runner():
         _silencio.ativo = True
+        # Cada thread usa a PRÓPRIA conexão DB; fecha conexões velhas herdadas ao
+        # entrar e a sua ao sair (evita conexão pendurada — ver audit/models.py:
+        # com CONN_MAX_AGE > 0, close_old_connections() manteria a conexão aberta
+        # por "ainda ser nova", e como a thread morre logo em seguida, cada
+        # importação vazaria uma conexão do Postgres até o GC).
+        close_old_connections()
         progress(0, 1)
         try:
             result = fn(progress) or {}
@@ -134,6 +141,11 @@ def run_job(kind, label, fn, scope='config'):
             # precisa aparecer na tela.
             _silencio.ativo = False
             _avisar_telas(scope)
+            # E a conexão desta thread morre com ela (ver o comentário acima).
+            try:
+                connection.close()
+            except Exception:
+                pass
 
     threading.Thread(target=runner, daemon=True).start()
     return job_id
