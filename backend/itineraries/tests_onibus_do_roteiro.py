@@ -1,0 +1,70 @@
+"""O ônibus do roteiro rodoviário: qual veículo roda, de onde sai e para onde volta.
+
+A aba Rodoviário escolhe um ônibus do cadastro (Configurações › Ônibus) ou cria
+um só para aquele roteiro. Estes testes travam o contrato que a tela usa.
+"""
+from django.contrib.auth.models import User
+from rest_framework.test import APITestCase
+
+from config_api.models import BusMap, ConfigCity, ConfigState, ConfigContinent, ConfigCountry
+from .models import Itinerary, ItineraryBus
+
+
+class OnibusDoRoteiroTest(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser('chefe', 'chefe@x.com', 'Senha!2345')
+        self.client.force_authenticate(self.user)
+        self.roteiro = Itinerary.objects.create(name='Serra Gaúcha de ônibus')
+        self.onibus = BusMap.objects.create(key='spazzini', label='Spazzini DD', bus_class='Leito-cama')
+        continente = ConfigContinent.objects.create(name='Américas')
+        pais = ConfigCountry.objects.create(name='Brasil', continent=continente)
+        estado = ConfigState.objects.create(name='São Paulo', country=pais)
+        self.cidade = ConfigCity.objects.create(name='Porangaba', state=estado)
+        self.outra  = ConfigCity.objects.create(name='Gramado', state=estado)
+
+    def test_escolhe_um_onibus_do_cadastro(self):
+        r = self.client.post('/api/itineraries/buses/', {
+            'itinerary': self.roteiro.id, 'bus_map': self.onibus.id, 'name': self.onibus.label,
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        corpo = r.json()
+        # A ficha do ônibus vem junto — é ela que a aba mostra (classe, fotos…).
+        self.assertEqual(corpo['bus_map_data']['label'], 'Spazzini DD')
+        self.assertEqual(corpo['bus_map_data']['bus_class'], 'Leito-cama')
+
+    def test_saida_e_volta_sao_dois_campos(self):
+        bus = ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Spazzini DD')
+        # A tela preenche as duas com a mesma cidade (o ônibus leva e traz)…
+        r = self.client.patch(f'/api/itineraries/buses/{bus.id}/',
+                              {'departure_city': self.cidade.id, 'return_city': self.cidade.id}, format='json')
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        bus.refresh_from_db()
+        self.assertEqual(bus.departure_city_id, bus.return_city_id)
+        # …mas dá para mudar a volta sem mexer na saída.
+        self.client.patch(f'/api/itineraries/buses/{bus.id}/', {'return_city': self.outra.id}, format='json')
+        bus.refresh_from_db()
+        self.assertEqual(bus.departure_city_id, self.cidade.id)
+        self.assertEqual(bus.return_city_id, self.outra.id)
+
+    def test_onibus_de_um_roteiro_so_nao_entra_no_catalogo(self):
+        r = self.client.post('/api/config/bus-maps/',
+                             {'key': 'so_deste', 'label': 'Fretado do grupo', 'is_global': False}, format='json')
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        rotulos = [b['label'] for b in self.client.get('/api/config/bus-maps/').json()]
+        self.assertNotIn('Fretado do grupo', rotulos, 'ônibus de um roteiro só não pode aparecer no cadastro geral')
+        self.assertIn('Spazzini DD', rotulos)
+        # `?todos=1` traz todos — é como o roteiro encontra o dele.
+        todos = [b['label'] for b in self.client.get('/api/config/bus-maps/?todos=1').json()]
+        self.assertIn('Fretado do grupo', todos)
+
+    def test_lista_do_roteiro_so_traz_os_dele(self):
+        outro = Itinerary.objects.create(name='Outro roteiro')
+        ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Spazzini DD')
+        ItineraryBus.objects.create(itinerary=outro, bus_map=self.onibus, name='Spazzini DD')
+        dados = self.client.get(f'/api/itineraries/buses/?itinerary={self.roteiro.id}').json()
+        self.assertEqual(len(dados), 1)
+
+    def test_tirar_o_onibus_do_roteiro_nao_apaga_o_cadastro(self):
+        bus = ItineraryBus.objects.create(itinerary=self.roteiro, bus_map=self.onibus, name='Spazzini DD')
+        self.assertEqual(self.client.delete(f'/api/itineraries/buses/{bus.id}/').status_code, 204)
+        self.assertTrue(BusMap.objects.filter(id=self.onibus.id).exists())

@@ -938,6 +938,42 @@ class ItineraryBoat(models.Model):
         return self.name
 
 
+class ItineraryBus(models.Model):
+    """O ÔNIBUS do roteiro rodoviário: qual veículo roda, de onde ele sai e para
+    onde volta.
+
+    Espelha o `ItineraryBoat` (navio/trem): o cadastro do ônibus mora em
+    Configurações (`config_api.BusMap` — ficha, fotos e mapa de assentos) e aqui
+    fica a escolha do roteiro. O nome é copiado junto porque um ônibus removido
+    do catálogo não pode apagar o que já estava escrito no roteiro.
+
+    A cidade de VOLTA quase sempre é a mesma da saída (o ônibus leva e traz o
+    grupo), então a tela preenche uma com a outra — mas são dois campos, porque
+    "quase sempre" não é sempre: há roteiro que sobe de ônibus e volta de avião,
+    ou que termina em outra cidade.
+    """
+    itinerary      = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='buses')
+    bus_map        = models.ForeignKey('config_api.BusMap', null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name='+')
+    name           = models.CharField('Nome do ônibus', max_length=200, blank=True, default='')
+    departure_city = models.ForeignKey('config_api.ConfigCity', null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name='+',
+                                       verbose_name='Cidade de saída')
+    return_city    = models.ForeignKey('config_api.ConfigCity', null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name='+',
+                                       verbose_name='Cidade de volta')
+    notes          = models.TextField('Observações', blank=True, default='')
+    order          = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Ônibus do roteiro'
+        verbose_name_plural = 'Ônibus do roteiro'
+
+    def __str__(self):
+        return self.name or f'Ônibus #{self.pk}'
+
+
 class ItineraryTerrestreDeparture(models.Model):
     """Cidade de partida do roteiro (coluna esquerda da aba 'Terrestre').
     Espelha o aeroporto de saída da aba Voo, mas com Cidade."""

@@ -2570,7 +2570,7 @@ class BusMapSerializer(serializers.ModelSerializer):
     class Meta:
         model  = BusMap
         fields = ['id', 'key', 'label', 'order', 'is_active', 'deck_count', 'rows',
-                  'bus_class', 'website', 'description', 'attractions', 'media']
+                  'bus_class', 'website', 'description', 'attractions', 'is_global', 'media']
 
     def get_media(self, obj):
         itens = [m for m in obj.media.all() if not m.is_deleted]
@@ -2663,10 +2663,19 @@ class BusMapMediaViewSet(viewsets.ModelViewSet):
 
 
 class BusMapViewSet(viewsets.ModelViewSet):
-    queryset         = BusMap.objects.prefetch_related('rows').all()
+    queryset         = BusMap.objects.prefetch_related('rows', 'media').all()
     serializer_class = BusMapSerializer
     pagination_class = None
     get_permissions  = _settings_perm('settings_bus_maps')
+
+    def get_queryset(self):
+        """O catálogo mostra os ônibus de TODO MUNDO. Um ônibus criado dentro de
+        um roteiro (`is_global=False`) fica só lá — quem quiser ver todos pede
+        `?todos=1` (é o que a aba Rodoviário faz para achar o dela)."""
+        qs = super().get_queryset()
+        if self.action == 'list' and self.request.query_params.get('todos') != '1':
+            qs = qs.filter(is_global=True)
+        return qs
 
 
 # ── Configurações globais do sistema ─────────────────────────────────────────

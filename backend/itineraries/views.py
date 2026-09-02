@@ -27,7 +27,7 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
 from .serializers import (ItinerarySerializer, ItineraryListSerializer,
                           ItineraryImageSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
-                          ItineraryHotelSerializer, ItineraryBoatSerializer,
+                          ItineraryHotelSerializer, ItineraryBoatSerializer, ItineraryBusSerializer,
                           ItineraryTerrestreDepartureSerializer, ItineraryTerrestreLegSerializer,
                           ItineraryDocumentSerializer, ItineraryDocumentFolderSerializer,
                           ItineraryPricingConfigSerializer, ItineraryCostItemSerializer,
@@ -315,6 +315,35 @@ class ItineraryFlightViewSet(viewsets.ModelViewSet):
             _touch_unpublished(first.departure.itinerary)
             _audit(request, 'update', first.departure.itinerary, changes={'Voos': {'antes': '—', 'depois': 'reordenados'}})
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ItineraryBusViewSet(viewsets.ModelViewSet):
+    """Ônibus do roteiro rodoviário (aba Rodoviário). Filtra por ?itinerary=<id>."""
+    serializer_class = ItineraryBusSerializer
+    pagination_class = None
+    get_permissions  = _roteiro_edit_permissions
+
+    def get_queryset(self):
+        from .models import ItineraryBus
+        qs = ItineraryBus.objects.select_related('bus_map', 'departure_city', 'return_city')
+        if self.action == 'list':
+            itinerary = self.request.query_params.get('itinerary')
+            if not itinerary:
+                return qs.none()
+            return qs.filter(itinerary_id=itinerary)
+        return qs
+
+    # Mexer no ônibus do roteiro acende "Público · pendente" (roteiro publicado).
+    def perform_create(self, serializer):
+        _touch_unpublished(serializer.save().itinerary)
+
+    def perform_update(self, serializer):
+        _touch_unpublished(serializer.save().itinerary)
+
+    def perform_destroy(self, instance):
+        it = instance.itinerary
+        instance.delete()
+        _touch_unpublished(it)
 
 
 class ItineraryTerrestreDepartureViewSet(viewsets.ModelViewSet):

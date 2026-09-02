@@ -189,6 +189,44 @@ class TerrestreCompanyMiniSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'is_favorite']
 
 
+class BusMapMiniSerializer(serializers.ModelSerializer):
+    """A ficha do ônibus, do jeito que o roteiro precisa mostrar: classe, site,
+    descrição, o que tem a bordo e as fotos."""
+    media = serializers.SerializerMethodField()
+
+    class Meta:
+        from config_api.models import BusMap
+        model  = BusMap
+        fields = ['id', 'label', 'bus_class', 'website', 'description', 'attractions',
+                  'deck_count', 'is_global', 'media']
+
+    def get_media(self, obj):
+        out = []
+        for m in obj.media.filter(is_deleted=False):
+            try:
+                out.append({'id': m.id, 'url': m.file.url, 'kind': m.kind})
+            except ValueError:
+                continue
+        return out
+
+
+class ItineraryBusSerializer(serializers.ModelSerializer):
+    bus_map_data   = BusMapMiniSerializer(source='bus_map', read_only=True)
+    departure_city_data = CityMiniSerializer(source='departure_city', read_only=True)
+    return_city_data    = CityMiniSerializer(source='return_city', read_only=True)
+
+    class Meta:
+        from .models import ItineraryBus
+        model  = ItineraryBus
+        fields = ['id', 'itinerary', 'bus_map', 'bus_map_data', 'name',
+                  'departure_city', 'departure_city_data',
+                  'return_city', 'return_city_data', 'notes', 'order']
+
+    def validate_notes(self, v):
+        from core.sanitize import sanitize_html   # HTML rico → anti-XSS (A-12)
+        return sanitize_html(v)
+
+
 class ItineraryTerrestreDepartureSerializer(serializers.ModelSerializer):
     city_data = CityMiniSerializer(source='city', read_only=True)
 

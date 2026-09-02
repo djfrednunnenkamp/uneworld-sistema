@@ -708,6 +708,10 @@ class BusMap(models.Model):
     is_active  = models.BooleanField('Ativo', default=True)
     deck_count = models.PositiveSmallIntegerField('Andares do ônibus', choices=DECK_COUNT_CHOICES, default=1)
 
+    # False = ônibus criado dentro de um roteiro, que não entra no catálogo de
+    # todo mundo (mesma ideia do `ConfigBoat.is_global`).
+    is_global   = models.BooleanField('No catálogo geral', default=True, db_index=True)
+
     # ── A ficha do ônibus ────────────────────────────────────────────────────
     bus_class   = models.CharField('Classe', max_length=100, blank=True, default='')
     website     = models.CharField('Site', max_length=500, blank=True, default='')
