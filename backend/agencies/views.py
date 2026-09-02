@@ -47,7 +47,13 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
         ]
 
     def get_serializer_class(self):
-        return AgencyListSerializer if self.action == 'list' else AgencySerializer
+        if self.action != 'list':
+            return AgencySerializer
+        # `?para=seletor`: só o necessário para desenhar o nome numa lista.
+        if self.request.query_params.get('para') == 'seletor':
+            from .serializers import AgencyPickerSerializer
+            return AgencyPickerSerializer
+        return AgencyListSerializer
 
     def get_queryset(self):
         from django.db.models import Q

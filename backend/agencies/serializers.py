@@ -68,6 +68,28 @@ class AgencySerializer(serializers.ModelSerializer):
         return request.build_absolute_uri(obj.logo_original.url) if request else obj.logo_original.url
 
 
+class AgencyPickerSerializer(serializers.ModelSerializer):
+    """A agência para ESCOLHER numa lista: id, nome e logo, nada mais.
+
+    O seletor precisa da lista inteira para encontrar qualquer agência (com duas
+    mil cadastradas, carregar uma fatia é responder "nenhum resultado" para o
+    nome certo). Mandar as dezoito colunas da listagem só para desenhar um nome
+    são 900 kB por abertura de pop-up — daqui saem uns 100.
+    """
+    display_name = serializers.ReadOnlyField()
+    logo_url     = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = Agency
+        fields = ['id', 'name', 'display_name', 'logo_url']
+
+    def get_logo_url(self, obj):
+        if not obj.logo:
+            return None
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.logo.url) if request else obj.logo.url
+
+
 class AgencyListSerializer(serializers.ModelSerializer):
     logo_url = serializers.SerializerMethodField()
     # Nome de exibição pronto (nunca vazio) — usado em pickers/listas.
