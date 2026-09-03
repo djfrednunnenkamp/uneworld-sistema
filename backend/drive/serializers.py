@@ -35,6 +35,9 @@ class DriveNodeSerializer(serializers.ModelSerializer):
     shared_with_data = DriveUserMiniSerializer(source='shared_with', many=True, read_only=True)
     owner_name    = serializers.SerializerMethodField()
     is_owner      = serializers.SerializerMethodField()
+    public_url    = serializers.SerializerMethodField()
+    can_edit      = serializers.SerializerMethodField()
+    public_expires_at = serializers.SerializerMethodField()
 
     class Meta:
         model  = DriveNode
@@ -42,10 +45,41 @@ class DriveNodeSerializer(serializers.ModelSerializer):
                   'mime_type', 'is_image', 'ext', 'editable', 'doc_kind',
                   'download_url', 'preview_url', 'thumb_url',
                   'shared_with', 'shared_with_data', 'share_levels', 'owner', 'owner_name',
-                  'is_owner', 'created_at', 'updated_at', 'deleted_at']
-        read_only_fields = ['owner', 'original_name', 'file_size', 'mime_type',
+                  'is_owner', 'public_url', 'public_expires_at', 'scope', 'can_edit', 'created_at', 'updated_at', 'deleted_at']
+        read_only_fields = ['owner', 'scope', 'original_name', 'file_size', 'mime_type',
                             'created_at', 'updated_at', 'deleted_at', 'share_levels']
         extra_kwargs = {'file': {'write_only': True}, 'shared_with': {'required': False}}
+
+    def get_can_edit(self, obj):
+        """A tela precisa saber, POR ITEM, se dá para renomear/mover/excluir: nos
+        Documentos da empresa todo mundo vê tudo, mas mexer no que outra pessoa
+        subiu depende de documentos_empresa_edit_any. Sem isto, o menu ofereceria
+        ações que o servidor recusa."""
+        req = self.context.get('request')
+        return bool(req and obj.can_edit(req.user))
+
+    def get_public_expires_at(self, obj):
+        """Quando o link ativo expira, ou None quando vale para sempre (o padrão)."""
+        if obj.kind != 'file':
+            return None
+        link = next((l for l in obj.public_links.all() if l.ativo), None)
+        return link.expires_at if link else None
+
+    def get_public_url(self, obj):
+        """O endereço público ATIVO deste arquivo, ou None. É o que faz o menu
+        oferecer "Copiar link" em vez de "Criar link" — e mostrar que o arquivo
+        está aberto para fora."""
+        if obj.kind != 'file':
+            return None
+        link = next((l for l in obj.public_links.all() if l.ativo), None)
+        if not link:
+            return None
+        # O MESMO endereço que a action devolve — a página do front, não o
+        # arquivo cru. Duplicar a montagem aqui já fez a tela mostrar um link
+        # diferente do que o botão "Criar" tinha acabado de devolver.
+        from .views import _url_publica
+        req = self.context.get('request')
+        return _url_publica(req, link) if req else f'/p/{link.token}'
 
     def get_download_url(self, obj):
         return f'/api/drive/{obj.id}/download/' if obj.kind == 'file' else None

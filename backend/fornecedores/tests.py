@@ -2,7 +2,8 @@
 importação (BOM/acentos/normalização/dedup/zeros à esquerda), exportação e
 auditoria."""
 from django.contrib.auth.models import User
-from rest_framework.test import APITestCase
+from django.test import TransactionTestCase
+from rest_framework.test import APIClient, APITestCase
 
 from audit.models import AuditLog
 from fornecedores import views as _views  # noqa: F401 — importa core.search (registra unaccent no SQLite antes do banco de teste abrir)
@@ -192,63 +193,6 @@ class ImportTest(APITestCase):
         self.assertEqual(by_line[5]['action'], 'error')                      # cpf inválido
         self.assertEqual(r.data['summary']['new'], 1)
 
-    def test_apply_upsert_preserves_leading_zeros(self):
-        self.client.force_authenticate(self.importer)
-        existing = Fornecedor.objects.create(name='Old Name', cnpj=VALID_CNPJ, category='outros')
-        data = _csv([
-            f'Novo Fornecedor;Ativo;Operadora;;Lisboa;Portugal;;{VALID_CNPJ0};;;',   # CNPJ com zero à esquerda
-            f'Nome Novo;Inativo;Hotel;;;;;{VALID_CNPJ};;;',                          # atualiza por CNPJ
-        ])
-        rows = self.client.post(f'{BASE}import/analyze/', {'file': _file(data)}, format='multipart').data['rows']
-        raw = [row['raw'] for row in rows]
-        r = self.client.post(f'{BASE}import/apply/', {'rows': raw, 'mode': 'upsert', 'filename': 'f.csv'}, format='json')
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(r.data['updated'], 1)
-        self.assertEqual(Fornecedor.objects.get(cnpj=VALID_CNPJ0).cnpj, VALID_CNPJ0)   # zero à esquerda preservado
-        existing.refresh_from_db()
-        self.assertEqual(existing.name, 'Nome Novo')            # atualizado por CNPJ
-        self.assertEqual(existing.status, 'inativo')
-        # auditoria: evento de importação (upload) registrado
-        self.assertTrue(AuditLog.objects.filter(model_name='Fornecedor', action='upload').exists())
-
-    def test_apply_create_only_skips_existing(self):
-        self.client.force_authenticate(self.importer)
-        Fornecedor.objects.create(name='Keep', cnpj=VALID_CNPJ, category='hotel')
-        data = _csv([
-            f'Fresh;Ativo;Hotel;;;;;{VALID_CNPJ0};;;',
-            f'Changed;Ativo;Hotel;;;;;{VALID_CNPJ};;;',
-        ])
-        rows = self.client.post(f'{BASE}import/analyze/', {'file': _file(data)}, format='multipart').data['rows']
-        raw = [row['raw'] for row in rows]
-        r = self.client.post(f'{BASE}import/apply/', {'rows': raw, 'mode': 'create'}, format='json')
-        self.assertEqual(r.data['created'], 1)
-        self.assertEqual(r.data['skipped'], 1)                  # existente não atualizado
-        self.assertEqual(Fornecedor.objects.get(cnpj=VALID_CNPJ).name, 'Keep')
-
-    def test_export_then_reimport(self):
-        exporter = _make_user('exp', fornecedores_view=True, fornecedores_export=True,
-                              fornecedores_import=True)
-        self.client.force_authenticate(exporter)
-        Fornecedor.objects.create(name='Açaí Café', status='ativo', category='cia_aerea',
-                                  airline_abbr='AC', city='Belém', country='Brasil',
-                                  cnpj=VALID_CNPJ)
-        exp = self.client.get(f'{BASE}export/')
-        self.assertEqual(exp.status_code, 200)
-        self.assertEqual(exp['Content-Type'], 'text/csv; charset=utf-8')
-        content = exp.content                                    # bytes com BOM
-        self.assertTrue(content.startswith(b'\xef\xbb\xbf'))
-        Fornecedor.objects.all().delete()
-        # reimporta o próprio arquivo exportado
-        rows = self.client.post(f'{BASE}import/analyze/', {'file': _file(content)}, format='multipart').data['rows']
-        raw = [row['raw'] for row in rows]
-        r = self.client.post(f'{BASE}import/apply/', {'rows': raw, 'mode': 'upsert'}, format='json')
-        self.assertEqual(r.data['created'], 1)
-        o = Fornecedor.objects.get(cnpj=VALID_CNPJ)
-        self.assertEqual(o.name, 'Açaí Café')                   # acentos intactos
-        self.assertEqual(o.cnpj, VALID_CNPJ)                    # dígitos preservados
-        self.assertEqual(o.category, 'cia_aerea')
-
     def test_export_requires_permission(self):
         self.client.force_authenticate(self.editor)             # sem export
         self.assertEqual(self.client.get(f'{BASE}export/').status_code, 403)
@@ -266,3 +210,81 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 
 def _file(data, name='fornecedores.csv'):
     return SimpleUploadedFile(name, data, content_type='text/csv')
+
+
+def _esperar(condicao, limite=10.0, passo=0.1):
+    """Espera o job (que roda em thread) terminar."""
+    import time
+    fim = time.time() + limite
+    while time.time() < fim:
+        if condicao():
+            return True
+        time.sleep(passo)
+    return False
+
+
+class ImportApplyJobTest(TransactionTestCase):
+    """Aplicação da importação — JOB no servidor (progresso linha a linha).
+
+    `TransactionTestCase` porque o trabalho roda em thread: na transação do
+    TestCase comum ela não enxergaria os dados do teste."""
+
+    def setUp(self):
+        self.importer = _make_user('impjobf', fornecedores_view=True, fornecedores_import=True,
+                                   fornecedores_export=True)
+        self.client = APIClient()
+        self.client.force_authenticate(self.importer)
+
+    def _aplicar(self, data, mode='upsert'):
+        from dashboard.jobs import jobs_ativos
+        rows = self.client.post(f'{BASE}import/analyze/', {'file': _file(data)},
+                                format='multipart').data['rows']
+        raw = [row['raw'] for row in rows]
+        r = self.client.post(f'{BASE}import/apply/', {'rows': raw, 'mode': mode, 'filename': 'f.csv'},
+                             format='json')
+        self.assertEqual(r.status_code, 202, r.content)
+        job_id = r.data['job_id']
+        achar = lambda: next((j for j in jobs_ativos() if j['job_id'] == job_id), None)
+        _esperar(lambda: (achar() or {}).get('status') in ('done', 'error'))
+        job = achar() or {}
+        self.assertEqual(job.get('status'), 'done', job.get('error'))
+        return job['resumo']
+
+    def test_upsert_preserva_zero_a_esquerda_e_atualiza_por_cnpj(self):
+        existente = Fornecedor.objects.create(name='Old Name', cnpj=VALID_CNPJ, category='outros')
+        resumo = self._aplicar(_csv([
+            f'Novo Fornecedor;Ativo;Operadora;;Lisboa;Portugal;;{VALID_CNPJ0};;;',
+            f'Nome Novo;Inativo;Hotel;;;;;{VALID_CNPJ};;;',
+        ]))
+        self.assertEqual(resumo['created'], 1)
+        self.assertEqual(resumo['updated'], 1)
+        self.assertEqual(Fornecedor.objects.get(cnpj=VALID_CNPJ0).cnpj, VALID_CNPJ0)
+        existente.refresh_from_db()
+        self.assertEqual(existente.name, 'Nome Novo')
+        self.assertEqual(existente.status, 'inativo')
+        # auditoria: o evento agregado da importação continua sendo registrado
+        self.assertTrue(AuditLog.objects.filter(model_name='Fornecedor', action='upload').exists())
+
+    def test_create_ignora_quem_ja_existe(self):
+        Fornecedor.objects.create(name='Keep', cnpj=VALID_CNPJ, category='hotel')
+        resumo = self._aplicar(_csv([
+            f'Fresh;Ativo;Hotel;;;;;{VALID_CNPJ0};;;',
+            f'Changed;Ativo;Hotel;;;;;{VALID_CNPJ};;;',
+        ]), mode='create')
+        self.assertEqual(resumo['created'], 1)
+        self.assertEqual(resumo['skipped'], 1)
+        self.assertEqual(Fornecedor.objects.get(cnpj=VALID_CNPJ).name, 'Keep')
+
+    def test_exportar_e_reimportar_mantem_acentos_e_digitos(self):
+        Fornecedor.objects.create(name='Açaí Café', status='ativo', category='cia_aerea',
+                                  airline_abbr='AC', city='Belém', country='Brasil', cnpj=VALID_CNPJ)
+        exp = self.client.get(f'{BASE}export/')
+        self.assertEqual(exp.status_code, 200)
+        self.assertTrue(exp.content.startswith(b'\xef\xbb\xbf'))
+        conteudo = exp.content
+        Fornecedor.objects.all().delete()
+        resumo = self._aplicar(conteudo)
+        self.assertEqual(resumo['created'], 1)
+        o = Fornecedor.objects.get(cnpj=VALID_CNPJ)
+        self.assertEqual(o.name, 'Açaí Café')
+        self.assertEqual(o.category, 'cia_aerea')

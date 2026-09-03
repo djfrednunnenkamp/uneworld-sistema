@@ -51,6 +51,9 @@ class UserPermissions(models.Model):
 
     # Dados de perfil
     phone      = models.CharField(max_length=30, blank=True, default='')
+    # Data de aniversário da pessoa. Fica ao lado do CPF no cadastro: os dois são
+    # dado pessoal de quem é o usuário, não configuração de acesso.
+    birth_date = models.DateField('Data de aniversário', null=True, blank=True)
     # Marca se o usuário é VENDEDOR (aparece como tag na lista e pode ser usado
     # como vendedor de contratos). Definido por quem gerencia usuários.
     is_seller  = models.BooleanField('Vendedor', default=False)
@@ -99,6 +102,8 @@ class UserPermissions(models.Model):
     passengers_download_docs = models.BooleanField(default=False)
     passengers_upload_docs   = models.BooleanField(default=False)
     passengers_view_logs     = models.BooleanField(default=False)
+    passengers_import        = models.BooleanField(default=False)
+    passengers_export        = models.BooleanField(default=False)
 
     # Listas de Passageiros
     lists_view       = models.BooleanField(default=False)
@@ -149,6 +154,9 @@ class UserPermissions(models.Model):
     contracts_change_seller = models.BooleanField(default=False)
     contracts_edit_exchange_rate = models.BooleanField(default=False)
     contracts_custom_clauses = models.BooleanField(default=False)
+    # Mexer no VALOR de um opcional dentro do contrato. O valor vem do roteiro
+    # (Valores › Opcionais); quem não tem só escolhe QUEM leva.
+    contracts_optionals_price = models.BooleanField(default=False)
     contracts_clauses_edit = models.BooleanField(default=False)   # editar/criar cláusulas no contrato (sem roteiro)
     contracts_review = models.BooleanField(default=False)         # revisar (aprovar/reprovar) contratos assinados — operadora
     contracts_invoice_view = models.BooleanField(default=False)   # ver as abas "A faturar" e "Faturado"
@@ -236,6 +244,16 @@ class UserPermissions(models.Model):
     documentos_receive    = models.BooleanField(default=False)   # receber compartilhamentos (ver "Compartilhados")
     documentos_delete     = models.BooleanField(default=False)   # excluir (mandar p/ lixeira)
     documentos_purge      = models.BooleanField(default=False)   # apagar definitivo da lixeira antes dos 30 dias
+    # Gerar LINK EXTERNO de um arquivo (endereço que abre sem login, para fora da
+    # operadora). Separada de documentos_share de propósito: compartilhar com um
+    # colega e abrir o arquivo para a internet são decisões de tamanho diferente.
+    documentos_public_link = models.BooleanField(default=False)
+
+    # Documentos DA EMPRESA — o espaço comum, que todo mundo com acesso enxerga
+    # por inteiro. "Ver" é a base; enviar e mexer no que é dos outros vêm dela.
+    documentos_empresa_view     = models.BooleanField(default=False)   # ver a aba "Da empresa"
+    documentos_empresa_upload   = models.BooleanField(default=False)   # criar pasta / enviar arquivo lá
+    documentos_empresa_edit_any = models.BooleanField(default=False)   # mexer no que OUTRA pessoa colocou
 
     # Galeria
     gallery_view          = models.BooleanField(default=False)   # ACESSO à galeria (base); os tipos abaixo dizem O QUE vê
@@ -276,6 +294,10 @@ class UserPermissions(models.Model):
     users_delete             = models.BooleanField(default=False)
     users_manage_permissions = models.BooleanField(default=False)
     users_set_password       = models.BooleanField(default=False)
+    # Exportar a lista (PDF/CSV/texto). Separada de `users_view` de propósito:
+    # ver na tela e LEVAR PARA FORA (CPF, aniversário, telefone num arquivo) são
+    # coisas diferentes, e nem todo mundo que consulta precisa poder tirar cópia.
+    users_export             = models.BooleanField(default=False)
     users_view_logs          = models.BooleanField(default=False)
     users_storage_view       = models.BooleanField(default=False)   # ver o uso de armazenamento (Meus Documentos) de um usuário
     users_storage_limit      = models.BooleanField(default=False)   # definir/limpar o limite de armazenamento de um usuário
@@ -431,22 +453,12 @@ class UserPermissions(models.Model):
     settings_itinerary_categories_bulk_import = models.BooleanField(default=False)
 
     # Listas do Roteiro (Tipos de Roteiro · Companhias Marítimas · Moedas)
-    settings_itinerary_types_view        = models.BooleanField(default=False)
-    settings_itinerary_types_edit        = models.BooleanField(default=False)
-    settings_itinerary_types_delete      = models.BooleanField(default=False)
-    settings_itinerary_types_bulk_import = models.BooleanField(default=False)
-    settings_itinerary_types_export      = models.BooleanField(default=False)
     settings_maritime_companies_view     = models.BooleanField(default=False)
     settings_maritime_companies_edit     = models.BooleanField(default=False)
     settings_maritime_companies_delete   = models.BooleanField(default=False)
     settings_currencies_view             = models.BooleanField(default=False)
     settings_currencies_edit             = models.BooleanField(default=False)
     settings_currencies_delete           = models.BooleanField(default=False)
-    settings_keywords_view               = models.BooleanField(default=False)
-    settings_keywords_edit               = models.BooleanField(default=False)
-    settings_keywords_delete             = models.BooleanField(default=False)
-    settings_keywords_bulk_import        = models.BooleanField(default=False)
-    settings_keywords_export             = models.BooleanField(default=False)
     settings_cost_categories_view        = models.BooleanField(default=False)
     settings_cost_categories_edit        = models.BooleanField(default=False)
     settings_cost_categories_delete      = models.BooleanField(default=False)
@@ -465,11 +477,6 @@ class UserPermissions(models.Model):
     settings_inclusions_delete           = models.BooleanField(default=False)
     settings_inclusions_bulk_import      = models.BooleanField(default=False)
     settings_inclusions_export           = models.BooleanField(default=False)
-    settings_highlights_view             = models.BooleanField(default=False)
-    settings_highlights_edit             = models.BooleanField(default=False)
-    settings_highlights_delete           = models.BooleanField(default=False)
-    settings_highlights_bulk_import      = models.BooleanField(default=False)
-    settings_highlights_export           = models.BooleanField(default=False)
     settings_special_dates_view          = models.BooleanField(default=False)
     settings_special_dates_edit          = models.BooleanField(default=False)
     settings_special_dates_delete        = models.BooleanField(default=False)
@@ -528,31 +535,16 @@ class UserPermissions(models.Model):
     settings_tpl_optionals_delete      = models.BooleanField(default=False)
     settings_tpl_optionals_bulk_import = models.BooleanField(default=False)
     settings_tpl_optionals_export      = models.BooleanField(default=False)
-    settings_tpl_tips_view             = models.BooleanField(default=False)
-    settings_tpl_tips_edit             = models.BooleanField(default=False)
-    settings_tpl_tips_delete           = models.BooleanField(default=False)
-    settings_tpl_tips_bulk_import      = models.BooleanField(default=False)
-    settings_tpl_tips_export           = models.BooleanField(default=False)
     settings_tpl_documents_view        = models.BooleanField(default=False)
     settings_tpl_documents_edit        = models.BooleanField(default=False)
     settings_tpl_documents_delete      = models.BooleanField(default=False)
     settings_tpl_documents_bulk_import = models.BooleanField(default=False)
     settings_tpl_documents_export      = models.BooleanField(default=False)
-    settings_tpl_promo_rules_view      = models.BooleanField(default=False)
-    settings_tpl_promo_rules_edit      = models.BooleanField(default=False)
-    settings_tpl_promo_rules_delete    = models.BooleanField(default=False)
-    settings_tpl_promo_rules_bulk_import = models.BooleanField(default=False)
-    settings_tpl_promo_rules_export    = models.BooleanField(default=False)
     settings_tpl_insurance_view        = models.BooleanField(default=False)
     settings_tpl_insurance_edit        = models.BooleanField(default=False)
     settings_tpl_insurance_delete      = models.BooleanField(default=False)
     settings_tpl_insurance_bulk_import = models.BooleanField(default=False)
     settings_tpl_insurance_export      = models.BooleanField(default=False)
-    settings_tpl_values_view           = models.BooleanField(default=False)
-    settings_tpl_values_edit           = models.BooleanField(default=False)
-    settings_tpl_values_delete         = models.BooleanField(default=False)
-    settings_tpl_values_bulk_import    = models.BooleanField(default=False)
-    settings_tpl_values_export         = models.BooleanField(default=False)
     settings_tpl_extras_view           = models.BooleanField(default=False)
     settings_tpl_extras_edit           = models.BooleanField(default=False)
     settings_tpl_extras_delete         = models.BooleanField(default=False)
@@ -588,11 +580,6 @@ class UserPermissions(models.Model):
     settings_tpl_boat_delete           = models.BooleanField(default=False)
     settings_tpl_boat_bulk_import      = models.BooleanField(default=False)
     settings_tpl_boat_export           = models.BooleanField(default=False)
-    settings_tpl_required_docs_view        = models.BooleanField(default=False)
-    settings_tpl_required_docs_edit        = models.BooleanField(default=False)
-    settings_tpl_required_docs_delete      = models.BooleanField(default=False)
-    settings_tpl_required_docs_bulk_import = models.BooleanField(default=False)
-    settings_tpl_required_docs_export      = models.BooleanField(default=False)
     settings_tpl_weather_view        = models.BooleanField(default=False)
     settings_tpl_weather_edit        = models.BooleanField(default=False)
     settings_tpl_weather_delete      = models.BooleanField(default=False)

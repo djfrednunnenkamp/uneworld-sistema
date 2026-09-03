@@ -337,10 +337,32 @@ def sincronizar_contrato_seguro(contract):
         return None, 0
 
 
+def emails_da_agencia(agency):
+    """Os e-mails dos usuários cadastrados naquela agência.
+
+    É para eles que o comprovante vai além do responsável: quem vendeu precisa
+    do papel na mão, e o responsável pode ser o operador da UneWorld que digitou
+    a reserva. Conta desativada não recebe — ela não está mais lá."""
+    if not agency:
+        return []
+    from agencies.models import AgencyMember
+    vistos, saida = set(), []
+    for m in AgencyMember.objects.filter(agency=agency).select_related('user'):
+        email = (getattr(m.user, 'email', '') or '').strip()
+        if not email or not m.user.is_active:
+            continue
+        chave = email.lower()
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        saida.append(email)
+    return saida
+
+
 def enviar_comprovante(reservation, passenger_list=None):
-    """Comprovante da reserva para quem a fez. Reaproveita o aviso de assentos
-    reservados (o mesmo que a lista manda ao responsável) — é a mesma notícia,
-    e duas cartas diferentes para o mesmo fato só confundiriam.
+    """Comprovante da reserva para quem a fez E para a agência. Reaproveita o
+    aviso de assentos reservados (o mesmo que a lista manda ao responsável) — é a
+    mesma notícia, e duas cartas diferentes para o mesmo fato só confundiriam.
 
     Falhar aqui nunca derruba a reserva: ela já está gravada."""
     from agenda.email_service import send_reservation_notice
@@ -351,40 +373,66 @@ def enviar_comprovante(reservation, passenger_list=None):
     # operador que digitou. Sem responsável dito, é quem fez (ver `responsavel`).
     user = reservation.responsavel
     email = (getattr(user, 'email', '') or '').strip()
-    if not email:
+    # Sem responsável com e-mail a carta ainda sai — para a agência, que é quem
+    # vendeu. Só não há o que enviar quando não sobra nenhum destinatário.
+    destinos_agencia = [e for e in emails_da_agencia(reservation.agency)
+                        if e.lower() != email.lower()]
+    if not email and not destinos_agencia:
         return False
 
     quartos = quartos_da_reserva(reservation)
     agencia = (getattr(reservation.agency, 'name', '') or '').strip()
+    prazo = reservation.expires_at.date() if reservation.expires_at else None
+    sem_nome = f'{agencia} — lugar reservado' if agencia else 'Lugar reservado'
+
+    def linha(nome, acomodacao):
+        return {'name': nome or sem_nome, 'status': STATUS_RESERVADO, 'prazo': prazo,
+                'accommodation': acomodacao or '', 'notes': ''}
+
     linhas = []
     for q in quartos:
         nome_q = nome_do_quarto(q)
         for pessoa in q['pessoas']:
-            linhas.append({
-                'name': pessoa.get('name') or (f'{agencia} — lugar reservado' if agencia else 'Lugar reservado'),
-                'status': STATUS_RESERVADO,
-                'prazo': reservation.expires_at.date() if reservation.expires_at else None,
-                'accommodation': nome_q,
-                'notes': '',
-            })
+            linhas.append(linha(pessoa.get('name'), nome_q))
+    # Pessoas SEM unidade própria (quarto que veio do catálogo, ou ninguém
+    # arrastado para quarto nenhum): elas são a reserva tanto quanto as outras.
+    for g in (reservation.list_guests or []):
+        if isinstance(g, dict):
+            linhas.append(linha((g.get('name') or '').strip(), (g.get('room') or '').strip()))
+    # Nenhuma pessoa registrada e a reserva existe: o comprovante sai pelo número
+    # de lugares. Ficar calado porque a tela não mandou quarto era transformar um
+    # detalhe do estoque em silêncio — a reserva está gravada, o prazo está
+    # correndo, e quem vendeu precisa do papel na mão.
     if not linhas:
-        return False
+        linhas = [linha('', '') for _ in range(max(1, int(reservation.pax or 1)))]
 
     itin = reservation.itinerary
     periodo = ' a '.join(d.strftime('%d/%m/%Y') for d in
                          (getattr(itin, 'start_date', None), getattr(itin, 'end_date', None)) if d)
     acomodacoes = {l['accommodation'] for l in linhas if l['accommodation']}
-    return send_reservation_notice(
-        email, linhas,
-        responsible_name=(user.get_full_name() or '').strip(),
+    comum = dict(
+        responsible_name=(user.get_full_name() or '').strip() if user else '',
         list_name=(passenger_list.name if passenger_list else ''),
         itinerary=(getattr(itin, 'name', '') or ''),
         period=periodo,
         agency=agencia,
         accommodation=(acomodacoes.pop() if len(acomodacoes) == 1 else ''),
         seats=len(linhas),
-        created_by=(user.get_full_name() or user.username or '').strip(),
+        created_by=((user.get_full_name() or user.username or '').strip() if user else ''),
     )
+
+    enviados = 0
+    if email:
+        enviados += bool(send_reservation_notice(email, linhas, **comum))
+    # E a agência: cada usuário dela recebe o mesmo comprovante, com o texto
+    # dizendo de quem é a reserva em vez de tratá-lo por responsável. Um e-mail
+    # que falha não impede o próximo.
+    for destino in destinos_agencia:
+        try:
+            enviados += bool(send_reservation_notice(destino, linhas, para_agencia=True, **comum))
+        except Exception:
+            logger.exception('Falha ao avisar %s da reserva %s', destino, reservation.pk)
+    return enviados > 0
 
 
 def sincronizar_e_avisar(reservation, avisar=True):

@@ -81,21 +81,31 @@ def _local_day_start(date_str, next_day=False):
     return timezone.make_aware(dt) if timezone.is_naive(dt) else dt
 
 
-# Modelos cobertos pelo botão "Log" da página Configurações (scope=settings)
-SETTINGS_MODELS = [
-    'ConfigProfession', 'ConfigLanguage', 'ConfigCountry', 'ConfigState', 'ConfigCity',
-    'ConfigGender', 'ConfigVaccine', 'ConfigProfCard', 'CustomDocType', 'CustomDocField',
-    'CustomDocFieldOption',
-    'ConfigAccommodation', 'ConfigListCategory', 'ListAdditional', 'CrewRole', 'Destination',
-    'Airport', 'Airline', 'BusMap', 'BusMapRow', 'PermissionProfile',
-    # Catálogos e configurações adicionais
-    'ConfigItineraryCategory', 'ConfigItineraryType', 'ConfigMaritimeCompany', 'ConfigTerrestreCompany',
-    'ConfigCurrency', 'ConfigKeyword', 'ConfigInclusion', 'ConfigHighlight', 'ConfigSpecialDate',
-    'ConfigContinent', 'ConfigPaymentMethod', 'ConfigPaymentPlan', 'ConfigExchangeRate', 'ConfigExchangeSettings',
-    'ConfigHotelCategory', 'ConfigHotel', 'ConfigHotelMedia', 'ConfigBoat', 'ConfigBoatMedia',
-    'OperatingCompany', 'TermsAndConditions', 'SystemSettings',
+# Modelos cobertos pelo botão "Log" da página Configurações (scope=settings).
+#
+# A lista é MONTADA, não escrita à mão: todo modelo auditado do app `config_api`
+# entra automaticamente, mais os poucos que moram noutro app mas são telas de
+# Configurações. Escrita à mão, ela envelhecia calada — sete telas novas
+# (cargos, conectores de IA, adquirentes, bandeiras, taxas, reservas, gabaritos)
+# gravavam log e mesmo assim não apareciam no botão "Log" das Configurações,
+# porque o filtro da área não as conhecia.
+_SETTINGS_FORA_DO_CONFIG_API = [
+    'ListAdditional', 'CrewRole', 'Destination',        # app trips
+    'PermissionProfile', 'OperatingCompany', 'TermsAndConditions', 'SystemSettings',
+    'CustomDocType', 'CustomDocField', 'CustomDocFieldOption',
+    'BusMap', 'BusMapRow', 'Airport', 'Airline',
     'ContractClause',
 ]
+
+
+def _modelos_de_configuracoes():
+    from django.apps import apps
+    from audit.tracking import TRACKED_MODELS
+    do_app = {m.__name__ for m in apps.get_models() if m._meta.app_label == 'config_api'}
+    return sorted((do_app & set(TRACKED_MODELS)) | set(_SETTINGS_FORA_DO_CONFIG_API))
+
+
+SETTINGS_MODELS = _modelos_de_configuracoes()
 
 # Botão "Log" de cada área do sistema: clicar nele tem que mostrar TUDO que é
 # relevante pra área, não só o modelo "principal" — ex: Lista de Passageiros

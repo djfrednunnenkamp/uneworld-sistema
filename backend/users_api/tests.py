@@ -15,6 +15,7 @@ from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from .models import UserPermissions
+from .permissions import PERMISSION_FIELDS, get_user_permissions
 
 ADMIN_PW = 'actorpw12345'
 
@@ -174,20 +175,33 @@ class SecurityHardeningTest(APITestCase):
         # Não adicionar SECURE_BROWSER_XSS_FILTER (pedido explícito da auditoria).
         self.assertFalse(getattr(settings, 'SECURE_BROWSER_XSS_FILTER', False))
 
-    def test_prod_sem_chave_do_2fa_nao_sobe(self):
-        """Produção sem TOTP_ENCRYPTION_KEY não pode subir.
+    def test_prod_sem_chave_do_2fa_sobe_e_avisa(self):
+        """Produção sem TOTP_ENCRYPTION_KEY SOBE — e avisa.
 
-        Subir assim seria uma das duas coisas, e as duas são ruins: 2FA
-        desligado sem ninguém perceber, ou quem já tem 2FA sem conseguir entrar.
-        Melhor o deploy falhar alto, com a instrução de como gerar a chave.
+        A regra era o contrário: não subir, para o deploy falhar alto. Na
+        prática ele falhou mudo: o `migrate` do entrypoint morre antes de o
+        Django carregar, o container reinicia em laço e ninguém consegue abrir
+        nem a tela de login para ler o motivo — por uma chave que só o 2FA usa.
+
+        Agora o sistema deriva uma chave da SECRET_KEY, funciona, e cobra a
+        chave de verdade pelo `manage.py check` (`core.W900`). A derivada fica
+        no FIM da lista, então o segredo gravado com ela continua abrindo
+        depois que a chave publicada chegar.
         """
-        code = "import django; django.setup()"
+        code = (
+            "import django; django.setup();"
+            "from django.conf import settings as s;"
+            "from core.settings import _chave_derivada_da_secret_key as d;"
+            "from django.core.checks import run_checks;"
+            "print('RESULT:' + str(s.TOTP_ENCRYPTION_KEYS[-1] == d()) + ':'"
+            "      + str(any(getattr(a, 'id', '') == 'core.W900' for a in run_checks())))"
+        )
         env = {k: v for k, v in os.environ.items() if k != 'TOTP_ENCRYPTION_KEY'}
         env.update({'DEBUG': 'False', 'DJANGO_SETTINGS_MODULE': 'core.settings'})
         proc = subprocess.run([sys.executable, '-c', code], env=env,
                               cwd=str(settings.BASE_DIR), text=True, capture_output=True)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn('TOTP_ENCRYPTION_KEY', proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertIn('RESULT:True:True', proc.stdout)
 
     def test_prod_flags_active_when_debug_false(self):
         """Reimporta as settings com DEBUG=False (subprocesso) e confirma HSTS +
@@ -785,3 +799,27 @@ class CpfEhCampoFixoTest(APITestCase):
                               {'first_name': 'Nome', 'cpf': self.CPF_B}, format='json')
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data['cpf'], self.CPF_B)
+
+
+class ExportarPermissaoTest(APITestCase):
+    """A permissão de exportar existe e começa DESLIGADA.
+
+    Exportar leva CPF, aniversário e telefone para fora do sistema; quem só
+    consulta a lista não passa a poder tirar cópia dela de graça — nem os
+    usuários que já existiam quando a permissão foi criada.
+    """
+
+    def test_campo_existe_e_comeca_desligado(self):
+        u = User.objects.create_user('exportador', 'e@x.com', 'x')
+        perms = get_user_permissions(u)
+        self.assertFalse(perms.users_export)
+        self.assertIn('users_export', PERMISSION_FIELDS)
+
+    def test_ver_a_lista_nao_da_direito_de_exportar(self):
+        u = User.objects.create_user('so_ve', 'v@x.com', 'x')
+        perms = get_user_permissions(u)
+        perms.users_view = True
+        perms.save(update_fields=['users_view'])
+        perms.refresh_from_db()
+        self.assertTrue(perms.users_view)
+        self.assertFalse(perms.users_export)

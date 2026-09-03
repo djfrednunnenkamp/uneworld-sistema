@@ -31,6 +31,14 @@ class DriveNode(models.Model):
     dono vê — mas pode ser compartilhado com outros usuários (shared_with) e, se
     DRIVE_SUPERUSER_ACCESS estiver ligado, o superusuário vê tudo."""
     KIND_CHOICES = [('folder', 'Pasta'), ('file', 'Arquivo')]
+    # Onde o item mora. 'pessoal' é o Drive de quem criou (privado, o padrão de
+    # sempre). 'empresa' é o espaço COMUM: quem tem documentos_empresa_view
+    # enxerga tudo o que está lá, independentemente de quem subiu. O dono
+    # continua registrado — é ele que responde pelo arquivo e é o único que
+    # compartilha ou gera link — mas deixa de ser quem decide quem vê.
+    SCOPE_CHOICES = [('pessoal', 'Pessoal'), ('empresa', 'Da empresa')]
+    scope  = models.CharField('Espaço', max_length=8, choices=SCOPE_CHOICES,
+                              default='pessoal', db_index=True)
 
     owner  = models.ForeignKey(User, on_delete=models.CASCADE, related_name='drive_nodes')
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE, related_name='children')
@@ -75,11 +83,19 @@ class DriveNode(models.Model):
 
     def can_access(self, user):
         """O usuário pode ver/abrir este nó? Dono, ou compartilhado com ele (direto
-        ou por uma pasta-mãe compartilhada), ou superusuário com acesso liberado."""
+        ou por uma pasta-mãe compartilhada), ou superusuário com acesso liberado.
+
+        No espaço DA EMPRESA a regra é outra: quem tem documentos_empresa_view vê
+        tudo o que está lá, sem precisar de compartilhamento — é esse o sentido
+        do espaço comum."""
         if not user or not getattr(user, 'is_authenticated', False):
             return False
         if self.owner_id == user.id:
             return True
+        if self.scope == 'empresa':
+            from users_api.permissions import has_any_perm
+            if has_any_perm(user, 'documentos_empresa_view'):
+                return True
         from django.conf import settings
         if getattr(user, 'is_superuser', False) and getattr(settings, 'DRIVE_SUPERUSER_ACCESS', False):
             return True
@@ -91,6 +107,26 @@ class DriveNode(models.Model):
             node = node.parent
             seen += 1
         return False
+
+    def can_edit(self, user):
+        """O usuário pode MEXER neste nó (renomear, mover, editar, excluir)?
+
+        Ver e mexer são coisas diferentes no espaço da empresa: todo mundo com
+        acesso enxerga tudo, mas mexer no arquivo que OUTRA pessoa subiu exige
+        documentos_empresa_edit_any. Sem essa separação, qualquer um poderia
+        apagar o documento de qualquer um."""
+        if not user or not getattr(user, 'is_authenticated', False):
+            return False
+        if self.owner_id == user.id:
+            return True
+        from users_api.permissions import has_any_perm
+        if self.scope == 'empresa':
+            return has_any_perm(user, 'documentos_empresa_edit_any')
+        from django.conf import settings
+        if getattr(user, 'is_superuser', False) and getattr(settings, 'DRIVE_SUPERUSER_ACCESS', False):
+            return True
+        # Fora do espaço da empresa, mexer é para quem recebeu o nível 'edit'.
+        return self.share_level_for(user) == 'edit'
 
     def share_level_for(self, user):
         """Nível de acesso deste nó via compartilhamento: 'edit' | 'comment' | 'view'.
@@ -133,3 +169,70 @@ class DriveNodeVersion(models.Model):
 
     def __str__(self):
         return f'v{self.id} de {self.node_id}'
+
+
+def novo_token_publico():
+    """Token do link público: 43 caracteres de 32 bytes aleatórios.
+
+    O token É a autorização — quem tem a URL abre o arquivo, sem login. Por isso
+    vem de `secrets` (imprevisível, sem relação com o id do arquivo nem com a
+    hora) e é longo o bastante para não ser descoberto por tentativa."""
+    import secrets
+    return secrets.token_urlsafe(32)
+
+
+class DrivePublicLink(models.Model):
+    """Um endereço que abre UM arquivo do Drive sem pedir login.
+
+    É a saída para mandar um documento ou uma foto para fora do sistema — um
+    fornecedor, um passageiro, um WhatsApp. Diferente do compartilhamento
+    interno (`shared_with`), aqui não há usuário do outro lado: quem tiver o
+    endereço abre. Por isso o link nasce só por decisão do DONO do arquivo, é
+    registrado na auditoria e pode ser desligado a qualquer momento.
+
+    Desligar não apaga a linha: `revoked_at` marcado deixa o histórico de que
+    aquele endereço existiu, quem criou e quantas vezes foi aberto. Criar um
+    link novo depois de desligar gera um token DIFERENTE — o endereço antigo
+    não volta a funcionar.
+    """
+    node       = models.ForeignKey(DriveNode, on_delete=models.CASCADE, related_name='public_links',
+                                   verbose_name='Arquivo')
+    token      = models.CharField('Token', max_length=64, unique=True, db_index=True,
+                                  default=novo_token_publico)
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='drive_public_links', verbose_name='Criado por')
+    created_at = models.DateTimeField('Criado em', auto_now_add=True)
+    revoked_at = models.DateTimeField('Desligado em', null=True, blank=True)
+    # Prazo OPCIONAL. Nulo = vale para sempre, e é o padrão: um link que morre
+    # sozinho sem ninguém ter pedido é pior do que um que fica — quem mandou o
+    # endereço para um cliente descobre que ele parou de funcionar pelo cliente.
+    # Quando preenchido, passada a data o link responde igual a um desligado.
+    expires_at = models.DateTimeField('Expira em', null=True, blank=True)
+    # Quantas vezes o endereço foi aberto, e quando foi a última. É o que permite
+    # ao dono perceber que um link vazou mais do que devia.
+    opens          = models.PositiveIntegerField('Aberturas', default=0)
+    last_opened_at = models.DateTimeField('Última abertura', null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Link público de documento'
+        verbose_name_plural = 'Links públicos de documentos'
+
+    def __str__(self):
+        return f'link de {self.node_id}'
+
+    @property
+    def expirado(self):
+        """Passou do prazo? Sem prazo (o padrão), nunca."""
+        from django.utils import timezone
+        return self.expires_at is not None and self.expires_at <= timezone.now()
+
+    @property
+    def ativo(self):
+        """Um link vale enquanto não foi desligado, não passou do prazo (quando
+        há um) e o arquivo continua lá.
+
+        Mandar o arquivo para a lixeira derruba o link junto, de propósito: quem
+        exclui um documento espera que ele pare de ser acessível, e não que siga
+        aberto para o mundo por mais 30 dias até o expurgo."""
+        return self.revoked_at is None and not self.expirado and not self.node.is_deleted

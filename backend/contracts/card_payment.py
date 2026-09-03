@@ -9,6 +9,13 @@ por onde a venda vai passar.
 O contrato não guarda a bandeira do cartão (o cliente ainda nem passou o
 cartão quando o contrato é conferido), então a taxa aparece como faixa: da
 menor à maior entre as bandeiras que aquele gateway opera naquela parcela.
+
+A tabela de taxas é CONGELADA no contrato quando o gateway é escolhido
+(`congelar_taxas`). A tabela das Configurações muda toda vez que a operadora
+renegocia a adquirência — sem a foto, a renegociação de hoje reescreveria o
+líquido de todas as vendas antigas, e o Financeiro mostraria para um contrato
+de meses atrás uma taxa que ele nunca teve. Contrato fechado ontem segue com a
+taxa de ontem; o fechado hoje já usa a de hoje.
 """
 from decimal import Decimal
 
@@ -69,6 +76,51 @@ def dados_do_cartao(contract):
     }
 
 
+def tabela_do_gateway(gateway):
+    """{'12': {'Visa': '2.100', …}} — a tabela de taxas daquele gateway, hoje.
+
+    Por número de parcelas e por bandeira, em texto (o JSONField não guarda
+    Decimal, e float estragaria centavo)."""
+    tabela = {}
+    for fee in gateway.fees.select_related('brand').all():
+        tabela.setdefault(str(fee.installments), {})[fee.brand.name] = str(fee.percent)
+    return tabela
+
+
+def congelar_taxas(contract, gateway):
+    """A foto da tabela de taxas que passa a valer para ESTE contrato.
+
+    Chamada quando o financeiro escolhe (ou troca) o gateway — é o momento em
+    que a taxa passa a existir para a venda. Trocar o gateway depois refaz a
+    foto de propósito: é uma decisão nova, tomada com a tabela de agora.
+    """
+    from django.utils import timezone
+    if not gateway:
+        return None
+    return {
+        'gateway_id': gateway.id,
+        'gateway_name': gateway.name,
+        'frozen_at': timezone.now().isoformat(),
+        'fees': tabela_do_gateway(gateway),
+    }
+
+
+def _pct_do_snapshot(snapshot, parcelas):
+    """A taxa congelada para esse número de parcelas: a bandeira mais cara.
+
+    None quando a foto não cobre esse plano — o contrato foi reparcelado depois
+    de congelado, e aí quem responde é a tabela de hoje (o chamador decide)."""
+    fees = (snapshot or {}).get('fees') or {}
+    do_plano = fees.get(str(parcelas)) or {}
+    valores = []
+    for bruto in do_plano.values():
+        try:
+            valores.append(Decimal(str(bruto)))
+        except (ArithmeticError, ValueError, TypeError):
+            continue
+    return max(valores) if valores else None
+
+
 def taxas_dos_contratos(contract_ids):
     """{contract_id: {'gateway', 'installments', 'pct'}} para os contratos pagos
     no cartão — a taxa que a adquirente desconta de cada parcela deles.
@@ -125,10 +177,17 @@ def taxas_dos_contratos(contract_ids):
         if not c:
             continue
         gw = c.payment_gateway
+        # A foto tirada quando o gateway foi escolhido MANDA. Só quando ela não
+        # existe (contrato anterior a este campo) ou não cobre este número de
+        # parcelas (o contrato foi reparcelado depois) é que vale a tabela de
+        # hoje — que é o melhor palpite disponível, não a taxa daquele dia.
+        congelada = _pct_do_snapshot(c.card_fee_snapshot, n)
         saida[cid] = {
-            'gateway': gw.name if gw else None,
+            'gateway': (c.card_fee_snapshot or {}).get('gateway_name') or (gw.name if gw else None),
             'installments': n,
-            'pct': maior.get((c.payment_gateway_id, n)) if gw else None,
+            'pct': congelada if congelada is not None else (maior.get((c.payment_gateway_id, n)) if gw else None),
+            'congelada': congelada is not None,
+            'frozen_at': (c.card_fee_snapshot or {}).get('frozen_at'),
         }
     return saida
 

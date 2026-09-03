@@ -104,7 +104,7 @@ TRACKED_MODELS = {
     'ConfigGender':         'Gênero',
     'ConfigProfCard':       'Carteira profissional',
     'ConfigAccommodation':  'Tipo de acomodação',
-    'ConfigShipCabin':      'Tipo de cabine',
+    'ConfigShipCabin':      'Categoria de cabine',
     'ConfigFlightClass':    'Classe de voo',
     'ConfigListCategory':   'Categoria de lista',
     'ConfigItineraryCategory': 'Categoria de roteiro',
@@ -124,8 +124,9 @@ TRACKED_MODELS = {
     'ConfigHotelCategory':  'Categoria de hotel',
     'ConfigHotel':          'Hotel (catálogo)',
     'ConfigHotelMedia':     'Mídia de hotel',
-    'ConfigBoat':           'Barco (catálogo)',
-    'ConfigBoatMedia':      'Mídia de barco',
+    'ConfigBoat':           'Navio/trem (catálogo)',
+    'ConfigBoatMedia':      'Mídia de navio/trem',
+    'ConfigBoatSector':     'Cabine do navio/trem',
     'CustomDocFieldOption': 'Opção de campo de documento',
     'CrewRole':             'Equipe técnica',
     'Destination':          'Destino',
@@ -133,6 +134,7 @@ TRACKED_MODELS = {
     'Airline':              'Companhia aérea',
     'BusMap':               'Mapa de ônibus',
     'BusMapRow':            'Linha de mapa de ônibus',
+    'BusMapMedia':          'Mídia de ônibus',
     'PermissionProfile':    'Perfil de permissão',
     'UserPermissions':      'Permissões de usuário',
     'OperatingCompany':     'Empresa operadora',
@@ -168,6 +170,17 @@ TRACKED_MODELS = {
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
     'ConfigFlightSegment':      'Segmento de voo (custo)',
+    # Configurações que ficaram de fora quando a tela delas foi criada. Toda
+    # linha de Configurações é auditada — cadastrar, editar e apagar aparecem no
+    # Log do Sistema. Ver `tests_config_coverage.py`: ele quebra quando entra um
+    # modelo novo de Configurações sem rótulo aqui, para isto não se repetir.
+    'ConfigJobRole':            'Cargo',
+    'AIConnector':              'Conector de IA',
+    'PaymentGateway':           'Adquirente (gateway)',
+    'CardBrand':                'Bandeira de cartão',
+    'GatewayFee':               'Taxa de cartão',
+    'ReservationSettings':      'Config. de reservas',
+    'DocumentTemplateConfig':   'Modelo de documento',
 }
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"
@@ -246,19 +259,19 @@ FIELD_LABELS = {
     'room_group': 'Grupo (quarto)', 'accommodation_type': 'Tipo de acomodação',
     'payer_name': 'Pagante', 'payer_document': 'Doc. do pagante',
     # ── Roteiro (Itinerary) e filhos ──
-    'slug': 'Slug', 'trip_type': 'Tipo', 'is_own_product': 'Produto próprio',
-    'is_featured': 'Destaque', 'has_voo': 'Transporte aéreo', 'has_barco': 'Transporte marítimo',
+    'slug': 'Slug', 'trip_type': 'Tipo', 'product_kind': 'Modalidade', 'product_origin': 'Origem do produto',
+    'has_voo': 'Transporte aéreo', 'has_barco': 'Transporte marítimo',
     'has_terrestre': 'Transporte terrestre', 'continent': 'Continente',
-    'itinerary_type': 'Tipo de roteiro', 'maritime_company': 'Companhia marítima',
+    'maritime_company': 'Companhia marítima', 'baggage': 'Bagagem',
     'base_currency': 'Moeda base', 'custom_clauses': 'Cláusulas personalizadas',
     'payment_plan': 'Plano de pagamento', 'payment_plans': 'Planos de pagamento',
     'a_vista_discount_mode': 'Desconto à vista (tipo)', 'a_vista_discount_value': 'Desconto à vista (valor)',
     'a_vista_payment_method': 'Forma à vista', 'is_published': 'Publicado',
-    'info_general': 'Informações gerais', 'info_included': 'O que está incluso',
+    'info_general': 'A experiência', 'info_included': 'O que está incluso',
     'info_not_included': 'O que não está incluso', 'info_optionals': 'Opcionais',
-    'info_tips': 'Dicas', 'info_documents': 'Documentos necessários',
-    'info_promo_rules': 'Regras da promoção', 'info_insurance': 'Seguro',
-    'info_values': 'Valores (texto)', 'info_extras': 'Extras',
+    'info_documents': 'Documentos necessários',
+    'info_insurance': 'Seguro',
+    'info_extras': 'Extras',
     # Roteiro — hotéis / barcos / voos / imagens / documentos
     'check_in': 'Check-in', 'check_out': 'Check-out', 'address': 'Endereço', 'phone': 'Telefone',
     'config_hotel': 'Hotel (catálogo)', 'config_hotel_linked': 'Vínculo com catálogo',

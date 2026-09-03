@@ -19,9 +19,15 @@ def _admin_name(agency):
     return parts[0], ' '.join(parts[1:])
 
 
-def ensure_agency_admin_user(agency, actor=None):
+def ensure_agency_admin_user(agency, actor=None, enviar_convite=True):
     """Garante o usuário admin da agência. Idempotente: não faz nada se a
-    agência ainda é rascunho, não tem e-mail, ou já possui algum membro."""
+    agência ainda é rascunho, não tem e-mail, ou já possui algum membro.
+
+    `enviar_convite=False` cria a conta mas NÃO envia o e-mail agora — quem
+    chamou fica encarregado disso. É o caso da importação de CSV: o convite é um
+    envio SMTP, e mil agências dentro de uma transação seriam mil idas ao
+    servidor de e-mail segurando o banco o tempo todo. Lá os convites saem
+    depois, já fora da transação (ver agencies/views.py::import_apply)."""
     if not agency or agency.status == 'rascunho':
         return None
     email = (agency.email or '').strip().lower()
@@ -62,7 +68,7 @@ def ensure_agency_admin_user(agency, actor=None):
     # enviado depois manualmente pela tela de Usuários. Falha no envio não
     # cancela a criação.
     from config_api.models import OperatingCompany
-    if OperatingCompany.get().agency_invite_email:
+    if enviar_convite and OperatingCompany.get().agency_invite_email:
         try:
             from users_api.models import InviteToken
             from users_api.email_service import send_invite
@@ -77,3 +83,30 @@ def ensure_agency_admin_user(agency, actor=None):
             pass
 
     return user
+
+
+def enviar_convite_admin(user, actor=None):
+    """Manda o convite de senha para um admin de agência já criado.
+
+    Existe para quem provisionou com `enviar_convite=False` e quer enviar depois
+    — fora de uma transação, ou em segundo plano. Respeita a MESMA chave da
+    operadora; se ela estiver desligada, não envia nada. Falha de envio não
+    interrompe o resto: o convite pode ser reenviado pela tela de Usuários."""
+    if not user or not (user.email or '').strip():
+        return False
+    from config_api.models import OperatingCompany
+    if not OperatingCompany.get().agency_invite_email:
+        return False
+    try:
+        from users_api.models import InviteToken
+        from users_api.email_service import send_invite
+        invite = InviteToken.objects.create(
+            email=user.email, first_name=user.first_name, last_name=user.last_name,
+            is_staff=False, created_by=actor,
+        )
+        url = f"{settings.FRONTEND_URL}/aceitar-convite?token={invite.token}"
+        invited_by = (actor.get_full_name() or actor.username) if actor else ''
+        send_invite(user.email, user.first_name, url, invited_by)
+        return True
+    except Exception:
+        return False

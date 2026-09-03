@@ -41,6 +41,16 @@ class Fornecedor(models.Model):
     # Compatibilidade com o sistema antigo
     supplier_network = models.CharField('Rede Fornecedor', max_length=200, blank=True, default='')
 
+    # Em que CATEGORIA DE CUSTO os custos deste fornecedor costumam cair
+    # (Hospedagem, Receptivo, Aéreo… o cadastro livre de Configurações). Guarda o
+    # NOME da categoria, como o próprio custo faz.
+    #
+    # A `category` acima é outra coisa: é o tipo do fornecedor (Operadora, Hotel,
+    # Cia Aérea) — uma lista curta e fixa, que não diz onde o dinheiro entra no
+    # roteiro. Traduzir uma na outra só funciona nos casos óbvios; aqui é a
+    # operadora que diz, uma vez, e o sistema repete sozinho depois.
+    cost_category = models.CharField('Categoria de custo padrão', max_length=120, blank=True, default='')
+
     notes         = models.TextField('Observações', blank=True, default='')
 
     # Auditoria (mesmos campos das agências)

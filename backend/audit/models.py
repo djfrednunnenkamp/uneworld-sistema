@@ -26,6 +26,10 @@ class AuditLog(models.Model):
         ('purge', 'Removido definitivamente'),
         ('merge', 'Mesclado'),
         ('download', 'Baixado'),
+        # Levar dados PARA FORA do sistema (PDF/CSV/texto de uma lista). É
+        # diferente de baixar um arquivo que já existia: aqui o arquivo nasce da
+        # exportação, e o que interessa saber depois é quem levou o quê.
+        ('export', 'Exportado'),
         ('upload', 'Enviado'),
         ('rename', 'Renomeado'),
         ('share', 'Compartilhado'),

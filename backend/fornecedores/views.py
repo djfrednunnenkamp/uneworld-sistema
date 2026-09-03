@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from core.pagination import StandardResultsPagination
 from core.search import AccentInsensitiveSearchFilter
 from core.soft_delete import SoftDeleteViewSetMixin
-from users_api.permissions import RequirePermission
+from users_api.permissions import RequirePermission, has_any_perm
 from audit.tracking import log_event
 
 from .models import Fornecedor
@@ -21,6 +21,7 @@ from .importer import (
     CANON_COLUMNS, CANON_LABELS,
 )
 from .normalize import format_cpf, format_cnpj, CATEGORY_LABELS
+from dashboard.jobs import run_job
 
 VIEW_PERMS = ['fornecedores_view', 'fornecedores_edit', 'fornecedores_create']
 
@@ -106,8 +107,14 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='import/apply')
     def import_apply(self, request):
         mode = (request.data.get('mode') or 'upsert').strip()
-        if mode not in ('create', 'upsert'):
+        if mode not in ('create', 'upsert', 'all', 'delete'):
             mode = 'upsert'
+        # Os modos que apagam exigem a MESMA permissão do botão de excluir da
+        # lista: sem isso, quem só pode importar esvaziaria a base por um
+        # caminho lateral.
+        if mode in ('delete', 'all') and not has_any_perm(request.user, 'fornecedores_delete'):
+            return Response(
+                {'error': 'Você não tem permissão para excluir fornecedores.'}, status=403)
         raw_rows = request.data.get('rows')
         filename = (request.data.get('filename') or '').strip()
         if not isinstance(raw_rows, list) or not raw_rows:
@@ -115,10 +122,22 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             raw_rows, _mapping = self._read_rows(request)
             if raw_rows is None:
                 return Response({'error': self._read_error}, status=400)
-        try:
-            summary = apply_rows(raw_rows, mode, request.user)
-        except ImportError_ as e:
-            return Response({'error': str(e)}, status=400)
+        usuario = request.user
+        total_linhas = len(raw_rows)
+
+        def tarefa(progress):
+            summary = apply_rows(raw_rows, mode, usuario, progress=progress)
+            self._registrar_evento_de_importacao(summary, filename, mode, usuario)
+            return {'resumo': summary}
+
+        # Mesmo desenho de agências: job no servidor, progresso linha a linha e
+        # o resumo no evento de conclusão. Erro dentro da tarefa vira o evento
+        # de 'error' do job (a resposta já saiu antes de o trabalho começar).
+        job_id = run_job('import_fornecedores', f'Importando {total_linhas} fornecedores', tarefa,
+                         scope='fornecedores')
+        return Response({'job_id': job_id, 'total': total_linhas}, status=202)
+
+    def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):
         # Log resumido da importação (o campo-a-campo de cada registro já é
         # auditado pelos signals; aqui fica o evento agregado com o arquivo).
         log_event('upload', model_name='Fornecedor', model_label='Fornecedor',
@@ -129,8 +148,7 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                       'atualizados': summary['updated'], 'ignorados': summary['skipped'],
                       'duplicados': summary['duplicated'], 'erros': summary['errors'],
                   }},
-                  user=request.user)
-        return Response(summary)
+                  user=usuario)
 
     def _read_rows(self, request):
         """Lê as linhas cruas de um upload (multipart 'file') ou de {rows:[...]}.

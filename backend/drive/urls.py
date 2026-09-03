@@ -1,6 +1,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
-from .views import DriveNodeViewSet, drive_document_callback, drive_oo_download
+from .views import (DriveNodeViewSet, drive_document_callback, drive_oo_download,
+                    drive_public_file, drive_public_info, drive_public_thumb)
 
 router = DefaultRouter()
 router.register(r'', DriveNodeViewSet, basename='drive')
@@ -10,5 +11,10 @@ router.register(r'', DriveNodeViewSet, basename='drive')
 urlpatterns = [
     path('<int:pk>/callback/', drive_document_callback, name='drive-document-callback'),
     path('oo-download/', drive_oo_download, name='drive-oo-download'),
+    # Link público: aberto por quem não tem login. Antes do router pelo mesmo
+    # motivo das rotas acima — /p/<token>/ não é um id de nó.
+    path('p/<str:token>/info/', drive_public_info, name='drive-public-info'),
+    path('p/<str:token>/thumb/', drive_public_thumb, name='drive-public-thumb'),
+    path('p/<str:token>/', drive_public_file, name='drive-public-file'),
     *router.urls,
 ]

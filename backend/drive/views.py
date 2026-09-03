@@ -1,10 +1,12 @@
 import io
+from datetime import datetime, time, timedelta
 import os
 import zipfile
 from django.conf import settings
 from django.core.files.base import ContentFile
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import FileResponse, Http404
+from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import viewsets, status
@@ -27,6 +29,88 @@ _SAFE_INLINE_TYPES = {
 }
 from .models import DriveNode, DriveNodeVersion
 from .serializers import DriveNodeSerializer, _user_label
+
+
+def _validade(dados):
+    """(quando_expira, erro) a partir do que a tela mandou.
+
+    Dois jeitos de dizer a mesma coisa, porque as duas perguntas aparecem na
+    vida real: "quero que valha por 10 dias" (`dias`) e "quero que acabe no dia
+    10/11" (`ate`, data ISO). Nenhum dos dois = sem prazo, que é o padrão.
+    A data vence o prazo em dias quando os dois vêm juntos: ela é a mais
+    específica das duas."""
+    from django.utils.dateparse import parse_date, parse_datetime
+
+    ate = str(dados.get('ate') or '').strip()
+    if ate:
+        # Só a data (sem hora): vale até o FIM daquele dia. Sem isto, "até 10/11"
+        # morreria à meia-noite do dia 10 — um dia a menos do que se quis dizer.
+        # (O `parse_datetime` do Django aceita data pura e devolve 00:00, então a
+        # distinção tem de ser feita AQUI, olhando se veio hora junto.)
+        so_data = 'T' not in ate and ' ' not in ate
+        quando = None if so_data else parse_datetime(ate)
+        if quando is None:
+            dia = parse_date(ate[:10])
+            if dia is None:
+                return None, 'Data de validade inválida.'
+            quando = datetime.combine(dia, time.max)
+        if timezone.is_naive(quando):
+            quando = timezone.make_aware(quando, timezone.get_current_timezone())
+        if quando <= timezone.now():
+            return None, 'A data de validade já passou.'
+        if quando > timezone.now() + timedelta(days=3650):
+            return None, 'Prazo máximo: 10 anos. Deixe em branco para não expirar.'
+        return quando, None
+
+    bruto = dados.get('dias')
+    if bruto in (None, '', 0, '0'):
+        return None, None
+    try:
+        dias = int(bruto)
+    except (TypeError, ValueError):
+        return None, 'Prazo inválido.'
+    if dias < 0:
+        return None, 'O prazo não pode ser negativo.'
+    if dias > 3650:
+        return None, 'Prazo máximo: 3650 dias (10 anos). Deixe em branco para não expirar.'
+    return (timezone.now() + timedelta(days=dias)) if dias else None, None
+
+
+def _prazo_texto(quando):
+    """Como o prazo aparece no histórico."""
+    if not quando:
+        return 'sem prazo'
+    from django.utils import timezone as tz
+    return 'expira em ' + tz.localtime(quando).strftime('%d/%m/%Y %H:%M')
+
+
+def _url_publica(request, link):
+    """O endereço que se copia e manda para fora.
+
+    Aponta para a PÁGINA do front (`/p/<token>`), não para o arquivo cru: quem
+    recebe vê o documento numa tela com a marca da operadora e um botão de
+    baixar, em vez de um download seco. O arquivo em si continua saindo por
+    `/api/drive/p/<token>/`, que a página usa por baixo.
+
+    Sai de FRONTEND_URL porque o link vai viver longe daqui — num WhatsApp, num
+    e-mail — e o host da API pode nem ser o mesmo do site."""
+    base = (getattr(settings, 'FRONTEND_URL', '') or '').rstrip('/')
+    if not base:
+        return request.build_absolute_uri(f'/p/{link.token}')
+    return f'{base}/p/{link.token}'
+
+
+def _link_publico_ativo(token):
+    """O link vivo daquele token, ou None. Uma função só para as três rotas
+    públicas concordarem sobre o que é um link válido."""
+    from .models import DrivePublicLink
+    link = (DrivePublicLink.objects.select_related('node')
+            .filter(token=token, revoked_at__isnull=True).first())
+    if link is None or not link.ativo:
+        return None
+    if link.node.kind != 'file' or not link.node.file:
+        return None
+    return link
 
 
 def _safe(name):
@@ -85,6 +169,10 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             need = ('documentos_upload',)
         elif a in ('share', 'shareable_users', 'transfer'):
             need = ('documentos_share',)
+        elif a == 'public_link':
+            # Abrir um arquivo para a INTERNET é decisão de outro tamanho que
+            # compartilhar com um colega — por isso permissão própria.
+            need = ('documentos_public_link',)
         elif a == 'destroy':
             need = ('documentos_delete',)
         elif a == 'purge':
@@ -100,7 +188,44 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         # Ações que mexem no próprio nó operam só sobre os do dono e FORA da lixeira
         # (item excluído não pode ser aberto/editado/baixado). A leitura de arquivos
         # compartilhados passa por can_access nas actions de download.
-        return DriveNode.objects.filter(owner=self.request.user, is_deleted=False)
+        #
+        # O espaço DA EMPRESA entra aqui para quem pode vê-lo — mas ALCANÇAR o nó
+        # não é poder mexer nele: toda ação de escrita passa por `_exigir_edicao`,
+        # que exige ser o dono ou ter documentos_empresa_edit_any.
+        qs = DriveNode.objects.filter(is_deleted=False)
+        if has_any_perm(self.request.user, 'documentos_empresa_view'):
+            return qs.filter(Q(owner=self.request.user) | Q(scope='empresa'))
+        return qs.filter(owner=self.request.user)
+
+    def _exigir_edicao(self, node):
+        """None quando pode mexer; a resposta de recusa quando não.
+
+        Ver e mexer são coisas diferentes no espaço comum: todo mundo com acesso
+        enxerga tudo, mas mexer no que OUTRA pessoa subiu exige
+        documentos_empresa_edit_any."""
+        if node.can_edit(self.request.user):
+            return None
+        return Response(
+            {'error': 'Este item foi enviado por outra pessoa. Você não tem permissão '
+                      'para alterar arquivos dos outros nos Documentos da empresa.'},
+            status=status.HTTP_403_FORBIDDEN)
+
+    def _escopo_de_destino(self, request, folder):
+        """(escopo, recusa) para quem está criando/enviando.
+
+        O espaço nunca é escolha livre: dentro de uma pasta, é o dela — senão
+        daria para injetar um arquivo "da empresa" dentro do Drive pessoal de
+        outra pessoa, ou o contrário. Só na raiz a tela informa qual espaço está
+        aberto, e aí a permissão do espaço comum é cobrada."""
+        if folder is not None:
+            escopo = folder.scope
+        else:
+            escopo = 'empresa' if request.data.get('scope') == 'empresa' else 'pessoal'
+        if escopo == 'empresa' and not has_any_perm(request.user, 'documentos_empresa_upload'):
+            return escopo, Response(
+                {'error': 'Sem permissão para colocar arquivos nos Documentos da empresa.'},
+                status=status.HTTP_403_FORBIDDEN)
+        return escopo, None
 
     def _accessible_folder(self, parent_id):
         """Devolve a pasta se o usuário pode acessá-la, senão None."""
@@ -119,25 +244,42 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         if request.query_params.get('deleted'):
             qs = (DriveNode.objects.filter(owner=u, is_deleted=True)
                   .filter(Q(parent__isnull=True) | Q(parent__is_deleted=False))
-                  .select_related('owner').prefetch_related('shared_with__permissions')
+                  .select_related('owner').prefetch_related('shared_with__permissions', 'public_links')
                   .order_by('-deleted_at'))
             return Response({'breadcrumb': [], 'folder': None, 'trash': True,
                              'nodes': DriveNodeSerializer(qs, many=True, context={'request': request}).data})
         if request.query_params.get('shared'):
             qs = (DriveNode.objects.filter(shared_with=u, is_deleted=False)
-                  .select_related('owner').prefetch_related('shared_with__permissions').distinct())
+                  .select_related('owner').prefetch_related('shared_with__permissions', 'public_links').distinct())
             return Response({'breadcrumb': [], 'folder': None, 'shared': True,
                              'nodes': DriveNodeSerializer(qs, many=True, context={'request': request}).data})
+        # Espaço DA EMPRESA: a raiz é comum a todo mundo — não é "os meus da
+        # empresa", é tudo o que está lá, de quem quer que seja.
+        empresa = request.query_params.get('scope') == 'empresa'
+        if empresa and not has_any_perm(u, 'documentos_empresa_view'):
+            return Response({'error': 'Sem permissão para ver os Documentos da empresa.'},
+                            status=status.HTTP_403_FORBIDDEN)
+
         parent_id = request.query_params.get('parent') or None
         folder = self._accessible_folder(parent_id)
         if folder is False:
             return Response({'error': 'Pasta não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        if folder is not None:
+            # Dentro de uma pasta, quem manda é o espaço DELA: assim não dá para
+            # pedir ?scope=empresa apontando para uma pasta pessoal de outro.
+            empresa = folder.scope == 'empresa'
         children = (folder.children.filter(is_deleted=False) if folder
-                    else DriveNode.objects.filter(owner=u, parent__isnull=True, is_deleted=False))
-        children = children.select_related('owner').prefetch_related('shared_with__permissions')
+                    else DriveNode.objects.filter(scope='empresa', parent__isnull=True, is_deleted=False) if empresa
+                    else DriveNode.objects.filter(owner=u, scope='pessoal', parent__isnull=True, is_deleted=False))
+        children = children.select_related('owner').prefetch_related('shared_with__permissions', 'public_links')
         return Response({
             'breadcrumb': _breadcrumb(folder),
             'folder': ({'id': folder.id, 'name': folder.name, 'is_owner': folder.owner_id == u.id} if folder else None),
+            'scope': 'empresa' if empresa else 'pessoal',
+            # O que a tela precisa para decidir se mostra "Novo": no espaço comum
+            # a régua é outra (documentos_empresa_upload), e ela não pode adivinhar.
+            'can_upload': bool(has_any_perm(u, 'documentos_empresa_upload') if empresa
+                               else has_any_perm(u, 'documentos_upload', 'documentos_create')),
             'nodes': DriveNodeSerializer(children, many=True, context={'request': request}).data,
         })
 
@@ -147,7 +289,13 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         folder = self._accessible_folder(request.data.get('parent'))
         if folder is False:
             return Response({'error': 'Pasta inválida.'}, status=status.HTTP_400_BAD_REQUEST)
-        node = DriveNode.objects.create(owner=request.user, kind='folder', name=name, parent=folder or None)
+        # O espaço vem da pasta-mãe (nada de item da empresa dentro de pasta
+        # pessoal, nem o contrário) ou do que a tela pediu, na raiz.
+        escopo, recusa = self._escopo_de_destino(request, folder)
+        if recusa:
+            return recusa
+        node = DriveNode.objects.create(owner=request.user, kind='folder', name=name,
+                                        parent=folder or None, scope=escopo)
         return Response(DriveNodeSerializer(node, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
@@ -156,6 +304,9 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         folder = self._accessible_folder(request.data.get('parent'))
         if folder is False:
             return Response({'error': 'Pasta inválida.'}, status=status.HTTP_400_BAD_REQUEST)
+        escopo, recusa = self._escopo_de_destino(request, folder)
+        if recusa:
+            return recusa
         files = request.FILES.getlist('file') or ([request.FILES['file']] if 'file' in request.FILES else [])
         if not files:
             return Response({'error': 'Nenhum arquivo enviado.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -176,7 +327,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                             status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         created = []
         for f in files:
-            node = DriveNode(owner=request.user, kind='file', parent=folder or None,
+            node = DriveNode(owner=request.user, kind='file', parent=folder or None, scope=escopo,
                              name=f.name, original_name=f.name,
                              file_size=getattr(f, 'size', 0) or 0,
                              mime_type=getattr(f, 'content_type', '') or '')
@@ -208,13 +359,16 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         name = (request.data.get('name') or '').strip() or default
         if not name.lower().endswith('.' + ext):
             name = f'{name}.{ext}'
+        escopo, recusa = self._escopo_de_destino(request, folder)
+        if recusa:
+            return recusa
         content = blank_office.blank_file(kind)
         from .usage import would_exceed
         if would_exceed(request.user, len(content)):
             return Response({'error': 'Limite de armazenamento atingido. Libere espaço ou peça '
                                       'um limite maior ao administrador.'},
                             status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
-        node = DriveNode(owner=request.user, kind='file', parent=folder or None,
+        node = DriveNode(owner=request.user, kind='file', parent=folder or None, scope=escopo,
                          name=name, original_name=name, file_size=len(content))
         node.file.save(f'novo.{ext}', ContentFile(content), save=False)
         node.save()
@@ -259,7 +413,10 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
 
     def partial_update(self, request, *args, **kwargs):
         """Renomear ({name}) e/ou mover ({parent})."""
-        node = self.get_object()   # só do dono (get_queryset)
+        node = self.get_object()
+        recusa = self._exigir_edicao(node)
+        if recusa:
+            return recusa
         old_name = node.name
         renamed = moved = False
         if 'name' in request.data:
@@ -301,6 +458,9 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         # SOFT delete: manda o nó (e a subárvore) para a lixeira. Nada é apagado do
         # disco agora — o expurgo automático faz isso 30 dias depois. Dá pra restaurar.
         node = self.get_object()
+        recusa = self._exigir_edicao(node)
+        if recusa:
+            return recusa
         from audit.tracking import log_event
         from . import trash
         trash.soft_delete(node)
@@ -455,6 +615,70 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                   changes={'Novo dono': _user_label(target), 'Dono anterior': _user_label(old_owner)})
         return Response({'ok': True, 'new_owner': _user_label(target)})
 
+    @action(detail=True, methods=['post', 'delete'], url_path='public-link')
+    def public_link(self, request, pk=None):
+        """Liga (POST) ou desliga (DELETE) o endereço público deste arquivo.
+
+        Só o DONO: `get_queryset` já limita a isso, e é a mesma régua do
+        compartilhamento interno. Ligar duas vezes devolve o MESMO endereço — o
+        botão é "copiar o link", não "gerar mais um" —, mas religar depois de
+        desligar cria um token novo, para o endereço antigo não voltar a valer.
+        """
+        node = self.get_object()
+        if node.kind != 'file':
+            return Response({'error': 'Só arquivos têm link público — uma pasta, não.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # Abrir para a internet é decisão de quem RESPONDE pelo arquivo. No espaço
+        # da empresa, poder mexer no arquivo do outro não inclui expô-lo para fora.
+        if node.owner_id != request.user.id:
+            return Response({'error': 'Só quem enviou o arquivo pode criar um link externo dele.'},
+                            status=status.HTTP_403_FORBIDDEN)
+
+        from .models import DrivePublicLink
+        from audit.tracking import log_event
+        # Um link EXPIRADO conta como encerrado: cria-se outro, com token novo.
+        # Reaproveitá-lo faria um endereço que já circulou e morreu voltar a
+        # abrir o arquivo — a mesma surpresa que religar um desligado traria.
+        atual = next((l for l in node.public_links.filter(revoked_at__isnull=True) if not l.expirado), None)
+
+        if request.method == 'DELETE':
+            # Desliga TODOS os ativos, não só o primeiro. A action nunca cria dois,
+            # mas um script de manutenção ou uma corrida podem — e "desliguei o
+            # link" tem de significar que NENHUM endereço daquele arquivo abre.
+            quantos = node.public_links.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
+            if quantos:
+                log_event('update', model_name='DriveNode', model_label='Documento',
+                          object_id=node.id, object_repr=node.name, user=request.user,
+                          changes={'Link público': 'desligado'})
+            return Response({'ok': True, 'url': None})
+
+        # Prazo OPCIONAL, em dias. Ausente/0/vazio = para sempre, que é o padrão:
+        # um link que morre sozinho sem ninguém ter pedido é pior do que um que
+        # fica — quem mandou o endereço descobre pelo cliente que parou de valer.
+        expira, erro = _validade(request.data)
+        if erro:
+            return Response({'error': erro}, status=status.HTTP_400_BAD_REQUEST)
+
+        if atual:
+            # Já existe: o endereço é o mesmo (o botão é "copiar", não "gerar
+            # outro"), mas o prazo pode ser mudado a qualquer momento.
+            if atual.expires_at != expira:
+                antes = atual.expires_at
+                atual.expires_at = expira
+                atual.save(update_fields=['expires_at'])
+                log_event('update', model_name='DriveNode', model_label='Documento',
+                          object_id=node.id, object_repr=node.name, user=request.user,
+                          changes={'Prazo do link público': f'{_prazo_texto(antes)} → {_prazo_texto(expira)}'})
+        else:
+            atual = DrivePublicLink.objects.create(node=node, created_by=request.user, expires_at=expira)
+            # Quem abriu o arquivo para fora, e quando. Sem isto, um vazamento
+            # por link não teria autor no histórico.
+            log_event('update', model_name='DriveNode', model_label='Documento',
+                      object_id=node.id, object_repr=node.name, user=request.user,
+                      changes={'Link público': f'ligado ({_prazo_texto(expira)}) — qualquer pessoa com o endereço abre o arquivo'})
+        return Response({'ok': True, 'url': _url_publica(request, atual), 'opens': atual.opens,
+                         'expires_at': atual.expires_at})
+
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):
         return self._serve(pk, request, inline=False)
@@ -531,7 +755,10 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='restore_version')
     def restore_version(self, request, pk=None):
         """Restaura o arquivo para uma versão do histórico. Só o dono."""
-        node = self.get_object()   # get_queryset = só do dono
+        node = self.get_object()
+        recusa = self._exigir_edicao(node)
+        if recusa:
+            return recusa
         if node.kind != 'file' or not node.file:
             return Response({'error': 'Item inválido.'}, status=status.HTTP_400_BAD_REQUEST)
         v = node.versions.filter(pk=request.data.get('version')).first()
@@ -820,3 +1047,115 @@ def drive_document_callback(request, pk):
             except Exception:
                 return Response({'error': 1})
     return Response({'error': 0})
+
+
+@api_view(['GET'])
+@authentication_classes([])          # é público: não há sessão do outro lado
+@permission_classes([AllowAny])
+def drive_public_file(request, token):
+    """Entrega um arquivo do Drive por um link público, sem login.
+
+    A autorização é o token da URL, e nada mais — por isso tudo o que puder
+    negar, nega com 404 e não com 403: um 403 confirmaria que aquele endereço um
+    dia existiu. Link desligado, arquivo na lixeira ou token que nunca existiu
+    respondem a mesma coisa.
+
+    O Content-Type sai dos BYTES do arquivo, por allowlist, igual ao download
+    interno: aqui isso é ainda mais importante, porque a página é aberta por
+    quem não tem sessão nenhuma e um arquivo com bytes de HTML servido inline
+    executaria na origem da API.
+    """
+    from .models import DrivePublicLink
+
+    link = _link_publico_ativo(token)
+    if link is None:
+        raise Http404
+    node = link.node
+    try:
+        fh = node.file.open('rb')
+    except Exception:
+        raise Http404
+
+    head = fh.read(16)
+    try:
+        fh.seek(0)
+    except Exception:
+        fh = node.file.open('rb')
+    ctype = next((ct for sig, ct in _SAFE_INLINE_TYPES.items() if head.startswith(sig)), None)
+    fname = node.original_name or node.name or 'arquivo'
+    from urllib.parse import quote
+    # `?download=1` força baixar mesmo o que abriria na tela — é o "Baixar" da
+    # página de quem recebeu o link.
+    baixar = request.query_params.get('download') in ('1', 'true', 'True')
+    if ctype and not baixar:
+        resp = FileResponse(fh, content_type=ctype)
+        resp['Content-Disposition'] = f"inline; filename*=UTF-8''{quote(fname)}"
+    else:
+        resp = FileResponse(fh, content_type='application/octet-stream')
+        resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(fname)}"
+    resp['X-Content-Type-Options'] = 'nosniff'
+    # Um link público não pode virar cache de CDN nem de proxy compartilhado:
+    # desligá-lo depois não retiraria as cópias já guardadas por aí.
+    resp['Cache-Control'] = 'private, no-store'
+    # Fora do sistema não se sabe QUEM abriu — dá para saber quantas vezes, que
+    # é o que deixa o dono perceber que o endereço circulou mais do que devia.
+    DrivePublicLink.objects.filter(pk=link.pk).update(
+        opens=F('opens') + 1, last_opened_at=timezone.now())
+    from audit.files import log_file_event
+    log_file_event('download' if (baixar or not ctype) else 'view', file=node.file,
+                   model_name='DriveNode', model_label='Documento (link público)',
+                   object_id=node.id, object_repr=node.name, user=None,
+                   original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+    return resp
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def drive_public_info(request, token):
+    """O que a página do link público precisa saber para se montar.
+
+    De propósito NÃO devolve dono, pasta, data de criação nem nada sobre o
+    sistema: quem abre este endereço está fora da operadora, e o que ele precisa
+    é o nome do arquivo, o tamanho e como mostrá-lo. Vazar quem é o dono seria
+    entregar o organograma para qualquer um com um link.
+    """
+    from itineraries import onlyoffice
+
+    link = _link_publico_ativo(token)
+    if link is None:
+        raise Http404
+    node = link.node
+    tipo = onlyoffice.doc_kind(node.name or '') or 'other'
+    return Response({
+        'name': node.original_name or node.name,
+        'size': node.file_size,
+        'ext': (os.path.splitext(node.original_name or node.name or '')[1] or '').lower().lstrip('.'),
+        'doc_kind': tipo,
+        'is_image': bool(node.is_image),
+        'is_pdf': tipo == 'pdf',
+        # A página monta os endereços a partir do token — não recebe id de nó.
+        'file_url':  f'/api/drive/p/{token}/',
+        'thumb_url': f'/api/drive/p/{token}/thumb/' if tipo in ('word', 'excel', 'powerpoint', 'pdf') else None,
+    })
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def drive_public_thumb(request, token):
+    """A miniatura (1ª página) do documento, para a página mostrar uma prévia.
+
+    Só serve o que o OnlyOffice já gerou: aqui não se dispara geração nenhuma —
+    seria trabalho pesado disparado por quem não tem login."""
+    link = _link_publico_ativo(token)
+    if link is None or not link.node.thumb:
+        raise Http404
+    try:
+        fh = link.node.thumb.open('rb')
+    except Exception:
+        raise Http404
+    resp = FileResponse(fh, content_type='image/png')
+    resp['X-Content-Type-Options'] = 'nosniff'
+    resp['Cache-Control'] = 'private, no-store'
+    return resp

@@ -75,6 +75,15 @@ class CalendarPreference(models.Model):
     # sabe onde tudo fica prefere a lista corrida, que cabe mais itens na tela —
     # e essa é uma preferência de olho, não de permissão.
     nav_groups           = models.BooleanField('Mostrar blocos na barra lateral', default=True)
+    # Como a barra lateral aparece. São três jeitos porque são três hábitos
+    # diferentes: quem lê os nomes, quem já decorou os ícones e quer a tela toda
+    # para o conteúdo, e quem prefere a barra fora do caminho até precisar dela.
+    #   aberta    → largura inteira, com os nomes (padrão)
+    #   icones    → só os ícones, numa faixa estreita; o nome vem no hover
+    #   escondida → fora da tela; aparece ao encostar o mouse na lateral
+    NAV_MODE_CHOICES = [('aberta', 'Aberta'), ('icones', 'Só ícones'), ('escondida', 'Escondida')]
+    nav_mode             = models.CharField('Aparência da barra lateral', max_length=10,
+                                            choices=NAV_MODE_CHOICES, default='aberta')
     # Colunas das tabelas de lista (ordem + visibilidade) por tabela:
     # {"contracts":[{"key":"payer","on":true},...], "passengers":[...], ...}.
     # A 1ª coluna de cada tabela é fixa e não entra aqui. Vazio = padrão.

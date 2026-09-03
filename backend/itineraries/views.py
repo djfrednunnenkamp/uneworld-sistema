@@ -27,7 +27,7 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
 from .serializers import (ItinerarySerializer, ItineraryListSerializer,
                           ItineraryImageSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
-                          ItineraryHotelSerializer, ItineraryBoatSerializer,
+                          ItineraryHotelSerializer, ItineraryBoatSerializer, ItineraryBusSerializer,
                           ItineraryTerrestreDepartureSerializer, ItineraryTerrestreLegSerializer,
                           ItineraryDocumentSerializer, ItineraryDocumentFolderSerializer,
                           ItineraryPricingConfigSerializer, ItineraryCostItemSerializer,
@@ -317,6 +317,56 @@ class ItineraryFlightViewSet(viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class ItineraryBusViewSet(viewsets.ModelViewSet):
+    """Ônibus do roteiro rodoviário (aba Rodoviário). Filtra por ?itinerary=<id>."""
+    serializer_class = ItineraryBusSerializer
+    pagination_class = None
+    get_permissions  = _roteiro_edit_permissions
+
+    def get_queryset(self):
+        from .models import ItineraryBus
+        qs = ItineraryBus.objects.select_related('bus_map', 'departure_city', 'return_city')
+        if self.action == 'list':
+            itinerary = self.request.query_params.get('itinerary')
+            if not itinerary:
+                return qs.none()
+            return qs.filter(itinerary_id=itinerary)
+        return qs
+
+    def _garantir_saida(self, bus):
+        """A cidade de saída do ônibus É uma saída do roteiro.
+
+        As saídas do roteiro rodoviário (`ItineraryTerrestreDeparture`) são o que
+        o preço por saída (`pricing.py`) e os vouchers leem. Antes elas eram
+        digitadas à parte, ao lado do ônibus — o mesmo dado em dois lugares, e
+        quem preenchesse só um dos dois ficava com preço sem saída. Agora quem
+        manda é o ônibus: escolhida a cidade dele, a saída correspondente passa a
+        existir. Nada é apagado aqui — saída antiga pode ter preço lançado, e
+        sumir com ela por conta própria seria pior do que deixá-la.
+        """
+        if not bus.departure_city_id:
+            return
+        from .models import ItineraryTerrestreDeparture
+        ItineraryTerrestreDeparture.objects.get_or_create(
+            itinerary=bus.itinerary, city_id=bus.departure_city_id)
+
+    # Mexer no ônibus do roteiro acende "Público · pendente" (roteiro publicado).
+    def perform_create(self, serializer):
+        bus = serializer.save()
+        self._garantir_saida(bus)
+        _touch_unpublished(bus.itinerary)
+
+    def perform_update(self, serializer):
+        bus = serializer.save()
+        self._garantir_saida(bus)
+        _touch_unpublished(bus.itinerary)
+
+    def perform_destroy(self, instance):
+        it = instance.itinerary
+        instance.delete()
+        _touch_unpublished(it)
+
+
 class ItineraryTerrestreDepartureViewSet(viewsets.ModelViewSet):
     """Cidades de partida de um roteiro (aba Terrestre). Filtra por ?itinerary=<id>."""
     serializer_class = ItineraryTerrestreDepartureSerializer
@@ -387,7 +437,8 @@ class ItineraryHotelViewSet(viewsets.ModelViewSet):
 
 
 class ItineraryBoatViewSet(viewsets.ModelViewSet):
-    """Barcos reservados de um roteiro (aba Barco). Filtra por ?itinerary=<id>."""
+    """Navios e trens reservados de um roteiro (abas Navio e Trem). Filtra por
+    ?itinerary=<id>, e ?kind=navio|trem separa as duas abas."""
     serializer_class = ItineraryBoatSerializer
     pagination_class = None
     get_permissions  = _roteiro_edit_permissions
@@ -396,12 +447,19 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
         qs = ItineraryBoat.objects.all()
         if self.action == 'list':
             itinerary = self.request.query_params.get('itinerary')
-            return qs.filter(itinerary_id=itinerary) if itinerary else qs.none()
+            if not itinerary:
+                return qs.none()
+            # Sem `kind` a lista é de NAVIOS: é o que todo chamador antigo espera.
+            return qs.filter(itinerary_id=itinerary, kind=self.request.query_params.get('kind') or 'navio')
         return qs
 
     # Qualquer mexida num navio acende "Público · pendente" (roteiro publicado).
     def perform_create(self, serializer):
         obj = serializer.save()
+        # `forcar` porque adicionar o navio é um ato deliberado: as cabines dele
+        # têm de aparecer mesmo num roteiro que já tinha outras. A cópia só
+        # ACRESCENTA o que falta — nunca reescreve o que foi ajustado ali.
+        copiar_cabines_do_navio(obj, forcar=True)
         _touch_unpublished(obj.itinerary)
 
     def perform_update(self, serializer):
@@ -412,6 +470,123 @@ class ItineraryBoatViewSet(viewsets.ModelViewSet):
         it = instance.itinerary
         instance.delete()
         _touch_unpublished(it)
+
+    @action(detail=True, methods=['post'], url_path='atualizar-cabines')
+    def atualizar_cabines(self, request, pk=None):
+        """Repuxa as cabines do navio para o roteiro, por pedido explícito.
+
+        As cabines do roteiro são uma CÓPIA congelada (roteiro vendido não muda
+        sozinho quando alguém edita o navio). Este é o botão que aceita a
+        mudança: acerta os nomes pela correlação, funde o que virou a mesma
+        cabine e traz o que falta."""
+        boat = self.get_object()
+        renomeadas, fundidas = reconciliar_cabines_do_roteiro(boat.itinerary_id, boat.kind)
+        criadas = copiar_cabines_do_navio(boat, forcar=True)
+        _touch_unpublished(boat.itinerary)
+        return Response({'criadas': criadas, 'renomeadas': renomeadas, 'fundidas': fundidas})
+
+
+def copiar_cabines_do_navio(itinerary_boat, forcar=False):
+    """Monta as cabines do ROTEIRO quando o navio entra nele.
+
+    São duas metades, e cada uma vem de onde nasce: a CABINE vem do navio (os
+    setores dele — é o que existe no casco, pelo nome do catálogo quando há
+    correspondência) e a OCUPAÇÃO vem das acomodações
+    (Single, Duplo Casal, Duplo Twin, Triplo — é o que se vende). Uma linha para
+    cada cruzamento: "Balcão Juliet Inferior · Duplo Casal", que é exatamente
+    como o preço agrupa (categoria + capacidade).
+
+    As acomodações são as RESOLVIDAS do roteiro: as próprias, se ele tiver, senão
+    as globais — a mesma regra do `?for=`.
+
+    Só cria o que ainda não existe lá (mesma cabine + ocupação), então repetir a
+    chamada não duplica nada e nunca reescreve uma linha que alguém ajustou no
+    roteiro. Sem `forcar`, não faz nada se o roteiro já tiver cabine própria —
+    guarda para quem chama de longe; quem adiciona o navio ou aperta o ↻ passa
+    `forcar=True`, porque ali o pedido é explícito."""
+    from config_api.models import ConfigAccommodation, ConfigBoatSector, ConfigShipCabin
+    if not itinerary_boat.config_boat_id:
+        return 0
+    # Vale o nome do CATÁLOGO quando a cabine do navio tem correspondência: é o
+    # que faz dois navios com nomes diferentes ("Balcão Juliet Inferior" e
+    # "Varanda Inferior") caírem na mesma linha de preço do roteiro.
+    setores = []
+    for s in ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id).select_related('equivalent'):
+        nome = s.equivalent.name if s.equivalent_id else s.name
+        if nome not in setores:
+            setores.append(nome)
+    ocupacoes = list(ConfigAccommodation.objects.filter(itinerary_id=itinerary_boat.itinerary_id))
+    if not ocupacoes:
+        ocupacoes = list(ConfigAccommodation.objects.filter(itinerary__isnull=True))
+    if not setores or not ocupacoes:
+        return 0
+    jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id)
+    if jaTem.exists() and not forcar:
+        return 0
+    existentes = {((c.category or '').strip(), c.name) for c in jaTem}
+    novas = [
+        ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, kind=itinerary_boat.kind,
+                        category=setor, name=a.name, capacity=a.capacity, is_couple=a.is_couple)
+        for setor in setores for a in ocupacoes if (setor, a.name) not in existentes
+    ]
+    ConfigShipCabin.objects.bulk_create(novas)
+    return len(novas)
+
+
+def reconciliar_cabines_do_roteiro(itinerary_id, kind='navio'):
+    """Acerta as cabines JÁ COPIADAS no roteiro pela correlação entre navios.
+
+    Quem correlaciona depois de o navio já estar no roteiro tem lá as linhas com
+    o nome do barco ("fff"). Esta função as renomeia para o nome do catálogo e,
+    quando dois navios passam a apontar para a mesma cabine, FUNDE as duas
+    listas numa só — que é justamente o ponto de correlacionar.
+
+    Fundir não pode perder referência: antes de apagar a linha repetida, tudo o
+    que apontava para ela (custo, contrato, reserva, bloqueio) passa a apontar
+    para a que fica. Devolve (renomeadas, fundidas).
+    """
+    from config_api.models import ConfigBoatSector, ConfigShipCabin
+    navios = ItineraryBoat.objects.filter(itinerary_id=itinerary_id, kind=kind).values_list('config_boat_id', flat=True)
+    mapa = {}
+    for s in ConfigBoatSector.objects.filter(boat_id__in=[n for n in navios if n]).select_related('equivalent'):
+        if s.equivalent_id and s.equivalent.name.strip() != s.name.strip():
+            mapa[s.name.strip()] = s.equivalent.name.strip()
+    if not mapa:
+        return 0, 0
+
+    linhas = list(ConfigShipCabin.objects.filter(itinerary_id=itinerary_id, kind=kind))
+    porChave = {((c.category or '').strip(), c.name.strip()): c for c in linhas}
+    renomeadas = fundidas = 0
+    for c in linhas:
+        atual = (c.category or '').strip()
+        novo = mapa.get(atual)
+        if not novo:
+            continue
+        chave = (novo, c.name.strip())
+        fica = porChave.get(chave)
+        if fica is not None and fica.pk != c.pk:
+            _repontar_cabine(c, fica)
+            c.delete()
+            fundidas += 1
+            continue
+        porChave.pop((atual, c.name.strip()), None)
+        c.category = novo
+        c.save(update_fields=['category'])
+        porChave[chave] = c
+        renomeadas += 1
+    return renomeadas, fundidas
+
+
+def _repontar_cabine(velha, nova):
+    """Manda para `nova` tudo o que apontava para `velha` — custo, contrato,
+    reserva, bloqueio. Percorre as relações do modelo em vez de listá-las à mão:
+    uma FK nova para cabine passa a ser cuidada aqui sem ninguém lembrar."""
+    from config_api.models import ConfigShipCabin
+    for rel in ConfigShipCabin._meta.related_objects:
+        if not (rel.one_to_many or rel.one_to_one):
+            continue
+        campo = rel.field.name
+        rel.related_model.objects.filter(**{campo: velha}).update(**{campo: nova})
 
 
 class ItineraryDocumentFolderViewSet(viewsets.ModelViewSet):
@@ -708,9 +883,11 @@ def _payment_plan_snapshot(p):
         'down_payment_mode': p.down_payment_mode,
         'down_payment_value': _f(p.down_payment_value),
         'down_payment_method': p.down_payment_method or '',
+        'down_payment_methods': list(p.down_payment_methods or []),
         'down_payment_rounding': _f(p.down_payment_rounding),
         'installments_count': p.installments_count,
         'payment_method': p.payment_method or '',
+        'payment_methods': list(p.payment_methods or []),
         'installment_rounding': _f(p.installment_rounding),
         'interest_tiers': p.interest_tiers or [],
         'first_due_days': p.first_due_days,
@@ -748,7 +925,7 @@ def compute_site_order(pool=None):
         auto = dated + undated
     # 2) próprios primeiro (sort ESTÁVEL preserva a ordem do campo dentro do grupo).
     if own_first:
-        auto = sorted(auto, key=lambda r: 0 if r.is_own_product else 1)
+        auto = sorted(auto, key=lambda r: 0 if r.product_origin == 'uneworld' else 1)
 
     pinned = {}
     for r in items:
@@ -771,11 +948,11 @@ def compute_site_order(pool=None):
 
 class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = Itinerary.objects.select_related(
-        'category', 'continent', 'itinerary_type', 'maritime_company', 'pricing',
+        'category', 'continent', 'maritime_company', 'pricing',
     ).prefetch_related(
         'accommodation_lines__accommodation_type',
-        'cities__state__country__continent', 'countries__continent', 'airports', 'keywords', 'inclusions', 'highlights',
-        'itinerary_types', 'special_dates', 'continents',
+        'cities__state__country__continent', 'countries__continent', 'airports', 'inclusions',
+        'special_dates', 'continents',
         'days__city', 'days__images', 'images', 'shared_agencies', 'map_points__photos',
     )
     pagination_class = StandardResultsPagination
@@ -838,9 +1015,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     _LIST_DEFER = (
         'published_data', 'payment_plan', 'payment_plans', 'custom_clauses',
         'info_general', 'info_included', 'info_not_included', 'info_optionals',
-        'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
-        'info_values', 'info_extras', 'info_lamina', 'info_required_docs',
-        'info_weather', 'info_what_to_bring',
+        'info_documents', 'info_insurance',
+        'info_extras', 'info_lamina', 'info_weather', 'info_what_to_bring',
         'flight_notes', 'hotel_notes', 'accommodation_notes', 'terrestre_notes',
         'boat_notes',
     )
@@ -999,8 +1175,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             copy.save()
 
             # Many-to-many (apontam para itens de configuração — seguros de compartilhar)
-            for f in ('continents', 'cities', 'countries', 'airports', 'keywords', 'inclusions',
-                      'highlights', 'itinerary_types', 'special_dates', 'clauses'):
+            for f in ('continents', 'cities', 'countries', 'airports', 'inclusions',
+                      'special_dates', 'clauses'):
                 getattr(copy, f).set(getattr(orig, f).all())
 
             # Aéreo: partidas + voos
@@ -1423,6 +1599,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return Response({
             'base_currency': obj.base_currency or 'USD',
             'base_pax': cfg.base_pax if cfg else 15,
+            # Gratuidades: o painel precisa saber quem paga e quem viaja para o
+            # total cotado de um custo por pessoa cobrir os viajantes.
+            'free_pax': cfg.free_pax if cfg else 0,
+            'free_mode': cfg.free_mode if cfg else 'absorbed',
             'custo_real_done': bool(cfg.custo_real_done) if cfg else False,
             'items':  ItineraryCostItemSerializer(items, many=True).data,
             'blocks': ItineraryInventoryBlockSerializer(blocks, many=True).data,

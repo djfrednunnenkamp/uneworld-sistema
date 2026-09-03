@@ -48,6 +48,7 @@ PERMISSION_FIELDS = [
     'contracts_change_seller',
     'contracts_edit_exchange_rate',
     'contracts_custom_clauses',
+    'contracts_optionals_price',
     'contracts_clauses_edit',
     'contracts_review',
     'contracts_invoice_view',
@@ -123,6 +124,8 @@ PERMISSION_FIELDS = [
     'documentos_receive',
     'documentos_delete',
     'documentos_purge',
+    'documentos_public_link',
+    'documentos_empresa_view', 'documentos_empresa_upload', 'documentos_empresa_edit_any',
     # Galeria
     'gallery_view',
     'gallery_view_images',
@@ -169,6 +172,7 @@ PERMISSION_FIELDS = [
     'users_delete',
     'users_manage_permissions',
     'users_set_password',
+    'users_export',
     'users_view_logs',
     'users_storage_view',
     'users_storage_limit',
@@ -208,16 +212,13 @@ PERMISSION_FIELDS = [
     'settings_terms_view', 'settings_terms_edit', 'settings_terms_bulk_import', 'settings_terms_export',
     'settings_operating_company_view', 'settings_operating_company_edit', 'settings_operating_company_bulk_import', 'settings_operating_company_export',
     'settings_itinerary_categories_view', 'settings_itinerary_categories_edit', 'settings_itinerary_categories_delete', 'settings_itinerary_categories_bulk_delete', 'settings_itinerary_categories_bulk_import', 'settings_itinerary_categories_export',
-    'settings_itinerary_types_view', 'settings_itinerary_types_edit', 'settings_itinerary_types_delete', 'settings_itinerary_types_bulk_import', 'settings_itinerary_types_export',
     'settings_maritime_companies_view', 'settings_maritime_companies_edit', 'settings_maritime_companies_delete',
     'settings_currencies_view', 'settings_currencies_edit', 'settings_currencies_delete',
-    'settings_keywords_view', 'settings_keywords_edit', 'settings_keywords_delete', 'settings_keywords_bulk_import', 'settings_keywords_export',
     'settings_cost_categories_view', 'settings_cost_categories_edit', 'settings_cost_categories_delete', 'settings_cost_categories_bulk_import', 'settings_cost_categories_export',
     'settings_job_roles_view', 'settings_job_roles_edit', 'settings_job_roles_delete',
     'settings_flight_segments_view', 'settings_flight_segments_edit', 'settings_flight_segments_delete',
     'settings_flight_classes_view', 'settings_flight_classes_edit', 'settings_flight_classes_delete', 'settings_flight_classes_bulk_import', 'settings_flight_classes_export',
     'settings_inclusions_view', 'settings_inclusions_edit', 'settings_inclusions_delete', 'settings_inclusions_bulk_import', 'settings_inclusions_export',
-    'settings_highlights_view', 'settings_highlights_edit', 'settings_highlights_delete', 'settings_highlights_bulk_import', 'settings_highlights_export',
     'settings_special_dates_view', 'settings_special_dates_edit', 'settings_special_dates_delete', 'settings_special_dates_bulk_import', 'settings_special_dates_export',
     'settings_hotels_view', 'settings_hotels_edit', 'settings_hotels_delete', 'settings_hotels_bulk_import', 'settings_hotels_export',
     'settings_boats_view', 'settings_boats_edit', 'settings_boats_delete', 'settings_boats_bulk_import', 'settings_boats_export',
@@ -234,11 +235,8 @@ PERMISSION_FIELDS = [
     'settings_tpl_included_view', 'settings_tpl_included_edit', 'settings_tpl_included_delete', 'settings_tpl_included_bulk_import', 'settings_tpl_included_export',
     'settings_tpl_not_included_view', 'settings_tpl_not_included_edit', 'settings_tpl_not_included_delete', 'settings_tpl_not_included_bulk_import', 'settings_tpl_not_included_export',
     'settings_tpl_optionals_view', 'settings_tpl_optionals_edit', 'settings_tpl_optionals_delete', 'settings_tpl_optionals_bulk_import', 'settings_tpl_optionals_export',
-    'settings_tpl_tips_view', 'settings_tpl_tips_edit', 'settings_tpl_tips_delete', 'settings_tpl_tips_bulk_import', 'settings_tpl_tips_export',
     'settings_tpl_documents_view', 'settings_tpl_documents_edit', 'settings_tpl_documents_delete', 'settings_tpl_documents_bulk_import', 'settings_tpl_documents_export',
-    'settings_tpl_promo_rules_view', 'settings_tpl_promo_rules_edit', 'settings_tpl_promo_rules_delete', 'settings_tpl_promo_rules_bulk_import', 'settings_tpl_promo_rules_export',
     'settings_tpl_insurance_view', 'settings_tpl_insurance_edit', 'settings_tpl_insurance_delete', 'settings_tpl_insurance_bulk_import', 'settings_tpl_insurance_export',
-    'settings_tpl_values_view', 'settings_tpl_values_edit', 'settings_tpl_values_delete', 'settings_tpl_values_bulk_import', 'settings_tpl_values_export',
     'settings_tpl_extras_view', 'settings_tpl_extras_edit', 'settings_tpl_extras_delete', 'settings_tpl_extras_bulk_import', 'settings_tpl_extras_export',
     'settings_tpl_lamina_view', 'settings_tpl_lamina_edit', 'settings_tpl_lamina_delete', 'settings_tpl_lamina_bulk_import', 'settings_tpl_lamina_export',
     'settings_tpl_flights_view', 'settings_tpl_flights_edit', 'settings_tpl_flights_delete', 'settings_tpl_flights_bulk_import', 'settings_tpl_flights_export',
@@ -246,7 +244,6 @@ PERMISSION_FIELDS = [
     'settings_tpl_accommodation_view', 'settings_tpl_accommodation_edit', 'settings_tpl_accommodation_delete', 'settings_tpl_accommodation_bulk_import', 'settings_tpl_accommodation_export',
     'settings_tpl_terrestre_view', 'settings_tpl_terrestre_edit', 'settings_tpl_terrestre_delete', 'settings_tpl_terrestre_bulk_import', 'settings_tpl_terrestre_export',
     'settings_tpl_boat_view', 'settings_tpl_boat_edit', 'settings_tpl_boat_delete', 'settings_tpl_boat_bulk_import', 'settings_tpl_boat_export',
-    'settings_tpl_required_docs_view', 'settings_tpl_required_docs_edit', 'settings_tpl_required_docs_delete', 'settings_tpl_required_docs_bulk_import', 'settings_tpl_required_docs_export',
     'settings_tpl_weather_view', 'settings_tpl_weather_edit', 'settings_tpl_weather_delete', 'settings_tpl_weather_bulk_import', 'settings_tpl_weather_export',
     'settings_tpl_what_to_bring_view', 'settings_tpl_what_to_bring_edit', 'settings_tpl_what_to_bring_delete', 'settings_tpl_what_to_bring_bulk_import', 'settings_tpl_what_to_bring_export',
 ]
@@ -292,16 +289,13 @@ STAFF_PERMISSION_FIELDS = [
     'settings_terms_view', 'settings_terms_edit', 'settings_terms_bulk_import', 'settings_terms_export',
     'settings_operating_company_view', 'settings_operating_company_edit', 'settings_operating_company_bulk_import', 'settings_operating_company_export',
     'settings_itinerary_categories_view', 'settings_itinerary_categories_edit', 'settings_itinerary_categories_delete', 'settings_itinerary_categories_bulk_delete', 'settings_itinerary_categories_bulk_import', 'settings_itinerary_categories_export',
-    'settings_itinerary_types_view', 'settings_itinerary_types_edit', 'settings_itinerary_types_delete', 'settings_itinerary_types_bulk_import', 'settings_itinerary_types_export',
     'settings_maritime_companies_view', 'settings_maritime_companies_edit', 'settings_maritime_companies_delete',
     'settings_currencies_view', 'settings_currencies_edit', 'settings_currencies_delete',
-    'settings_keywords_view', 'settings_keywords_edit', 'settings_keywords_delete', 'settings_keywords_bulk_import', 'settings_keywords_export',
     'settings_cost_categories_view', 'settings_cost_categories_edit', 'settings_cost_categories_delete', 'settings_cost_categories_bulk_import', 'settings_cost_categories_export',
     'settings_job_roles_view', 'settings_job_roles_edit', 'settings_job_roles_delete',
     'settings_flight_segments_view', 'settings_flight_segments_edit', 'settings_flight_segments_delete',
     'settings_flight_classes_view', 'settings_flight_classes_edit', 'settings_flight_classes_delete', 'settings_flight_classes_bulk_import', 'settings_flight_classes_export',
     'settings_inclusions_view', 'settings_inclusions_edit', 'settings_inclusions_delete', 'settings_inclusions_bulk_import', 'settings_inclusions_export',
-    'settings_highlights_view', 'settings_highlights_edit', 'settings_highlights_delete', 'settings_highlights_bulk_import', 'settings_highlights_export',
     'settings_special_dates_view', 'settings_special_dates_edit', 'settings_special_dates_delete', 'settings_special_dates_bulk_import', 'settings_special_dates_export',
     'settings_hotels_view', 'settings_hotels_edit', 'settings_hotels_delete', 'settings_hotels_bulk_import', 'settings_hotels_export',
     'settings_boats_view', 'settings_boats_edit', 'settings_boats_delete', 'settings_boats_bulk_import', 'settings_boats_export',
@@ -318,11 +312,8 @@ STAFF_PERMISSION_FIELDS = [
     'settings_tpl_included_view', 'settings_tpl_included_edit', 'settings_tpl_included_delete', 'settings_tpl_included_bulk_import', 'settings_tpl_included_export',
     'settings_tpl_not_included_view', 'settings_tpl_not_included_edit', 'settings_tpl_not_included_delete', 'settings_tpl_not_included_bulk_import', 'settings_tpl_not_included_export',
     'settings_tpl_optionals_view', 'settings_tpl_optionals_edit', 'settings_tpl_optionals_delete', 'settings_tpl_optionals_bulk_import', 'settings_tpl_optionals_export',
-    'settings_tpl_tips_view', 'settings_tpl_tips_edit', 'settings_tpl_tips_delete', 'settings_tpl_tips_bulk_import', 'settings_tpl_tips_export',
     'settings_tpl_documents_view', 'settings_tpl_documents_edit', 'settings_tpl_documents_delete', 'settings_tpl_documents_bulk_import', 'settings_tpl_documents_export',
-    'settings_tpl_promo_rules_view', 'settings_tpl_promo_rules_edit', 'settings_tpl_promo_rules_delete', 'settings_tpl_promo_rules_bulk_import', 'settings_tpl_promo_rules_export',
     'settings_tpl_insurance_view', 'settings_tpl_insurance_edit', 'settings_tpl_insurance_delete', 'settings_tpl_insurance_bulk_import', 'settings_tpl_insurance_export',
-    'settings_tpl_values_view', 'settings_tpl_values_edit', 'settings_tpl_values_delete', 'settings_tpl_values_bulk_import', 'settings_tpl_values_export',
     'settings_tpl_extras_view', 'settings_tpl_extras_edit', 'settings_tpl_extras_delete', 'settings_tpl_extras_bulk_import', 'settings_tpl_extras_export',
     'settings_tpl_lamina_view', 'settings_tpl_lamina_edit', 'settings_tpl_lamina_delete', 'settings_tpl_lamina_bulk_import', 'settings_tpl_lamina_export',
     'settings_tpl_flights_view', 'settings_tpl_flights_edit', 'settings_tpl_flights_delete', 'settings_tpl_flights_bulk_import', 'settings_tpl_flights_export',
@@ -330,7 +321,6 @@ STAFF_PERMISSION_FIELDS = [
     'settings_tpl_accommodation_view', 'settings_tpl_accommodation_edit', 'settings_tpl_accommodation_delete', 'settings_tpl_accommodation_bulk_import', 'settings_tpl_accommodation_export',
     'settings_tpl_terrestre_view', 'settings_tpl_terrestre_edit', 'settings_tpl_terrestre_delete', 'settings_tpl_terrestre_bulk_import', 'settings_tpl_terrestre_export',
     'settings_tpl_boat_view', 'settings_tpl_boat_edit', 'settings_tpl_boat_delete', 'settings_tpl_boat_bulk_import', 'settings_tpl_boat_export',
-    'settings_tpl_required_docs_view', 'settings_tpl_required_docs_edit', 'settings_tpl_required_docs_delete', 'settings_tpl_required_docs_bulk_import', 'settings_tpl_required_docs_export',
     'settings_tpl_weather_view', 'settings_tpl_weather_edit', 'settings_tpl_weather_delete', 'settings_tpl_weather_bulk_import', 'settings_tpl_weather_export',
     'settings_tpl_what_to_bring_view', 'settings_tpl_what_to_bring_edit', 'settings_tpl_what_to_bring_delete', 'settings_tpl_what_to_bring_bulk_import', 'settings_tpl_what_to_bring_export',
     # Log do sistema. log_view (acesso amplo legado) saiu: ver log não torna
@@ -366,6 +356,69 @@ def _prefetched_memberships(user):
     if cache is not None and 'agency_memberships' in cache:
         return list(cache['agency_memberships'])
     return None
+
+
+def memberships_com_agencia(user):
+    """As agências do usuário (objetos AgencyMember, com `.agency` pronto).
+
+    Aproveita o prefetch da listagem quando ele existe. Escrever
+    `user.agency_memberships.select_related('agency')` à mão DESCARTA o
+    prefetch — cada chamada monta um queryset novo e vai ao banco. Numa lista
+    de 2.100 usuários isso eram 2.100 consultas e ~2,5s só nisso."""
+    membros = _prefetched_memberships(user)
+    if membros is not None:
+        return membros
+    return list(user.agency_memberships.select_related('agency').all())
+
+
+def permissoes_ligadas_em_lote(user_ids=None):
+    """`{user_id: [permissão…]}` de todo mundo (ou só de `user_ids`), numa
+    consulta só.
+
+    A listagem precisa das permissões ligadas de cada linha. Perguntando uma a
+    uma (`permissions_ligadas`), o Django monta um objeto de 465 colunas
+    booleanas por usuário: com 2.100 usuários são ~1 milhão de conversões de
+    tipo e outro tanto de `setattr`, e a resposta levava mais de um segundo —
+    quase tudo isso, e nada de banco (o SQL em si leva milissegundos).
+
+    Aqui a leitura é crua: uma consulta, tuplas, e os nomes montados no zip.
+    Mesma resposta, cinco vezes mais rápido. `quote_name` mantém isso válido em
+    SQLite (dev), Postgres e MySQL, que citam identificador de jeitos
+    diferentes."""
+    from django.db import connection
+    from .models import UserPermissions
+
+    citar = connection.ops.quote_name
+    colunas = ', '.join(citar(campo) for campo in PERMISSION_FIELDS)
+    sql = f'SELECT {citar("user_id")}, {colunas} FROM {citar(UserPermissions._meta.db_table)}'
+    # Uma lista curta (a lixeira, o pop-up de um usuário) não precisa varrer as
+    # 465 colunas de todo mundo — são 2.100 linhas para responder por quatro.
+    parametros = []
+    if user_ids is not None:
+        ids = list(user_ids)
+        if not ids:
+            return {}
+        sql += f' WHERE {citar("user_id")} IN ({", ".join(["%s"] * len(ids))})'
+        parametros = ids
+    with connection.cursor() as cursor:
+        cursor.execute(sql, parametros)
+        return {
+            linha[0]: [campo for campo, ligada in zip(PERMISSION_FIELDS, linha[1:]) if ligada]
+            for linha in cursor.fetchall()
+        }
+
+
+def permissions_ligadas(user):
+    """Só os nomes das permissões LIGADAS — a forma enxuta para listagens.
+
+    São 465 permissões; mandar o dicionário inteiro de cada usuário custava
+    ~17 KB por linha (35 MB na lista de usuários deste sistema) para dizer
+    quase sempre a mesma coisa: as ~22 que estão ligadas. O front reexpande
+    para o dicionário completo (`api/index.js`), então quem consome não muda."""
+    if user.is_superuser:
+        return list(PERMISSION_FIELDS)
+    perms = get_user_permissions(user)
+    return [key for key in PERMISSION_FIELDS if getattr(perms, key, False)]
 
 
 def permissions_dict(user):

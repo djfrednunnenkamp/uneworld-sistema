@@ -49,10 +49,11 @@ class DashboardConsumer(AsyncWebsocketConsumer):
 
     # Mensagem enviada pelo group_send com type='dashboard.refresh'
     async def dashboard_refresh(self, event):
-        await self.send(text_data=json.dumps({
-            'type': 'refresh',
-            'scope': event.get('scope', 'all'),
-        }))
+        dados = {'type': 'refresh', 'scope': event.get('scope', 'all')}
+        # `id` (quando vem) diz QUAL registro mudou: a tela troca só aquela linha.
+        if event.get('id') is not None:
+            dados['id'] = event['id']
+        await self.send(text_data=json.dumps(dados))
 
     # Mensagem enviada pelo group_send com type='dashboard.job' (dashboard/jobs.py)
     async def dashboard_job(self, event):
