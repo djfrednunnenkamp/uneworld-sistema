@@ -52,6 +52,45 @@ class ComEntradaTest(SimpleTestCase):
         self.assertGreaterEqual(r['entrada'], Decimal('0'))
 
 
+class ConferenciaDoClienteTest(SimpleTestCase):
+    """A conta que o cliente faz para conferir o contrato: pega UMA parcela,
+    multiplica pelo número delas e soma a entrada — tem de dar o total."""
+
+    def test_parcela_vezes_n_mais_entrada_da_o_total(self):
+        for total in ('1023', '1285.99', '9999.99', '7777.77', '143.21'):
+            for pct in (10, 15, 30):
+                for n in (1, 2, 3, 10, 12, 24):
+                    for passo in ('0.01', '0.50', '1', '5', '10', '50'):
+                        entrada = (Decimal(total) * pct / 100).quantize(Decimal('0.01'))
+                        r = em_reais(total, entrada, n, passo)
+                        caso = f'{total} / {pct}% / {n}x / passo {passo}'
+                        self.assertEqual(len(set(r['parcelas'])), 1, f'parcelas desiguais em {caso}')
+                        self.assertEqual(r['entrada'] + r['parcelas'][0] * n,
+                                         Decimal(total).quantize(Decimal('0.01')),
+                                         f'a conferência não fecha em {caso}')
+                        self.assertGreaterEqual(r['entrada'], 0, f'entrada negativa em {caso}')
+
+    def test_o_exemplo_do_pedido(self):
+        # 1.023 com entrada de 15% em 10x arredondadas em R$ 5: eram nove
+        # parcelas de 85,00 e uma de 104,55 — e a soma não conferia.
+        r = em_reais('1023', '153.45', 10, '5')
+        self.assertEqual(r['parcelas'], [Decimal('85.00')] * 10)
+        self.assertEqual(r['entrada'], Decimal('173.00'))
+        self.assertEqual(r['soma'], Decimal('1023.00'))
+
+    def test_valor_quebrado_no_centavo(self):
+        r = em_reais('1285.99', '192.90', 10, '0.01')
+        self.assertEqual(r['parcelas'], [Decimal('109.31')] * 10)
+        self.assertEqual(r['entrada'], Decimal('192.89'))
+        self.assertEqual(r['soma'], Decimal('1285.99'))
+
+    def test_passo_grosso_demais_cai_para_o_centavo_sem_perder_a_igualdade(self):
+        # Parcela de R$ 1.023 em 24x não tem como ser múltipla de R$ 50.
+        r = em_reais('1023', '102.30', 24, '50')
+        self.assertEqual(len(set(r['parcelas'])), 1)
+        self.assertEqual(r['soma'], Decimal('1023.00'))
+
+
 class SemEntradaTest(SimpleTestCase):
     def test_sem_entrada_nao_ha_arredondamento_comercial(self):
         r = em_reais('10000', '0', 3, '100')
