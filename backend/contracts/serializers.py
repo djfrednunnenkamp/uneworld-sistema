@@ -123,7 +123,11 @@ class ContractAccommodationLineSerializer(serializers.ModelSerializer):
         model  = ContractAccommodationLine
         fields = ['id', 'accommodation_type', 'accommodation_type_name',
                   'ship_cabin', 'accommodation_label', 'capacity', 'currency',
-                  'value_per_person_usd', 'taxes_usd', 'quantity', 'order', 'total_usd']
+                  'value_per_person_usd', 'taxes_usd', 'quantity', 'order', 'total_usd',
+                  # A referência do roteiro, congelada quando a linha foi puxada
+                  # (ver o comentário no model): é com ela que a conferência
+                  # compara, e não com a projeção do roteiro, que envelhece.
+                  'itinerary_value_per_person_usd', 'itinerary_taxes_usd']
 
     def get_accommodation_type_name(self, obj):
         return _accom_display_name(obj)

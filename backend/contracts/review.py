@@ -134,7 +134,16 @@ def build_review_data(contract):
         value_subtotal += vp * qty          # base (sem comissão) — gera a comissão
         name = (l.accommodation_type.name if l.accommodation_type_id
                 else l.accommodation_label or '—')
-        base = itin_map.get(_line_key(l))
+        # A REFERÊNCIA É A QUE O CONTRATO GUARDOU. O contrato calcula o preço da
+        # precificação viva do roteiro (margem, taxa final, overrides); a tabela
+        # `accommodation_lines` do roteiro é outra projeção, quase sempre velha —
+        # comparar com ela acusava divergência em contrato que ninguém tocou. Só
+        # quando a linha não tem referência guardada (contrato antigo, linha
+        # escrita à mão) é que se cai na projeção, como antes.
+        if l.itinerary_value_per_person_usd is not None:
+            base = (_d(l.itinerary_value_per_person_usd), _d(l.itinerary_taxes_usd) or Decimal('0'))
+        else:
+            base = itin_map.get(_line_key(l))
         changed = False
         base_vp = base_tx = None
         if base is not None:

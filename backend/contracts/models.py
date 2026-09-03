@@ -245,6 +245,22 @@ class ContractAccommodationLine(models.Model):
     # (canônico p/ o total); 'BRL' só faz o front mostrar/editar convertido (× câmbio).
     currency             = models.CharField('Moeda da linha', max_length=3, blank=True, default='')
     value_per_person_usd = models.DecimalField('Valor por pessoa (USD)', max_digits=10, decimal_places=2, default=0)
+    # O QUE O ROTEIRO OFERECIA quando esta linha foi puxada — a referência da
+    # venda, congelada aqui.
+    #
+    # A conferência precisa saber se alguém mexeu no preço à mão, e para isso
+    # comparava com a tabela `ItineraryAccommodationLine` do roteiro. Só que o
+    # contrato NÃO puxa dali: ele calcula da precificação viva, com a matemática
+    # dos "Preços finais" (margem, taxa final, price_overrides). Aquela tabela é
+    # uma projeção que só se materializa quando alguém abre a sub-aba
+    # "Acomodações (contrato)" — quase sempre velha. Resultado: contrato que
+    # ninguém tocou aparecia como "valor por pessoa diferente do roteiro".
+    #
+    # Guardando aqui o número que o roteiro ofereceu, a comparação passa a ser
+    # entre duas coisas do próprio contrato: o que veio e o que está. Nulo =
+    # linha antiga (ou escrita à mão) e a conferência cai na projeção, como antes.
+    itinerary_value_per_person_usd = models.DecimalField('Valor por pessoa (roteiro)', max_digits=10, decimal_places=2, null=True, blank=True)
+    itinerary_taxes_usd            = models.DecimalField('Taxas (roteiro)', max_digits=10, decimal_places=2, null=True, blank=True)
     taxes_usd            = models.DecimalField('Taxas (USD)', max_digits=10, decimal_places=2, default=0)
     quantity              = models.PositiveIntegerField('Quantidade', default=1)
     order                 = models.PositiveIntegerField('Ordem', default=0)
