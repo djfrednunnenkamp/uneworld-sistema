@@ -134,6 +134,7 @@ TRACKED_MODELS = {
     'Airline':              'Companhia aérea',
     'BusMap':               'Mapa de ônibus',
     'BusMapRow':            'Linha de mapa de ônibus',
+    'BusMapMedia':          'Mídia de ônibus',
     'PermissionProfile':    'Perfil de permissão',
     'UserPermissions':      'Permissões de usuário',
     'OperatingCompany':     'Empresa operadora',
