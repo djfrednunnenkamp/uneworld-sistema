@@ -987,7 +987,7 @@ class FlightClassSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigFlightClass
-        fields = ['id', 'name', 'itinerary']
+        fields = ['id', 'name', 'is_default', 'itinerary']
         validators = []   # unicidade por escopo (itinerary, name) — ver abaixo
 
     def validate(self, attrs):
@@ -1029,6 +1029,23 @@ class FlightClassViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     serializer_class = FlightClassSerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_flight_classes')
+
+    def _so_uma_padrao(self, obj):
+        """A estrelinha é de uma classe só, dentro do escopo dela: marcar uma
+        apaga a das outras. Guardar duas padrões seria pedir para o custo aéreo
+        escolher sozinho qual das duas usar."""
+        if not obj.is_default:
+            return
+        (ConfigFlightClass.objects
+         .filter(itinerary=obj.itinerary, is_default=True)
+         .exclude(pk=obj.pk)
+         .update(is_default=False))
+
+    def perform_create(self, serializer):
+        self._so_uma_padrao(serializer.save())
+
+    def perform_update(self, serializer):
+        self._so_uma_padrao(serializer.save())
 
     def get_queryset(self):
         qs = ConfigFlightClass.objects.all()

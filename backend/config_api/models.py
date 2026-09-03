@@ -1089,6 +1089,11 @@ class ConfigFlightClass(models.Model):
     Pode ser personalizada por roteiro (FK itinerary opcional, igual à
     acomodação/cabine): null = global; setado = exclusiva do roteiro."""
     name = models.CharField('Nome', max_length=80)
+    # A classe PADRÃO — a estrelinha da lista. Uma só por escopo (o cadastro
+    # geral tem a sua; um roteiro com classes próprias tem a dele): é ela que já
+    # vem preenchida ao lançar um custo aéreo, porque quase todo roteiro vende
+    # sempre na mesma classe e escolher de novo a cada custo é digitação à toa.
+    is_default = models.BooleanField('Classe padrão', default=False, db_index=True)
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
 
     class Meta:
