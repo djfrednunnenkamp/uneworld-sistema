@@ -529,33 +529,72 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
 
     @action(detail=True, methods=['get'], url_path='attachable-users')
     def attachable_users(self, request, pk=None):
-        """Usuários que podem ser ANEXADOS a esta agência (para o popup "Adicionar").
-        Dados mínimos (id/nome/e-mail/flags) — liberado por `agencies_edit`, sem
-        precisar da permissão de gerência de usuários. Exclui: já-membros, inativos,
-        superusuários e (para quem não é superusuário) contas staff (regra A-08)."""
-        from users_api.permissions import agency_scope_ids
+        """Usuários que podem ser ANEXADOS a esta agência (pop-up "Adicionar").
+
+        BUSCA NO SERVIDOR, em página. Mandar a base inteira era o desenho antigo:
+        com 2 mil contas, o pop-up baixava 2 mil linhas, montava 2 mil elementos e
+        refazia o filtro a cada tecla — e o servidor perguntava as agências de CADA
+        usuário, uma consulta por pessoa (2.127 no total).
+
+        Parâmetros: `q` (nome, e-mail ou login), `type` (all|agency|internal|super)
+        e `limit`. A resposta traz `total` para a tela poder dizer que há mais.
+
+        Liberado por `agencies_edit`, sem precisar da permissão de gerência de
+        usuários. Exclui: já-membros, inativos, superusuários e (para quem não é
+        superusuário) contas staff (regra A-08).
+        """
+        from django.db.models import Q, Exists, OuterRef
+        from agencies.models import AgencyMember
         agency = self.get_object()
-        member_ids = set(agency.members.values_list('user_id', flat=True))
         is_super_actor = request.user.is_superuser
-        out = []
-        for u in User.objects.filter(is_active=True).order_by('first_name', 'username'):
-            if u.id in member_ids:
-                continue
-            # Contas privilegiadas (staff/superusuário) só entram na lista para um
-            # superusuário — só ele pode anexá-las (regra A-08). O front esconde os
-            # superadmins por padrão, com um filtro para incluí-los.
-            if (u.is_staff or u.is_superuser) and not is_super_actor:
-                continue
-            out.append({
-                'id': u.id,
-                'full_name': f'{u.first_name} {u.last_name}'.strip() or u.username,
-                'email': u.email,
-                'username': u.username,
-                'is_staff': u.is_staff,
-                'is_superuser': u.is_superuser,
-                'is_agency_user': agency_scope_ids(u) is not None,
-            })
-        return Response(out)
+        tipo = (request.query_params.get('type') or 'all').strip()
+        busca = (request.query_params.get('q') or '').strip()
+        try:
+            limite = min(max(int(request.query_params.get('limit') or 30), 1), 100)
+        except (TypeError, ValueError):
+            limite = 30
+
+        qs = User.objects.filter(is_active=True).exclude(
+            id__in=agency.members.values_list('user_id', flat=True))
+        # Contas privilegiadas só entram para um superusuário (regra A-08).
+        if not is_super_actor:
+            qs = qs.exclude(Q(is_staff=True) | Q(is_superuser=True))
+
+        """`de_agencia` numa subconsulta: é o que respondia com uma consulta por
+        usuário. Usuário de agência = tem vínculo e não é equipe interna."""
+        tem_vinculo = AgencyMember.objects.filter(user_id=OuterRef('pk'))
+        qs = qs.annotate(tem_vinculo=Exists(tem_vinculo))
+
+        if tipo == 'agency':
+            qs = qs.filter(tem_vinculo=True, is_staff=False, is_superuser=False)
+        elif tipo == 'internal':
+            # Equipe interna: staff que não é superusuário. (Staff nunca conta como
+            # usuário de agência, mesmo tendo vínculo — ver `is_agency_user`.)
+            qs = qs.filter(is_staff=True, is_superuser=False)
+        elif tipo != 'super':          # 'all' (padrão): sem superadmins
+            qs = qs.exclude(is_superuser=True)
+
+        if busca:
+            # Cada palavra tem de aparecer em algum dos campos — "ana silva"
+            # encontra "Ana Maria Silva".
+            for termo in busca.split():
+                qs = qs.filter(Q(first_name__icontains=termo) | Q(last_name__icontains=termo)
+                               | Q(email__icontains=termo) | Q(username__icontains=termo))
+
+        total = qs.count()
+        linhas = (qs.order_by('first_name', 'username')
+                    .values('id', 'first_name', 'last_name', 'email', 'username',
+                            'is_staff', 'is_superuser', 'tem_vinculo')[:limite])
+        out = [{
+            'id': u['id'],
+            'full_name': f"{u['first_name']} {u['last_name']}".strip() or u['username'],
+            'email': u['email'],
+            'username': u['username'],
+            'is_staff': u['is_staff'],
+            'is_superuser': u['is_superuser'],
+            'is_agency_user': bool(u['tem_vinculo']) and not (u['is_staff'] or u['is_superuser']),
+        } for u in linhas]
+        return Response({'results': out, 'total': total})
 
     @action(detail=False, methods=['get'], url_path='promoters')
     def promoters(self, request):

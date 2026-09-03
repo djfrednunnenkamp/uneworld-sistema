@@ -113,10 +113,44 @@ class AttachableUsersEndpointTest(APITestCase):
         self.client.force_authenticate(self.editor)
         r = self.client.get(f'/api/agencies/{self.agency.id}/attachable-users/')
         self.assertEqual(r.status_code, 200, r.data)
-        emails = [u['email'] for u in r.data]
+        emails = [u['email'] for u in r.data['results']]
         self.assertIn(self.regular.email, emails)
         self.assertNotIn(self.superu.email, emails)          # superadmin nunca aparece
         self.assertNotIn('memberx@x.com', emails)            # já é membro → fora
+
+    def test_busca_e_pagina_no_servidor(self):
+        """A lista não vem inteira: o servidor busca e corta, e diz quantas casam.
+
+        É o que tira do navegador o trabalho de baixar (e redesenhar) milhares de
+        contas a cada tecla."""
+        for i in range(35):
+            _make_user(f'zbusca{i}')
+        self.client.force_authenticate(self.editor)
+        r = self.client.get(f'/api/agencies/{self.agency.id}/attachable-users/', {'limit': 10})
+        self.assertEqual(len(r.data['results']), 10)
+        self.assertGreaterEqual(r.data['total'], 36)
+
+        alvo = _make_user('mariana_teste')
+        r = self.client.get(f'/api/agencies/{self.agency.id}/attachable-users/', {'q': 'mariana_teste'})
+        self.assertEqual([u['email'] for u in r.data['results']], [alvo.email])
+        self.assertEqual(r.data['total'], 1)
+
+    def test_busca_por_varias_palavras(self):
+        u = _make_user('anasilva')
+        u.first_name, u.last_name = 'Ana', 'Silva'
+        u.save(update_fields=['first_name', 'last_name'])
+        self.client.force_authenticate(self.editor)
+        r = self.client.get(f'/api/agencies/{self.agency.id}/attachable-users/', {'q': 'ana silva'})
+        self.assertIn(u.email, [x['email'] for x in r.data['results']])
+
+    def test_superadmin_so_com_o_filtro_pedindo(self):
+        self.client.force_authenticate(self.superu)
+        semSuper = self.client.get(f'/api/agencies/{self.agency.id}/attachable-users/', {'limit': 100})
+        comSuper = self.client.get(f'/api/agencies/{self.agency.id}/attachable-users/',
+                                   {'type': 'super', 'limit': 100})
+        self.assertNotIn(self.superu.email, [u['email'] for u in semSuper.data['results']])
+        # (o próprio ator é superusuário; com o filtro 'super' ele aparece na lista)
+        self.assertIn(self.superu.email, [u['email'] for u in comSuper.data['results']])
 
 
 class AttachDemotesInternalTest(APITestCase):
