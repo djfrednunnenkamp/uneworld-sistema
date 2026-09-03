@@ -477,11 +477,26 @@ class ContractSerializer(serializers.ModelSerializer):
 
     def _save_children(self, contract, accommodation_lines, guests, installments, clauses,
                        adjustments=None, optionals=None):
+        """Apaga e recria os filhos do contrato.
+
+        Quem manda na ORDEM é a POSIÇÃO na lista, não o `order` que o cliente
+        mandou: a lista chega na ordem em que a tela a mostra, e é essa que vale.
+        O `order` do payload é descartado — mandá-lo junto do índice explodia com
+        "got multiple values for keyword argument 'order'", um 500 no meio da
+        gravação do contrato (o campo é gravável no serializer, então qualquer
+        cliente podia derrubar a rota sem estar errado).
+        """
+        def sem_ordem(row):
+            row = dict(row)
+            row.pop('order', None)
+            return row
+
         if optionals is not None:
-            # Apaga e recria como os outros filhos. Um a um (e não bulk_create):
-            # o "quem leva" é M2M e só existe depois de a linha ter id.
+            # Um a um (e não bulk_create): o "quem leva" é M2M e só existe
+            # depois de a linha ter id.
             contract.optionals.all().delete()
             for i, row in enumerate(optionals):
+                row = sem_ordem(row)
                 pax = row.pop('passengers', [])
                 opt = ContractOptional.objects.create(contract=contract, order=i, **row)
                 if pax:
@@ -489,19 +504,19 @@ class ContractSerializer(serializers.ModelSerializer):
         if adjustments is not None:
             contract.adjustments.all().delete()
             ContractAdjustment.objects.bulk_create([
-                ContractAdjustment(contract=contract, order=i, **row)
+                ContractAdjustment(contract=contract, order=i, **sem_ordem(row))
                 for i, row in enumerate(adjustments)
             ])
         if accommodation_lines is not None:
             contract.accommodation_lines.all().delete()
             ContractAccommodationLine.objects.bulk_create([
-                ContractAccommodationLine(contract=contract, order=i, **row)
+                ContractAccommodationLine(contract=contract, order=i, **sem_ordem(row))
                 for i, row in enumerate(accommodation_lines)
             ])
         if guests is not None:
             contract.guests.all().delete()
             ContractGuest.objects.bulk_create([
-                ContractGuest(contract=contract, order=i, **row)
+                ContractGuest(contract=contract, order=i, **sem_ordem(row))
                 for i, row in enumerate(guests)
             ])
         if installments is not None:
@@ -512,6 +527,7 @@ class ContractSerializer(serializers.ModelSerializer):
             # apagamos a sobra — recusando apagar uma parcela que já recebeu.
             atuais = list(contract.installments.order_by('order', 'id'))
             for i, row in enumerate(installments):
+                row = sem_ordem(row)
                 if i < len(atuais):
                     inst = atuais[i]
                     for campo, valor in row.items():

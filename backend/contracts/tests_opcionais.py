@@ -237,3 +237,54 @@ class RetirarOAereoDescontaTest(TestCase):
         d = self._criar([{'kind': 'sem_aereo', 'name': 'Sem o aéreo',
                           'unit_value_usd': '400.00', 'passengers': []}])
         self.assertEqual(Decimal(d['total_usd']), Decimal('2000.00'))
+
+
+class PayloadComOrderNaoDerrubaAGravacaoTest(TestCase):
+    """O cliente pode mandar `order` — e mandava.
+
+    `order` é campo gravável do serializer, então a tela envia a posição junto de
+    cada filho. O `_save_children` também passava a posição, e o `create()`
+    recebia o mesmo argumento duas vezes: 500 no meio da gravação, com a tela
+    dizendo só "Erro ao salvar contrato". Quem manda na ordem é a POSIÇÃO na
+    lista (é a ordem em que a tela mostra); o `order` do payload é descartado.
+    """
+    def setUp(self):
+        u = User.objects.create_user('op3', 'op3@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client = APIClient()
+        self.client.force_authenticate(u)
+        self.ag = Agency.objects.create(name='Agência W')
+        self.p1 = Passenger.objects.create(full_name='Fred')
+
+    def test_todos_os_filhos_aceitam_order_no_payload(self):
+        r = self.client.post('/api/contracts/', {
+            'agency': self.ag.id, 'contratante': self.p1.id, 'package_name': 'P',
+            'base_currency': 'USD', 'exchange_rate': '5.00',
+            'accommodation_lines': [{'accommodation_label': 'Single', 'capacity': 1,
+                                     'value_per_person_usd': '1000.00', 'taxes_usd': '0.00',
+                                     'quantity': 1, 'order': 0}],
+            'guests': [{'passenger': self.p1.id, 'room_group': 1, 'order': 0}],
+            'optionals': [{'kind': 'adicional', 'optional_id': 'i1', 'name': 'Balão',
+                           'unit_value_usd': '250.00', 'passengers': [self.p1.id], 'order': 0}],
+            'adjustments': [{'description': 'Taxa', 'kind': 'acrescimo', 'mode': 'valor',
+                             'value_usd': '10.00', 'order': 0}],
+            'installments': [{'kind': 'parcela', 'installment_number': 1, 'value_brl': '6300.00',
+                              'due_date': '2026-10-03', 'order': 0}],
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Decimal(r.data['total_usd']), Decimal('1260.00'))   # 1000 + 250 + 10
+        self.assertEqual(len(r.data['optionals']), 1)
+
+    def test_a_ordem_gravada_e_a_da_lista_e_nao_a_do_payload(self):
+        # `order` invertido no payload: quem vale é a posição, que é a ordem em
+        # que a tela mostra as linhas.
+        r = self.client.post('/api/contracts/', {
+            'agency': self.ag.id, 'contratante': self.p1.id, 'package_name': 'P',
+            'optionals': [
+                {'name': 'Primeiro', 'unit_value_usd': '10.00', 'passengers': [], 'order': 99},
+                {'name': 'Segundo', 'unit_value_usd': '20.00', 'passengers': [], 'order': 0},
+            ],
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual([o['name'] for o in r.data['optionals']], ['Primeiro', 'Segundo'])
