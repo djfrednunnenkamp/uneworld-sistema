@@ -335,7 +335,7 @@ class ItineraryFlightSerializer(serializers.ModelSerializer):
         model  = ItineraryFlight
         fields = ['id', 'departure', 'airline', 'airline_data', 'flight_number',
                   'origin', 'origin_data', 'destination', 'destination_data',
-                  'departs_at', 'arrives_at', 'order']
+                  'departs_at', 'arrives_at', 'leg', 'order']
 
 
 class InclusionMiniSerializer(serializers.ModelSerializer):

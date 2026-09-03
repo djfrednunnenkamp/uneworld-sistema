@@ -881,6 +881,15 @@ class ItineraryFlight(models.Model):
     destination   = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Destino')
     departs_at    = models.DateTimeField('Saída', null=True, blank=True)
     arrives_at    = models.DateTimeField('Chegada', null=True, blank=True)
+    # QUAL PARTE DA VIAGEM este voo é. Numa fileira só convivem os dois voos da
+    # ida (com a escala), o voo interno entre duas cidades do roteiro e os da
+    # volta — e quem lê o contrato, o PDF ou o bilhete precisa saber qual é qual.
+    #
+    # Vazio = ninguém escolheu: aí vale o palpite dos HORÁRIOS (voos que se
+    # encostam no tempo são a mesma viagem; um vazio de dias entre eles é outro
+    # trecho — ver `utils/trechosDoVoo.js`). Escolha manual manda sobre o palpite.
+    LEG_CHOICES = [('ida', 'Ida'), ('interno', 'Trecho interno'), ('volta', 'Volta')]
+    leg           = models.CharField('Trecho', max_length=10, choices=LEG_CHOICES, blank=True, default='')
     order         = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
