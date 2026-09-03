@@ -71,12 +71,20 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
 
     def get_serializer_class(self):
         if self.action == 'list':
+            # `?para=seletor`: só o necessário para desenhar o nome numa lista.
+            if self.request.query_params.get('para') == 'seletor':
+                from .serializers import PassengerPickerSerializer
+                return PassengerPickerSerializer
             return PassengerListSerializer
         return PassengerSerializer
 
     def get_queryset(self):
         from users_api.permissions import agency_scope_ids
         qs = super().get_queryset()   # aplica o filtro de soft-delete (is_deleted)
+        # No seletor ninguém lê o nome da agência: o prefetch dela é uma consulta
+        # (e um monte de objetos) por nada.
+        if self.action == 'list' and self.request.query_params.get('para') == 'seletor':
+            qs = qs.prefetch_related(None).only('id', 'full_name', 'cpf', 'email', 'status', 'created_by', 'is_deleted')
         # Usuário de agência só vê passageiros ligados à(s) própria(s) agência(s).
         scope = agency_scope_ids(self.request.user)
         if scope is not None:

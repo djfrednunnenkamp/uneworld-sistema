@@ -54,6 +54,21 @@ class PassengerListSerializer(SensitiveFieldsMixin, serializers.ModelSerializer)
         return ', '.join(filter(None, names))
 
 
+class PassengerPickerSerializer(serializers.ModelSerializer):
+    """O passageiro para ESCOLHER numa lista: id, nome e o documento, nada mais.
+
+    O seletor precisa da lista inteira para achar qualquer pessoa (com dez mil
+    cadastradas, carregar uma fatia é responder "nenhum resultado" para o nome
+    certo). Mandar as vinte colunas da listagem — mais os nomes das agências de
+    cada um — só para desenhar um nome custa megabytes por abertura de pop-up.
+
+    Sem `SensitiveFieldsMixin`: aqui não sai nada além do que a linha mostra.
+    """
+    class Meta:
+        model  = Passenger
+        fields = ['id', 'full_name', 'cpf', 'email']
+
+
 class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
     agencies = serializers.PrimaryKeyRelatedField(
         many=True, queryset=Agency.objects.all(), required=False

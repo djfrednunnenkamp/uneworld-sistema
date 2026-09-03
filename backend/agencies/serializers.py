@@ -84,7 +84,7 @@ class AgencyPickerSerializer(serializers.ModelSerializer):
         # Razão social e CNPJ vêm junto porque é POR ELES que se procura tanto
         # quanto pelo nome fantasia: "Milena" é a razão social de quem se chama
         # "MILVIAGENS", e ninguém decora qual dos dois está no cadastro.
-        fields = ['id', 'name', 'company_name', 'cnpj', 'email', 'display_name', 'logo_url']
+        fields = ['id', 'name', 'company_name', 'cnpj', 'cpf', 'email', 'display_name', 'logo_url']
 
     def get_logo_url(self, obj):
         if not obj.logo:
