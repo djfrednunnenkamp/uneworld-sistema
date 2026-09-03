@@ -388,12 +388,11 @@ class ContractSerializer(serializers.ModelSerializer):
     def get_clauses_data(self, obj):
         # Cláusulas cadastradas (M2M) + as personalizadas deste contrato. O PDF e a
         # revisão consomem essa lista única, então as personalizadas aparecem sem
-        # nenhuma mudança extra de renderização.
-        data = [{'id': c.id, 'name': c.name, 'content': c.content} for c in obj.clauses.all()]
-        for cc in (obj.custom_clauses or []):
-            if isinstance(cc, dict) and (cc.get('name') or cc.get('content')):
-                data.append({'id': None, 'name': cc.get('name') or '', 'content': cc.get('content') or '', 'custom': True})
-        return data
+        # nenhuma mudança extra de renderização. Mesma resolução do roteiro: se
+        # uma personalizada trouxer a marca `override_of` de uma cadastrada que
+        # também está marcada, ela é o texto DAQUELA cláusula — não uma segunda.
+        from core.clausulas import resolver_clausulas
+        return resolver_clausulas(obj.clauses.all(), obj.custom_clauses)
 
     def get_contratante_data(self, obj):
         if obj.contratante_id:

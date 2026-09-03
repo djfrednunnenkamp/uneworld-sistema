@@ -679,11 +679,11 @@ class ItinerarySerializer(serializers.ModelSerializer):
         return attrs
 
     def get_clauses_data(self, obj):
-        data = [{'id': c.id, 'name': c.name, 'content': c.content} for c in obj.clauses.all()]
-        for cc in (obj.custom_clauses or []):
-            if isinstance(cc, dict) and (cc.get('name') or cc.get('content')):
-                data.append({'id': None, 'name': cc.get('name') or '', 'content': cc.get('content') or '', 'custom': True})
-        return data
+        # Cláusulas marcadas (M2M) + as escritas só para este roteiro, numa lista
+        # só. A cadastrada cujo texto foi trocado AQUI sai com o texto daqui —
+        # uma vez só, e não também como personalizada (ver core/clausulas.py).
+        from core.clausulas import resolver_clausulas
+        return resolver_clausulas(obj.clauses.all(), obj.custom_clauses)
 
     class Meta:
         model  = Itinerary
