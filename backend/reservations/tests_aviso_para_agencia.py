@@ -84,3 +84,90 @@ class AvisoDaReservaParaAgenciaTest(TestCase):
         da_agencia = EmailLog.objects.get(to='vend@agencia.com')
         self.assertIn('Agência X', da_agencia.html_body)
         self.assertNotIn('com você como', da_agencia.html_body)
+
+
+class ComprovanteSemQuartoTest(TestCase):
+    """A reserva sem unidade própria também manda comprovante.
+
+    Roteiro cujas acomodações vêm do CATÁLOGO não segura estoque, então a reserva
+    é gravada sem `ReservationRoom` — e o comprovante saía calado, porque as
+    linhas da carta eram montadas só a partir dos quartos. A reserva existe, o
+    prazo está correndo: a carta tem de sair.
+    """
+    def setUp(self):
+        self.ag = Agency.objects.create(name='Agência Y')
+        self.it = Itinerary.objects.create(name='China', base_currency='USD')
+        self.op = User.objects.create_user(username='op2', email='op2@uneworld.com',
+                                           password='pw12345678', first_name='Ana')
+
+    def _envios(self, reserva):
+        with patch('agenda.email_service.send_reservation_notice', return_value=True) as m:
+            saiu = enviar_comprovante(reserva)
+        return saiu, m.call_args_list
+
+    def test_pessoas_sem_unidade_entram_na_carta(self):
+        r = Reservation.objects.create(itinerary=self.it, agency=self.ag, created_by=self.op, pax=2,
+                                       list_guests=[{'name': 'Sabrina', 'room': 'Duplo Twin'},
+                                                    {'name': 'Frederico', 'room': 'Duplo Twin'}])
+        saiu, chamadas = self._envios(r)
+        self.assertTrue(saiu)
+        linhas = chamadas[0].args[1]
+        self.assertEqual([l['name'] for l in linhas], ['Sabrina', 'Frederico'])
+        self.assertEqual({l['accommodation'] for l in linhas}, {'Duplo Twin'})
+        self.assertEqual(chamadas[0].kwargs['seats'], 2)
+
+    def test_reserva_sem_ninguem_registrado_sai_pelos_lugares(self):
+        r = Reservation.objects.create(itinerary=self.it, agency=self.ag, created_by=self.op, pax=3)
+        saiu, chamadas = self._envios(r)
+        self.assertTrue(saiu)
+        self.assertEqual(chamadas[0].kwargs['seats'], 3)
+        self.assertEqual(len(chamadas[0].args[1]), 3)
+
+    def test_quartos_e_soltas_juntos_nao_perdem_ninguem(self):
+        r = Reservation.objects.create(itinerary=self.it, agency=self.ag, created_by=self.op, pax=3,
+                                       list_guests=[{'name': 'Terceira', 'room': ''}])
+        ReservationRoom.objects.create(reservation=r, kind='terrestre', label='Duplo', capacity=2,
+                                       quantity=1, guests=[{'name': 'Um'}, {'name': 'Dois'}])
+        saiu, chamadas = self._envios(r)
+        self.assertTrue(saiu)
+        self.assertEqual([l['name'] for l in chamadas[0].args[1]], ['Um', 'Dois', 'Terceira'])
+
+
+class ReservaSemBloqueioAvisaTest(TestCase):
+    """De ponta a ponta: reserva num roteiro cujas acomodações vêm do CATÁLOGO.
+
+    Era a diferença entre os dois roteiros do relato — num deles tudo vinha de
+    bloqueio (então os quartos, e as pessoas dentro deles, chegavam ao servidor);
+    no outro, do catálogo, e a reserva era gravada sem uma pessoa sequer: nada na
+    lista de passageiros e nenhum comprovante.
+    """
+    def setUp(self):
+        from rest_framework.test import APIClient
+        from users_api.models import UserPermissions
+        self.ag = Agency.objects.create(name='Agência Z')
+        self.it = Itinerary.objects.create(name='China', base_currency='USD')
+        self.op = User.objects.create_user(username='op9', email='op9@uneworld.com',
+                                           password='pw12345678', first_name='Ana')
+        p = UserPermissions.objects.get_or_create(user=self.op)[0]
+        p.reservas_create = True; p.reservas_create_agency = True
+        p.reservas_view = True; p.reservas_view_all = True; p.reservas_overbook = True
+        p.save()
+        self.client = APIClient()
+        self.client.force_authenticate(self.op)
+
+    def test_reserva_sem_quarto_de_estoque_manda_o_comprovante(self):
+        with patch('agenda.email_service.send_reservation_notice', return_value=True) as m:
+            r = self.client.post('/api/reservations/', {
+                'agency': self.ag.id, 'itinerary': self.it.id,
+                'reservation_type': 'sem_pagamento', 'pax': 2,
+                'rooms_input': [],      # nada segura estoque: acomodação do catálogo
+                'list_guests': [{'name': 'Sabrina', 'room': 'Duplo Twin'},
+                                {'name': 'Frederico', 'room': 'Duplo Twin'}],
+            }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertTrue(m.call_args_list, 'o comprovante não foi enviado')
+        linhas = m.call_args_list[0].args[1]
+        self.assertEqual([l['name'] for l in linhas], ['Sabrina', 'Frederico'])
+        # E as pessoas ficaram registradas na reserva, não se perderam.
+        reserva = Reservation.objects.get(pk=r.data['id'])
+        self.assertEqual(len(reserva.list_guests), 2)

@@ -382,19 +382,29 @@ def enviar_comprovante(reservation, passenger_list=None):
 
     quartos = quartos_da_reserva(reservation)
     agencia = (getattr(reservation.agency, 'name', '') or '').strip()
+    prazo = reservation.expires_at.date() if reservation.expires_at else None
+    sem_nome = f'{agencia} — lugar reservado' if agencia else 'Lugar reservado'
+
+    def linha(nome, acomodacao):
+        return {'name': nome or sem_nome, 'status': STATUS_RESERVADO, 'prazo': prazo,
+                'accommodation': acomodacao or '', 'notes': ''}
+
     linhas = []
     for q in quartos:
         nome_q = nome_do_quarto(q)
         for pessoa in q['pessoas']:
-            linhas.append({
-                'name': pessoa.get('name') or (f'{agencia} — lugar reservado' if agencia else 'Lugar reservado'),
-                'status': STATUS_RESERVADO,
-                'prazo': reservation.expires_at.date() if reservation.expires_at else None,
-                'accommodation': nome_q,
-                'notes': '',
-            })
+            linhas.append(linha(pessoa.get('name'), nome_q))
+    # Pessoas SEM unidade própria (quarto que veio do catálogo, ou ninguém
+    # arrastado para quarto nenhum): elas são a reserva tanto quanto as outras.
+    for g in (reservation.list_guests or []):
+        if isinstance(g, dict):
+            linhas.append(linha((g.get('name') or '').strip(), (g.get('room') or '').strip()))
+    # Nenhuma pessoa registrada e a reserva existe: o comprovante sai pelo número
+    # de lugares. Ficar calado porque a tela não mandou quarto era transformar um
+    # detalhe do estoque em silêncio — a reserva está gravada, o prazo está
+    # correndo, e quem vendeu precisa do papel na mão.
     if not linhas:
-        return False
+        linhas = [linha('', '') for _ in range(max(1, int(reservation.pax or 1)))]
 
     itin = reservation.itinerary
     periodo = ' a '.join(d.strftime('%d/%m/%Y') for d in
