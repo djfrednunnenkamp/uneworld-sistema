@@ -179,3 +179,61 @@ class ValorDoOpcionalPrecisaDePermissaoTest(TestCase):
         ]}, format='json')
         self.assertEqual(Decimal(r.data['optionals'][0]['unit_value_usd']), Decimal('300.00'))
         self.assertEqual(Decimal(r.data['total_usd']), Decimal('300.00'))
+
+
+class RetirarOAereoDescontaTest(TestCase):
+    """Retirar o aéreo é o único item da lista que TIRA valor.
+
+    O pacote traz a passagem; quem chega por conta própria não paga por ela. O
+    desconto vem do roteiro (o valor "sem o aéreo" da saída escolhida) e é POR
+    PESSOA, como o resto da lista — num contrato de quatro, dois podem chegar
+    voando com o grupo e dois por fora.
+    """
+    def setUp(self):
+        u = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client = APIClient()
+        self.client.force_authenticate(u)
+        self.ag = Agency.objects.create(name='Agência Z')
+        self.p1 = Passenger.objects.create(full_name='Fred')
+        self.p2 = Passenger.objects.create(full_name='Maria')
+
+    def _criar(self, optionals):
+        r = self.client.post('/api/contracts/', {
+            'agency': self.ag.id, 'contratante': self.p1.id, 'package_name': 'Pacote',
+            'base_currency': 'USD', 'exchange_rate': '5.00',
+            'accommodation_lines': [{'accommodation_label': 'Duplo', 'capacity': 2,
+                                     'value_per_person_usd': '1000.00', 'taxes_usd': '0.00', 'quantity': 2}],
+            'optionals': optionals,
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        return r.data
+
+    def test_retirada_do_aereo_desconta_por_pessoa(self):
+        d = self._criar([{'kind': 'sem_aereo', 'name': 'Sem o aéreo (Curitiba)',
+                          'unit_value_usd': '400.00', 'passengers': [self.p1.id, self.p2.id]}])
+        self.assertEqual(Decimal(d['total_usd']), Decimal('1200.00'))    # 2000 − 800
+        self.assertEqual(Decimal(d['optionals'][0]['total_usd']), Decimal('-800.00'))
+
+    def test_adicional_e_retirada_convivem_no_mesmo_contrato(self):
+        d = self._criar([
+            {'kind': 'adicional', 'optional_id': 'i1', 'name': 'Balão',
+             'unit_value_usd': '250.00', 'passengers': [self.p1.id]},
+            {'kind': 'sem_aereo', 'name': 'Sem o aéreo', 'unit_value_usd': '400.00',
+             'passengers': [self.p2.id]},
+        ])
+        self.assertEqual(Decimal(d['total_usd']), Decimal('1850.00'))    # 2000 + 250 − 400
+
+    def test_a_conferencia_faz_a_mesma_conta(self):
+        d = self._criar([{'kind': 'sem_aereo', 'name': 'Sem o aéreo',
+                          'unit_value_usd': '400.00', 'passengers': [self.p1.id]}])
+        rev = build_review_data(Contract.objects.get(pk=d['id']))
+        self.assertEqual(Decimal(rev['optionals_total_usd']), Decimal('-400.00'))
+        self.assertEqual(Decimal(rev['total_usd']), Decimal(d['total_usd']))
+        self.assertEqual(rev['optionals'][0]['kind'], 'sem_aereo')
+
+    def test_sem_ninguem_nao_desconta(self):
+        d = self._criar([{'kind': 'sem_aereo', 'name': 'Sem o aéreo',
+                          'unit_value_usd': '400.00', 'passengers': []}])
+        self.assertEqual(Decimal(d['total_usd']), Decimal('2000.00'))

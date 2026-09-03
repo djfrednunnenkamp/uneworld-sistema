@@ -376,7 +376,13 @@ class ContractOptional(models.Model):
     `name` e o `unit_value_usd` vão DENORMALIZADOS: o contrato é uma foto, e o
     valor da venda não pode mudar porque alguém mexeu no roteiro depois.
     """
+    # O opcional normal ACRESCENTA; a retirada do aéreo TIRA. As duas coisas são a
+    # mesma pergunta ("quem leva?") com o sinal trocado, e vivem na mesma tabela
+    # para o contrato ter uma lista só do que cada passageiro escolheu à parte.
+    KIND_CHOICES = [('adicional', 'Adicional'), ('sem_aereo', 'Retirada do aéreo')]
+
     contract       = models.ForeignKey(Contract, on_delete=models.CASCADE, related_name='optionals')
+    kind           = models.CharField('Tipo', max_length=12, choices=KIND_CHOICES, default='adicional')
     optional_id    = models.CharField('Opcional (id do item)', max_length=64, blank=True, default='')
     name           = models.CharField('Opcional', max_length=200)
     unit_value_usd = models.DecimalField('Valor por pessoa', max_digits=12, decimal_places=2, default=0)
@@ -393,5 +399,7 @@ class ContractOptional(models.Model):
         return f'{self.name} ({self.contract_id})'
 
     def total_usd(self):
-        """Quanto este opcional soma ao contrato: valor por pessoa × quem leva."""
-        return (self.unit_value_usd or 0) * self.passengers.count()
+        """Quanto este item mexe no contrato: valor por pessoa × quem leva. A
+        retirada do aéreo entra NEGATIVA — é desconto, não venda."""
+        total = (self.unit_value_usd or 0) * self.passengers.count()
+        return -total if self.kind == 'sem_aereo' else total

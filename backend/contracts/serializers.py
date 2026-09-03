@@ -168,15 +168,17 @@ class ContractOptionalSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ContractOptional
-        fields = ['id', 'optional_id', 'name', 'unit_value_usd',
+        fields = ['id', 'kind', 'optional_id', 'name', 'unit_value_usd',
                   'passengers', 'passengers_data', 'total_usd', 'order']
 
     def get_passengers_data(self, obj):
         return [_passenger_brief(p) for p in obj.passengers.all()]
 
     def get_total_usd(self, obj):
-        # Conta em cima do prefetch (sem COUNT por linha).
-        return (obj.unit_value_usd or 0) * len(obj.passengers.all())
+        # Conta em cima do prefetch (sem COUNT por linha). A retirada do aéreo é
+        # desconto: sai negativa.
+        total = (obj.unit_value_usd or 0) * len(obj.passengers.all())
+        return -total if obj.kind == 'sem_aereo' else total
 
     def validate_unit_value_usd(self, v):
         # Opcional não desconta: valor negativo aqui viraria abatimento sem dono.
@@ -624,10 +626,12 @@ class ContractSerializer(serializers.ModelSerializer):
         # OPCIONAIS: adicional vendido à parte, por pessoa. Não está no preço do
         # pacote (o roteiro o exclui do cálculo de propósito), então ele entra
         # aqui — valor por pessoa × quantos levam.
-        opt_total = sum(
-            (o.unit_value_usd or Decimal('0')) * len(o.passengers.all())
-            for o in contract.optionals.prefetch_related('passengers')
-        )
+        opt_total = Decimal('0')
+        for o in contract.optionals.prefetch_related('passengers'):
+            parcial = (o.unit_value_usd or Decimal('0')) * len(o.passengers.all())
+            # Retirar o aéreo é o único item que DESCONTA: quem chega por conta
+            # própria não paga a passagem que o pacote traz.
+            opt_total += -parcial if o.kind == 'sem_aereo' else parcial
         # Total do cliente = acomodações (venda + taxas) + opcionais + ajustes −
         # abatimento. SEM somar a comissão da agência (embutida no markup).
         total_usd = accom_total + opt_total + adj_total - comm_disc

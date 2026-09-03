@@ -191,8 +191,11 @@ def build_review_data(contract):
         pax = list(o.passengers.all())
         unit = _d(o.unit_value_usd) or Decimal('0')
         subtotal = unit * len(pax)
+        if o.kind == 'sem_aereo':
+            subtotal = -subtotal          # retirada do aéreo desconta
         optionals_total += subtotal
         optional_items.append({
+            'kind': o.kind,
             'name': o.name or '—',
             'unit_value_usd': _s(unit),
             'passengers': [p.full_name for p in pax],
