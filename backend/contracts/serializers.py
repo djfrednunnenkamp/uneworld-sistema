@@ -12,7 +12,7 @@ from trips.models import PassengerList
 from users_api.permissions import has_any_perm
 
 from .models import (Contract, ContractAccommodationLine, ContractGuest,
-                     ContractInstallment, ContractAdjustment)
+                     ContractInstallment, ContractAdjustment, ContractOptional)
 
 
 def _default_exchange_rate(from_currency='USD', to_currency='BRL', payment_type='parcelado'):
@@ -159,6 +159,31 @@ class ContractAdjustmentSerializer(serializers.ModelSerializer):
         model  = ContractAdjustment
         fields = ['id', 'description', 'kind', 'mode', 'value_usd', 'value_brl', 'percent', 'order']
 
+
+class ContractOptionalSerializer(serializers.ModelSerializer):
+    """Opcional vendido no contrato + quem leva. `passengers` são ids de
+    Passenger (não de hóspede: hóspede é recriado a cada gravação)."""
+    passengers_data = serializers.SerializerMethodField()
+    total_usd       = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = ContractOptional
+        fields = ['id', 'optional_id', 'name', 'unit_value_usd',
+                  'passengers', 'passengers_data', 'total_usd', 'order']
+
+    def get_passengers_data(self, obj):
+        return [_passenger_brief(p) for p in obj.passengers.all()]
+
+    def get_total_usd(self, obj):
+        # Conta em cima do prefetch (sem COUNT por linha).
+        return (obj.unit_value_usd or 0) * len(obj.passengers.all())
+
+    def validate_unit_value_usd(self, v):
+        # Opcional não desconta: valor negativo aqui viraria abatimento sem dono.
+        if v is not None and v < 0:
+            raise serializers.ValidationError('O valor do opcional não pode ser negativo.')
+        return v
+
     # Valores de ajuste não podem ser negativos (o sinal vem do kind: acréscimo x
     # desconto). Sem isto, um "desconto" negativo viraria acréscimo disfarçado e um
     # valor absurdo zeraria/negativaria o total do contrato (fraude financeira).
@@ -223,6 +248,7 @@ class ContractSerializer(serializers.ModelSerializer):
     guests              = ContractGuestSerializer(many=True, required=False)
     installments        = ContractInstallmentSerializer(many=True, required=False)
     adjustments         = ContractAdjustmentSerializer(many=True, required=False)
+    optionals           = ContractOptionalSerializer(many=True, required=False)
     clauses             = serializers.PrimaryKeyRelatedField(many=True, queryset=ContractClause.objects.all(), required=False)
 
     agency_data      = serializers.SerializerMethodField()
@@ -275,7 +301,8 @@ class ContractSerializer(serializers.ModelSerializer):
                   'stage', 'signed_file', 'payment_receipt', 'receipt_payer', 'signed_verification',
                   'reviewed_at', 'review_note', 'invoice_number', 'invoice_date', 'invoiced_at',
                   'autentique_document_id', 'autentique_data',
-                  'accommodation_lines', 'guests', 'installments', 'adjustments', 'clauses', 'clauses_data', 'custom_clauses',
+                  'accommodation_lines', 'guests', 'installments', 'adjustments', 'optionals',
+                  'clauses', 'clauses_data', 'custom_clauses',
                   'parent_contract', 'parent_reservation',
                   'status', 'created_at', 'updated_at', 'is_deleted', 'deleted_at']
         read_only_fields = ['autentique_document_id', 'autentique_data', 'reviewed_at', 'review_note',
@@ -446,7 +473,17 @@ class ContractSerializer(serializers.ModelSerializer):
         return {'id': pl.id, 'name': pl.name, 'start_date': pl.start_date, 'end_date': pl.end_date,
                 'airport_name': pl.default_airport.name if pl.default_airport_id else ''}
 
-    def _save_children(self, contract, accommodation_lines, guests, installments, clauses, adjustments=None):
+    def _save_children(self, contract, accommodation_lines, guests, installments, clauses,
+                       adjustments=None, optionals=None):
+        if optionals is not None:
+            # Apaga e recria como os outros filhos. Um a um (e não bulk_create):
+            # o "quem leva" é M2M e só existe depois de a linha ter id.
+            contract.optionals.all().delete()
+            for i, row in enumerate(optionals):
+                pax = row.pop('passengers', [])
+                opt = ContractOptional.objects.create(contract=contract, order=i, **row)
+                if pax:
+                    opt.passengers.set(pax)
         if adjustments is not None:
             contract.adjustments.all().delete()
             ContractAdjustment.objects.bulk_create([
@@ -514,7 +551,8 @@ class ContractSerializer(serializers.ModelSerializer):
         from audit.tracking import obj_to_dict
         snap = dict(obj_to_dict(contract))
         for rel, label in (('accommodation_lines', 'Acomodações'), ('guests', 'Hóspedes'),
-                           ('installments', 'Parcelas'), ('adjustments', 'Ajustes')):
+                           ('installments', 'Parcelas'), ('adjustments', 'Ajustes'),
+                           ('optionals', 'Opcionais')):
             try:
                 snap[label] = [self._child_dict(o) for o in getattr(contract, rel).all().order_by('order', 'id')]
             except Exception:
@@ -583,9 +621,16 @@ class ContractSerializer(serializers.ModelSerializer):
             else:
                 d = ca.value_usd
             comm_disc = max(Decimal('0'), min(Decimal(d), commission))
-        # Total do cliente = acomodações (venda + taxas) + ajustes − abatimento.
-        # SEM somar a comissão da agência (embutida no markup).
-        total_usd = accom_total + adj_total - comm_disc
+        # OPCIONAIS: adicional vendido à parte, por pessoa. Não está no preço do
+        # pacote (o roteiro o exclui do cálculo de propósito), então ele entra
+        # aqui — valor por pessoa × quantos levam.
+        opt_total = sum(
+            (o.unit_value_usd or Decimal('0')) * len(o.passengers.all())
+            for o in contract.optionals.prefetch_related('passengers')
+        )
+        # Total do cliente = acomodações (venda + taxas) + opcionais + ajustes −
+        # abatimento. SEM somar a comissão da agência (embutida no markup).
+        total_usd = accom_total + opt_total + adj_total - comm_disc
         # Desconto à vista (global) abate do total quando o pagamento é à vista.
         # Guarda um snapshot (valor + modo + %) para exibir a linha no PDF e na tela.
         avista_disc = avista_discount_usd(contract.payment_type, total_usd, exchange_rate, contract.itinerary)
@@ -672,6 +717,7 @@ class ContractSerializer(serializers.ModelSerializer):
         guests              = validated_data.pop('guests', [])
         installments        = validated_data.pop('installments', [])
         adjustments         = validated_data.pop('adjustments', [])
+        optionals           = validated_data.pop('optionals', [])
         clauses              = validated_data.pop('clauses', [])
         request = self.context.get('request')
 
@@ -736,7 +782,7 @@ class ContractSerializer(serializers.ModelSerializer):
                 contract.reservation_number = f'{contract.id:06d}'
                 contract.save(update_fields=['reservation_number'])
 
-            self._save_children(contract, accommodation_lines, guests, installments, clauses, adjustments)
+            self._save_children(contract, accommodation_lines, guests, installments, clauses, adjustments, optionals)
             self._recalc_totals(contract)
             self._conferir_soma_do_parcelamento(contract)
             # Loga o create COM os filhos + cláusulas (o signal escalar sozinho não pega).
@@ -752,6 +798,7 @@ class ContractSerializer(serializers.ModelSerializer):
         guests              = validated_data.pop('guests', None)
         installments        = validated_data.pop('installments', None)
         adjustments         = validated_data.pop('adjustments', None)
+        optionals           = validated_data.pop('optionals', None)
         clauses              = validated_data.pop('clauses', None)
         # Usuário de agência não pode mover o contrato para uma agência fora do
         # escopo dele — mantém a agência atual nesse caso.
@@ -809,7 +856,7 @@ class ContractSerializer(serializers.ModelSerializer):
         # transação, perderia hóspedes/parcelas e deixaria signing_version inconsistente.
         with transaction.atomic():
             instance.save()
-            self._save_children(instance, accommodation_lines, guests, installments, clauses, adjustments)
+            self._save_children(instance, accommodation_lines, guests, installments, clauses, adjustments, optionals)
             self._recalc_totals(instance)
             self._conferir_soma_do_parcelamento(instance)
             self._log_update(instance, old_snap, self._audit_snapshot(instance))

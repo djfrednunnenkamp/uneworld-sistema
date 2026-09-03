@@ -355,3 +355,43 @@ class ContractAdjustment(models.Model):
         if self.mode == 'valor_brl':
             return (self.value_brl / rate) if rate else 0
         return self.value_usd
+
+
+class ContractOptional(models.Model):
+    """UM OPCIONAL VENDIDO NESTE CONTRATO — e QUEM leva.
+
+    O opcional é um adicional vendido à parte (passeio de balão, seguro extra),
+    descrito na lista "Opcionais" do roteiro (`Itinerary.info_optionals`) e
+    precificado em Valores › Opcionais (`ItineraryCostItem.optional_id`), por
+    pessoa. Quem compra o pacote não paga por ele: paga quem quiser.
+
+    Por isso a escolha é POR PESSOA e não do contrato inteiro — é o que o
+    `ContractAdjustment` (linha solta de valor, sem dono) nunca soube dizer. Aqui
+    o vínculo é com o PASSAGEIRO, não com o `ContractGuest`: os hóspedes são
+    apagados e recriados a cada gravação (`_save_children`), e uma FK para eles
+    perderia a escolha em todo salvamento.
+
+    `optional_id` é o `data-id` do `<li>` da lista do roteiro (a mesma chave
+    informal que o custo já usa) — o opcional não é uma entidade no banco. O
+    `name` e o `unit_value_usd` vão DENORMALIZADOS: o contrato é uma foto, e o
+    valor da venda não pode mudar porque alguém mexeu no roteiro depois.
+    """
+    contract       = models.ForeignKey(Contract, on_delete=models.CASCADE, related_name='optionals')
+    optional_id    = models.CharField('Opcional (id do item)', max_length=64, blank=True, default='')
+    name           = models.CharField('Opcional', max_length=200)
+    unit_value_usd = models.DecimalField('Valor por pessoa', max_digits=12, decimal_places=2, default=0)
+    passengers     = models.ManyToManyField('passengers.Passenger', blank=True,
+                                            related_name='contract_optionals', verbose_name='Quem leva')
+    order          = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering            = ['order', 'id']
+        verbose_name        = 'Opcional do contrato'
+        verbose_name_plural = 'Opcionais do contrato'
+
+    def __str__(self):
+        return f'{self.name} ({self.contract_id})'
+
+    def total_usd(self):
+        """Quanto este opcional soma ao contrato: valor por pessoa × quem leva."""
+        return (self.unit_value_usd or 0) * self.passengers.count()

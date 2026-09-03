@@ -377,7 +377,8 @@ def _promote_paid_contracts(force=False):
 
 class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset        = Contract.objects.select_related('agency', 'contratante', 'passenger_list', 'itinerary').prefetch_related(
-        'accommodation_lines', 'guests__passenger', 'installments', 'adjustments', 'clauses')
+        'accommodation_lines', 'guests__passenger', 'installments', 'adjustments', 'clauses',
+        'optionals__passengers')
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
     search_fields   = ['reservation_number', 'package_name', 'contratante__full_name',
