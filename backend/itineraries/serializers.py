@@ -609,6 +609,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
     inclusions_data = InclusionMiniSerializer(source='inclusions', many=True, read_only=True)
     special_dates        = serializers.PrimaryKeyRelatedField(queryset=ConfigSpecialDate.objects.all(), many=True, required=False)
     special_dates_data   = SpecialDateMiniSerializer(source='special_dates', many=True, read_only=True)
+    transport_clauses_data = serializers.SerializerMethodField()   # os textos por trás das escolhas
     days          = ItineraryDaySerializer(many=True, required=False)      # gravável (upsert)
     images        = serializers.SerializerMethodField()                    # só galeria (dia nulo)
     map_points    = ItineraryMapPointSerializer(many=True, read_only=True)  # mapa nativo; escrita por actions
@@ -678,18 +679,36 @@ class ItinerarySerializer(serializers.ModelSerializer):
                 attrs[f] = sanitize_html(attrs[f])
         return attrs
 
+    def get_transport_clauses_data(self, obj):
+        # Os textos por trás das escolhas de `transport_clauses` — o contrato e o
+        # PDF leem daqui, sem precisar saber que a identidade pode ser um id do
+        # cadastro ou o uid de uma cláusula escrita só para este roteiro.
+        from core.clausulas import resolver_clausulas_de_transporte
+        return resolver_clausulas_de_transporte(obj.transport_clauses, obj.clauses.all(), obj.custom_clauses)
+
+    def validate_transport_clauses(self, value):
+        # Só os quatro slots conhecidos, e identidade como TEXTO ou número.
+        from core.clausulas import SLOTS_DE_TRANSPORTE
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('Formato inválido.')
+        return {k: v for k, v in value.items() if k in SLOTS_DE_TRANSPORTE and v not in (None, '')}
+
     def get_clauses_data(self, obj):
         # Cláusulas marcadas (M2M) + as escritas só para este roteiro, numa lista
         # só. A cadastrada cujo texto foi trocado AQUI sai com o texto daqui —
         # uma vez só, e não também como personalizada (ver core/clausulas.py).
         from core.clausulas import resolver_clausulas
-        return resolver_clausulas(obj.clauses.all(), obj.custom_clauses)
+        # As escritas para um slot de transporte ficam de fora: valem para parte
+        # dos contratos, e esta lista vale para todos.
+        condicionais = [v for v in (obj.transport_clauses or {}).values() if isinstance(v, str)]
+        return resolver_clausulas(obj.clauses.all(), obj.custom_clauses, condicionais)
 
     class Meta:
         model  = Itinerary
         fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
                   'has_voo', 'has_barco', 'has_terrestre', 'has_trem',
                   'clauses', 'custom_clauses', 'clauses_data',
+                  'transport_clauses', 'transport_clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
                   'base_currency',
                   'accommodation_lines',

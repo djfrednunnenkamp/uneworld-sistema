@@ -127,6 +127,20 @@ class Itinerary(models.Model):
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
     custom_clauses = models.JSONField('Cláusulas personalizadas', default=list, blank=True)
+    # CLÁUSULA QUE DEPENDE DO TRANSPORTE — e da escolha de cada passageiro.
+    #
+    # O mesmo roteiro é vendido com e sem o transporte: quem compra o aéreo junto
+    # e quem chega por conta própria assinam contratos com regras diferentes
+    # (bagagem, remarcação, no-show do voo x apresentar-se no destino). Como as
+    # duas versões existem ao mesmo tempo, elas não cabem na lista de cláusulas
+    # marcadas — que vale para todos.
+    #
+    # Guardado como {slot: identidade}, com os slots 'aereo_com', 'aereo_sem',
+    # 'rodoviario_com' e 'rodoviario_sem'. A identidade é a MESMA convenção do
+    # vínculo de cláusula do opcional: número = cláusula do cadastro
+    # (ContractClause), 'c_xxxx' = cláusula escrita só para este roteiro (vive em
+    # custom_clauses). Slot ausente/vazio = sem cláusula própria naquele caso.
+    transport_clauses = models.JSONField('Cláusulas por transporte', default=dict, blank=True)
     # Sugestão de pagamento (SNAPSHOT/cópia): {name, down_payment_percent,
     # installments_count, payment_method, first_due_days, interval_days}. Vem de um
     # Modelo de pagamento das Configurações ou é criada do zero aqui. O contrato lê
