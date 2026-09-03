@@ -119,3 +119,63 @@ class OpcionaisDoContratoTest(TestCase):
         self.assertEqual(Decimal(rev['optionals_total_usd']), Decimal('500.00'))
         self.assertEqual(Decimal(rev['total_usd']), Decimal(d['total_usd']))
         self.assertEqual(rev['optionals'][0]['passengers'], ['Fred', 'Maria'])
+
+
+class ValorDoOpcionalPrecisaDePermissaoTest(TestCase):
+    """O valor de um opcional vem do roteiro; mexer nele é permissão à parte.
+
+    Sem `contracts_optionals_price`, quem edita o contrato continua escolhendo
+    QUEM leva — mas o valor gravado é mantido. É o mesmo desenho das cláusulas
+    personalizadas: o campo não vem, em vez de o servidor recusar o contrato
+    inteiro por causa de um número que a tela nem deixou digitar.
+    """
+    def setUp(self):
+        self.ag = Agency.objects.create(name='Agência Y')
+        self.p1 = Passenger.objects.create(full_name='Fred')
+        self.dono = self._usuario('dono', preco=True)
+        self.vendedor = self._usuario('vend', preco=False)
+        self.client = APIClient()
+        self.client.force_authenticate(self.dono)
+        r = self.client.post('/api/contracts/', {
+            'agency': self.ag.id, 'contratante': self.p1.id, 'package_name': 'P',
+            'base_currency': 'USD', 'exchange_rate': '5.00',
+            'optionals': [{'optional_id': 'i1', 'name': 'Balão',
+                           'unit_value_usd': '250.00', 'passengers': [self.p1.id]}],
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.cid = r.data['id']
+
+    def _usuario(self, nome, preco):
+        u = User.objects.create_user(nome, f'{nome}@x.com', 'pw12345678')
+        p, _ = UserPermissions.objects.get_or_create(user=u)
+        p.contracts_view = True; p.contracts_edit = True
+        p.contracts_optionals_price = preco
+        p.save()
+        return u
+
+    def test_sem_permissao_o_valor_gravado_e_mantido(self):
+        self.client.force_authenticate(self.vendedor)
+        r = self.client.patch(f'/api/contracts/{self.cid}/', {'optionals': [
+            {'optional_id': 'i1', 'name': 'Balão', 'unit_value_usd': '10.00', 'passengers': [self.p1.id]},
+        ]}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Decimal(r.data['optionals'][0]['unit_value_usd']), Decimal('250.00'))
+
+    def test_sem_permissao_ainda_se_escolhe_quem_leva(self):
+        p2 = Passenger.objects.create(full_name='Maria')
+        self.client.force_authenticate(self.vendedor)
+        r = self.client.patch(f'/api/contracts/{self.cid}/', {'optionals': [
+            {'optional_id': 'i1', 'name': 'Balão', 'unit_value_usd': '250.00',
+             'passengers': [self.p1.id, p2.id]},
+        ]}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(len(r.data['optionals'][0]['passengers']), 2)
+        self.assertEqual(Decimal(r.data['total_usd']), Decimal('500.00'))
+
+    def test_com_permissao_o_valor_muda(self):
+        self.client.force_authenticate(self.dono)
+        r = self.client.patch(f'/api/contracts/{self.cid}/', {'optionals': [
+            {'optional_id': 'i1', 'name': 'Balão', 'unit_value_usd': '300.00', 'passengers': [self.p1.id]},
+        ]}, format='json')
+        self.assertEqual(Decimal(r.data['optionals'][0]['unit_value_usd']), Decimal('300.00'))
+        self.assertEqual(Decimal(r.data['total_usd']), Decimal('300.00'))

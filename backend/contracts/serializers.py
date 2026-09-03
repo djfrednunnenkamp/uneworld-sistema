@@ -809,6 +809,20 @@ class ContractSerializer(serializers.ModelSerializer):
             ag = validated_data.get('agency')
             if not (ag and ag.id in _scope):
                 validated_data.pop('agency', None)
+        # O VALOR de um opcional só muda para quem tem `contracts_optionals_price`.
+        # Sem a permissão, quem edita escolhe QUEM leva — o valor gravado é
+        # mantido (o do roteiro, congelado na venda). Vale para o que já existe
+        # no contrato: um opcional novo entra com o valor que a tela mandou, que
+        # é o do roteiro (o campo nasce travado para quem não pode mexer).
+        if optionals is not None:
+            request = self.context.get('request')
+            user = getattr(request, 'user', None) if request else None
+            if not (user and has_any_perm(user, 'contracts_optionals_price')):
+                gravados = {o.optional_id: o.unit_value_usd for o in instance.optionals.all() if o.optional_id}
+                for row in optionals:
+                    antigo = gravados.get(row.get('optional_id') or '')
+                    if antigo is not None:
+                        row['unit_value_usd'] = antigo
         # Cláusulas personalizadas só podem ser alteradas por quem tem a permissão.
         if 'custom_clauses' in validated_data:
             request = self.context.get('request')
