@@ -20,10 +20,27 @@ ALLOWED_TAGS = [
     'mark',
 ]
 
+# Atributos de DADO da nossa marcação. Eles não executam nada — quem lê é o
+# JavaScript do sistema —, mas são a IDENTIDADE do que está escrito:
+#
+#   data-id   item de lista (Incluso/Não incluso/Opcionais)
+#   data-qtd  quantidade do item ("2× Almoço")
+#   data-pos  onde o item do template entra (topo/rodapé)
+#   data-tpl  veio do template — é o que permite reaplicar sem apagar o do roteiro
+#   data-cls  cláusulas de contrato presas ao opcional
+#   data-inc  trecho do Roteiro Dia a Dia anexado a um item da lista
+#
+# Sem eles na lista, salvar o roteiro APAGAVA em silêncio tudo isso: o item
+# perdia o id (e os trechos do Dia a Dia viravam texto azul que não desvincula),
+# a quantidade voltava a 1, o item do template deixava de ser reconhecido como
+# tal e as cláusulas do opcional sumiam. O bleach remove todo atributo fora da
+# lista, então era preciso dizer o nome de cada um.
+DATA_ATTRS = ['data-id', 'data-qtd', 'data-pos', 'data-tpl', 'data-cls', 'data-inc']
+
 # Atributos mínimos. Sem 'on*' (handlers). O 'style' entra filtrado pelo
 # EstiloSeguro — cor e fundo, nada mais.
 ALLOWED_ATTRS = {
-    '*': ['class', 'style'],
+    '*': ['class', 'style', *DATA_ATTRS],
     'a': ['href', 'title'],
 }
 

@@ -92,3 +92,33 @@ class EstiloDoTextoTest(SimpleTestCase):
     def test_margem_estranha_cai(self):
         for mau in ('auto', 'calc(100% - 2px)', '0 0 0 url(x)'):
             self.assertNotIn('margin', sanitize_html(f'<p style="margin: {mau}">x</p>'))
+
+
+class MarcacaoDeDadosTest(SimpleTestCase):
+    """Os `data-*` da nossa marcação SOBREVIVEM à limpeza.
+
+    Eles não executam nada — quem os lê é o JavaScript do sistema —, mas são a
+    identidade do que está escrito. Sem eles na allowlist, salvar o roteiro
+    apagava em silêncio o id do item da lista (e com ele os trechos anexados no
+    Roteiro Dia a Dia), a quantidade, a posição do item do template e as
+    cláusulas presas ao opcional.
+    """
+    def test_a_lista_mantem_id_quantidade_posicao_template_e_clausulas(self):
+        html = ('<ul><li data-id="i7" data-qtd="2" data-pos="rodape" data-tpl="1" '
+                'data-cls="3,c_ab12">Almoço</li></ul>')
+        self.assertEqual(sanitize_html(html), html)
+
+    def test_o_trecho_anexado_do_dia_a_dia_mantem_o_vinculo(self):
+        html = '<p>Vagas <span class="inc-link" data-inc="i7">limitadas</span>.</p>'
+        self.assertEqual(sanitize_html(html), html)
+
+    def test_atributo_de_dado_desconhecido_continua_saindo(self):
+        # A lista é fechada: `data-*` novo entra aqui de propósito, não por acaso.
+        self.assertEqual(sanitize_html('<p data-qualquer="1">oi</p>'), '<p>oi</p>')
+
+    def test_a_limpeza_de_verdade_continua_valendo(self):
+        sujo = '<p onclick="x()"><a href="javascript:alert(1)">t</a><script>x()</script></p>'
+        limpo = sanitize_html(sujo)
+        self.assertNotIn('onclick', limpo)
+        self.assertNotIn('javascript:', limpo)
+        self.assertNotIn('<script', limpo)
