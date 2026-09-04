@@ -476,3 +476,76 @@ class FichaDeUmDocumentoTest(TestCase):
         AgencyMember.objects.create(agency=outra, user=u)
         c = APIClient(); c.force_authenticate(u)
         self.assertIn(c.get(f'/api/passengers/documents/{self.doc.id}/').status_code, (403, 404))
+
+
+class PortaPublicaAguentaAbusoTest(TestCase):
+    """O que um endereço em mãos erradas NÃO consegue fazer.
+
+    O link é a autorização — então tudo o que ele permite tem que ser pouco, e
+    tudo o que ele nega tem que negar igual.
+    """
+
+    def setUp(self):
+        cache.clear()   # ver o comentário em PedidoDeDocumentoTest.setUp
+        u = User.objects.create_user('op7', 'op7@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        CustomDocType.objects.create(key='passport', label='Passaporte')
+        self.pax = Passenger.objects.create(full_name='Iracema Silva', first_name='Iracema',
+                                            birth_date=date(1990, 5, 5))
+        self.pedido = DocumentRequest.objects.create(
+            passenger=self.pax, doc_types=['passport'], created_by=u, token=secrets.token_urlsafe(32),
+            expires_at=timezone.now() + timedelta(hours=48), requires_birth_date=True,
+        )
+        self.anon = APIClient()
+
+    def test_o_que_sai_pela_porta_publica_nao_fica_em_cache(self):
+        """Um proxy no meio, o cache do navegador ou o botão "voltar" guardariam
+        o nome do passageiro — e o link costuma ser aberto em telefone e
+        computador emprestados."""
+        r = self.anon.get(f'/api/passengers/doc/{self.pedido.token}/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('no-store', r['Cache-Control'])
+        r = self.anon.post(f'/api/passengers/doc/{self.pedido.token}/verificar/',
+                           {'birth_date': '1990-05-05'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('no-store', r['Cache-Control'])
+
+    def test_queimado_nao_abre_nem_com_a_data_certa(self):
+        """O limite duro é por PEDIDO: depois de cinco erros, acertar não vale
+        mais — senão bastaria persistir."""
+        for _ in range(DocumentRequest.ERROS_ATE_QUEIMAR):
+            self.anon.post(f'/api/passengers/doc/{self.pedido.token}/verificar/',
+                           {'birth_date': '1900-01-01'}, format='json')
+        r = self.anon.post(f'/api/passengers/doc/{self.pedido.token}/verificar/',
+                           {'birth_date': '1990-05-05'}, format='json')
+        self.assertEqual(r.status_code, 404)
+        # E a porta inteira fecha junto, não só a verificação.
+        self.assertEqual(self.anon.get(f'/api/passengers/doc/{self.pedido.token}/').status_code, 404)
+
+    def test_a_data_errada_conta_erro_em_qualquer_formato(self):
+        """Mandar '05/05/1990', vazio ou lixo não é uma tentativa de graça."""
+        for valor in ('05/05/1990', '', 'x', None, '1990-05-06'):
+            self.anon.post(f'/api/passengers/doc/{self.pedido.token}/verificar/',
+                           {'birth_date': valor}, format='json')
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.failed_checks, 5)
+        self.assertTrue(self.pedido.queimado)
+
+    def test_o_token_de_um_pedido_nao_abre_o_de_outro_passageiro(self):
+        outro = Passenger.objects.create(full_name='Outro', birth_date=date(1990, 5, 5))
+        p2 = DocumentRequest.objects.create(
+            passenger=outro, doc_types=['passport'], token=secrets.token_urlsafe(32),
+            expires_at=timezone.now() + timedelta(hours=48), requires_birth_date=True)
+        # Acertar a data do OUTRO não diz nada sobre este pedido: cada endereço
+        # responde só pelo passageiro dele.
+        r = self.anon.post(f'/api/passengers/doc/{p2.token}/verificar/',
+                           {'birth_date': '1990-05-05'}, format='json')
+        self.assertEqual(r.json()['first_name'], 'Outro')
+
+    def test_nada_de_sessao_e_nada_de_cookie_de_login(self):
+        """A porta pública não cria sessão: um link não pode virar um pé dentro
+        do sistema."""
+        r = self.anon.get(f'/api/passengers/doc/{self.pedido.token}/')
+        self.assertNotIn('sessionid', r.cookies)
+        self.assertNotIn('csrftoken', r.cookies)

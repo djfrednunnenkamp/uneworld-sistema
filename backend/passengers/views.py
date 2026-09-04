@@ -1,5 +1,7 @@
 import os
 import re
+import secrets
+from django.db import transaction
 from django.http import FileResponse, Http404
 from django.db.models import Q
 from rest_framework import viewsets, filters, status
@@ -869,15 +871,47 @@ def _pedido_aberto(token):
 def _confere_nascimento(pedido, valor):
     """O segundo fator. Erra cinco vezes e o pedido QUEIMA — o limite duro é por
     pedido, não por IP (um escritório inteiro sai pelo mesmo IP, e quem ataca
-    troca de IP). Mesma regra do desafio de 2FA."""
+    troca de IP). Mesma regra do desafio de 2FA.
+
+    A conferência acontece com a LINHA TRAVADA (`select_for_update`), e não sobre
+    o objeto que já estava em memória. Sem isso o limite não era limite: cem
+    tentativas disparadas ao mesmo tempo liam todas `failed_checks = 0`, passavam
+    todas pela porta e davam cem palpites — a data de nascimento tem umas poucas
+    dezenas de milhares de valores plausíveis, e um punhado de rajadas assim
+    chega lá. Travada, cada palpite espera o anterior e o sexto não acontece.
+
+    A comparação é feita por `compare_digest`: o tempo de resposta não conta
+    quantos dígitos da data estavam certos.
+    """
     if not pedido.requires_birth_date:
         return True
-    from django.db.models import F
     esperado = pedido.passenger.birth_date
-    if valor and esperado and str(valor).strip() == esperado.isoformat():
-        return True
-    DocumentRequest.objects.filter(pk=pedido.pk).update(failed_checks=F('failed_checks') + 1)
-    return False
+    with transaction.atomic():
+        travado = (DocumentRequest.objects.select_for_update()
+                   .select_related('passenger').filter(pk=pedido.pk).first())
+        # Queimou (ou fechou) enquanto esta tentativa esperava a vez: 404, como
+        # tudo o que nega nesta porta.
+        if travado is None or not travado.aberto:
+            raise Http404
+        ok = bool(valor and esperado
+                  and secrets.compare_digest(str(valor).strip(), esperado.isoformat()))
+        if not ok:
+            travado.failed_checks += 1
+            travado.save(update_fields=['failed_checks'])
+        return ok
+
+
+def _sem_cache(resposta):
+    """Nada que sai pela porta pública fica guardado.
+
+    As respostas carregam o primeiro nome do passageiro e o que ele ainda deve
+    mandar. Um proxy no meio do caminho, o cache do navegador ou o botão
+    "voltar" guardariam isso — inclusive num computador emprestado, que é
+    exatamente onde o cliente costuma abrir o link. Mesma regra do link público
+    do Drive."""
+    resposta['Cache-Control'] = 'private, no-store, max-age=0'
+    resposta['Pragma'] = 'no-cache'
+    return resposta
 
 
 @api_view(['GET'])
@@ -893,7 +927,7 @@ def doc_request_info(request, token):
     pedido = _pedido_aberto(token)
     DocumentRequest.objects.filter(pk=pedido.pk).update(opens=F('opens') + 1)
     faltando = pedido.faltando()
-    return Response({
+    return _sem_cache(Response({
         # O que ainda falta, na ordem em que a agência pediu — é essa lista que
         # a página percorre, um documento por vez.
         'pendentes': [{'key': t, 'label': rotulo_do_tipo(t)} for t in faltando],
@@ -901,7 +935,7 @@ def doc_request_info(request, token):
         'recebidos': len(pedido.doc_types or []) - len(faltando),
         'needs_birth_date': pedido.requires_birth_date,
         'expires_at': pedido.expires_at,
-    })
+    }))
 
 
 @api_view(['POST'])
@@ -925,11 +959,11 @@ def doc_request_verify(request, token):
                  'options': [o.value for o in f.options.all()], 'required': f.required}
                 for f in CustomDocField.objects.filter(doc_type__key=tipo)
                                                  .prefetch_related('options').order_by('order', 'id')]
-    return Response({
+    return _sem_cache(Response({
         'first_name': (pedido.passenger.first_name or pedido.passenger.full_name or '').split(' ')[0],
         'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'fields': campos_de(t)}
                       for t in pedido.faltando()],
-    })
+    }))
 
 
 @api_view(['GET'])
@@ -962,7 +996,7 @@ def doc_request_lugares(request, token):
                  for c in ConfigCity.objects.filter(state_id=int(ident)).order_by('name')]
     else:
         raise Http404
-    return Response(dados)
+    return _sem_cache(Response(dados))
 
 
 @api_view(['POST'])
@@ -994,6 +1028,8 @@ def doc_request_submit(request, token):
         tipo = pendentes[0]          # pedido de um documento só: não precisa dizer
     if tipo not in pendentes:
         raise Http404
+    # (a decisão final sobre o tipo é tomada de novo lá embaixo, com a linha
+    #  travada — aqui é só para recusar cedo o que nem devia subir arquivo)
 
     faltando = [k for k in campos_obrigatorios_do_tipo(tipo)
                 if not str(request.data.get(k) or '').strip()]
@@ -1012,16 +1048,25 @@ def doc_request_submit(request, token):
     ser = PassengerDocumentSerializer(data=dados, context={'request': request})
     if not ser.is_valid():
         return Response(ser.errors, status=400)
-    doc = ser.save(passenger=pedido.passenger, origin='cliente', review_status='pending')
-    pedido.documents.add(doc)
 
-    restam = pedido.faltando()
-    if not restam:
-        DocumentRequest.objects.filter(pk=pedido.pk).update(used_at=timezone.now())
+    with transaction.atomic():
+        # Com a linha travada: dois envios simultâneos do MESMO tipo não viram
+        # dois documentos, e o "uso único" não é decidido sobre uma lista que já
+        # mudou. Quem chegou depois recebe 404, como qualquer tipo que não falta.
+        travado = (DocumentRequest.objects.select_for_update()
+                   .select_related('passenger').filter(pk=pedido.pk).first())
+        if travado is None or not travado.aberto or tipo not in travado.faltando():
+            raise Http404
+        doc = ser.save(passenger=travado.passenger, origin='cliente', review_status='pending')
+        travado.documents.add(doc)
+        restam = travado.faltando()
+        if not restam:
+            travado.used_at = timezone.now()
+            travado.save(update_fields=['used_at'])
     from audit.files import log_file_event
     log_file_event('upload', file=doc.file, model_name='PassengerDocument',
                    model_label='Documento (enviado pelo cliente)', object_id=doc.id,
                    object_repr=f'{rotulo_do_tipo(tipo)} — {pedido.passenger}',
                    user=None)
-    return Response({'ok': True, 'faltando': [{'key': t, 'label': rotulo_do_tipo(t)} for t in restam]},
-                    status=201)
+    return _sem_cache(Response({'ok': True, 'faltando': [{'key': t, 'label': rotulo_do_tipo(t)} for t in restam]},
+                               status=201))
