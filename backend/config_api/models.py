@@ -476,6 +476,13 @@ class ConfigCity(models.Model):
     # Apelidos PT normalizados (ex.: 'cidade do mexico' p/ 'Mexico City') — também
     # pesquisados, para achar cidades famosas pelo nome em português.
     aliases    = models.CharField(max_length=255, blank=True, default='', db_index=True)
+    # ONDE A CIDADE FICA. O catálogo nasceu sem coordenada, e o mapa do roteiro
+    # ia buscá-la fora (Nominatim) toda vez que alguém escolhia uma cidade — de
+    # graça, mas com limite por segundo e sujeito à CSP do servidor: passava no
+    # computador de quem desenvolve e falhava calado em produção. Guardada aqui,
+    # a segunda vez (e a de todo mundo) não depende de ninguém.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
 
     def save(self, *args, **kwargs):
         from .textsearch import normalize_text

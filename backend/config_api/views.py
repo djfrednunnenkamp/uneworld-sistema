@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.db.models import Q, Count
-from django.http import StreamingHttpResponse, HttpResponse
+from django.http import StreamingHttpResponse, HttpResponse, Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, status
 from rest_framework.decorators import action, api_view, permission_classes, parser_classes
@@ -1976,7 +1976,8 @@ class CitySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigCity
-        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name', 'country', 'continent']
+        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name', 'country', 'continent',
+                  'latitude', 'longitude']
 
 
 class CityViewSet(viewsets.ModelViewSet):
@@ -2076,6 +2077,36 @@ class CityViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         state = get_object_or_404(ConfigState, pk=self.request.data.get('state_id'))
         serializer.save(state=state)
+
+    @action(detail=True, methods=['post'], url_path='coordenada')
+    def gravar_coordenada(self, request, pk=None):
+        """Guarda ONDE a cidade fica, aprendido de quem já a procurou no mapa.
+
+        O catálogo nasceu sem coordenada; quem monta um roteiro descobre a da
+        cidade ao pôr o ponto no mapa. Guardar aqui faz o próximo roteiro (de
+        qualquer pessoa) não depender mais do serviço de fora — que tem limite
+        por segundo e some quando a CSP do servidor não o libera.
+
+        Só PREENCHE o que está vazio: corrigir uma coordenada errada é mexer no
+        catálogo, e isso é a tela de Configurações, com a permissão dela. Assim
+        qualquer pessoa que monta roteiro pode alimentar o catálogo sem poder
+        estragá-lo.
+        """
+        cidade = self.get_queryset().model.objects.filter(pk=pk).first()
+        if not cidade:
+            raise Http404
+        if cidade.latitude is not None and cidade.longitude is not None:
+            return Response(CitySerializer(cidade).data)
+        try:
+            lat = float(request.data.get('latitude'))
+            lng = float(request.data.get('longitude'))
+        except (TypeError, ValueError):
+            return Response({'error': 'Coordenada inválida.'}, status=400)
+        if not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
+            return Response({'error': 'Coordenada fora do mundo.'}, status=400)
+        cidade.latitude, cidade.longitude = lat, lng
+        cidade.save(update_fields=['latitude', 'longitude'])
+        return Response(CitySerializer(cidade).data)
 
     @action(detail=False, methods=['post'], url_path='import')
     def import_for_state(self, request):

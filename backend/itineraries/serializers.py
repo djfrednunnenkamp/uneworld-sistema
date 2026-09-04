@@ -148,7 +148,10 @@ class CityMiniSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ConfigCity
-        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name']
+        # A coordenada vai junto: é ela que põe a cidade no mapa do roteiro sem
+        # depender do serviço de busca de lugares (ver DestinosTab).
+        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name',
+                  'latitude', 'longitude']
 
 
 class CountryMiniSerializer(serializers.ModelSerializer):
