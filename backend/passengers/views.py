@@ -769,9 +769,15 @@ class DocumentRequestViewSet(viewsets.GenericViewSet):
         from datetime import timedelta
         import secrets
         passenger_id = request.data.get('passenger')
-        doc_type = (request.data.get('doc_type') or '').strip()
-        if not passenger_id or not doc_type:
-            return Response({'error': 'Informe o passageiro e o tipo de documento.'}, status=400)
+        # Um pedido pode levar VÁRIOS documentos (RG + passaporte num link só).
+        # Aceita a lista ou um tipo solto, para quem chama com um só.
+        tipos = request.data.get('doc_types') or ([request.data.get('doc_type')] if request.data.get('doc_type') else [])
+        tipos = [str(t).strip() for t in tipos if str(t or '').strip()]
+        # `dict.fromkeys` tira repetido SEM embaralhar: a ordem é a que a agência
+        # escolheu, e é nela que o cliente vai preenchendo.
+        tipos = list(dict.fromkeys(tipos))
+        if not passenger_id or not tipos:
+            return Response({'error': 'Informe o passageiro e ao menos um tipo de documento.'}, status=400)
         from users_api.permissions import agency_scope_ids
         qs = Passenger.objects.all()
         scope = agency_scope_ids(request.user)
@@ -782,7 +788,7 @@ class DocumentRequestViewSet(viewsets.GenericViewSet):
         except Passenger.DoesNotExist:
             raise Http404
         pedido = DocumentRequest.objects.create(
-            passenger=passenger, doc_type=doc_type,
+            passenger=passenger, doc_types=tipos,
             # Imprevisível e sem relação nenhuma com o passageiro ou com a hora.
             token=secrets.token_urlsafe(32),
             # Sem data de nascimento no cadastro não há segundo fator possível —
@@ -791,9 +797,10 @@ class DocumentRequestViewSet(viewsets.GenericViewSet):
             created_by=request.user,
             expires_at=timezone.now() + timedelta(hours=48),
         )
+        rotulos = ', '.join(rotulo_do_tipo(t) for t in tipos)
         log_event('create', model_name='DocumentRequest', model_label='Pedido de documento',
-                  object_id=pedido.id, object_repr=f'{rotulo_do_tipo(doc_type)} — {passenger}',
-                  changes={'Pedido criado': {'antes': '—', 'depois': 'link enviado ao cliente (48h, uso único)'}},
+                  object_id=pedido.id, object_repr=f'{rotulos} — {passenger}',
+                  changes={'Pedido criado': {'antes': '—', 'depois': f'link enviado ao cliente (48h) · {rotulos}'}},
                   user=request.user)
         return Response(DocumentRequestSerializer(pedido).data, status=201)
 
@@ -810,7 +817,7 @@ class DocumentRequestViewSet(viewsets.GenericViewSet):
             pedido.revoked_at = timezone.now()
             pedido.save(update_fields=['revoked_at'])
             log_event('update', model_name='DocumentRequest', model_label='Pedido de documento',
-                      object_id=pedido.id, object_repr=f'{rotulo_do_tipo(pedido.doc_type)} — {pedido.passenger}',
+                      object_id=pedido.id, object_repr=str(pedido),
                       changes={'Pedido fechado': {'antes': 'aberto', 'depois': 'fechado pela agência'}},
                       user=request.user)
         return Response(DocumentRequestSerializer(pedido).data)
@@ -852,9 +859,13 @@ def doc_request_info(request, token):
     abriu ainda não provou ser ele, e o nome já seria informação demais."""
     pedido = _pedido_aberto(token)
     DocumentRequest.objects.filter(pk=pedido.pk).update(opens=F('opens') + 1)
+    faltando = pedido.faltando()
     return Response({
-        'doc_type': pedido.doc_type,
-        'doc_label': rotulo_do_tipo(pedido.doc_type),
+        # O que ainda falta, na ordem em que a agência pediu — é essa lista que
+        # a página percorre, um documento por vez.
+        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t)} for t in faltando],
+        'total': len(pedido.doc_types or []),
+        'recebidos': len(pedido.doc_types or []) - len(faltando),
         'needs_birth_date': pedido.requires_birth_date,
         'expires_at': pedido.expires_at,
     })
@@ -872,12 +883,13 @@ def doc_request_verify(request, token):
     if not _confere_nascimento(pedido, request.data.get('birth_date')):
         raise Http404
     from config_api.models import CustomDocField
-    campos = CustomDocField.objects.filter(doc_type__key=pedido.doc_type).order_by('order', 'id')
+    def campos_de(tipo):
+        return [{'key': f.key, 'label': f.label, 'type': f.field_type, 'required': f.required}
+                for f in CustomDocField.objects.filter(doc_type__key=tipo).order_by('order', 'id')]
     return Response({
         'first_name': (pedido.passenger.first_name or pedido.passenger.full_name or '').split(' ')[0],
-        'doc_label': rotulo_do_tipo(pedido.doc_type),
-        'fields': [{'key': f.key, 'label': f.label, 'type': f.field_type, 'required': f.required}
-                   for f in campos],
+        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'fields': campos_de(t)}
+                      for t in pedido.faltando()],
     })
 
 
@@ -895,13 +907,23 @@ def doc_request_submit(request, token):
     Os campos obrigatórios do tipo são conferidos AQUI, e não só na tela: quem
     preenche está fora da operadora, e um passaporte sem número entraria calado.
 
-    Uso único: gravado o documento, o endereço fecha."""
+    Uso único quer dizer ATÉ COMPLETAR O PEDIDO: um endereço pode levar o RG e o
+    passaporte, e ele só fecha quando o último chega."""
     from django.utils import timezone
     pedido = _pedido_aberto(token)
     if not _confere_nascimento(pedido, request.data.get('birth_date')):
         raise Http404
 
-    faltando = [k for k in campos_obrigatorios_do_tipo(pedido.doc_type)
+    # QUAL documento está chegando. Só um dos que ainda faltam: mandar duas
+    # vezes o mesmo tipo, ou um tipo que ninguém pediu, não passa por aqui.
+    tipo = (request.data.get('doc_type') or '').strip()
+    pendentes = pedido.faltando()
+    if not tipo and len(pendentes) == 1:
+        tipo = pendentes[0]          # pedido de um documento só: não precisa dizer
+    if tipo not in pendentes:
+        raise Http404
+
+    faltando = [k for k in campos_obrigatorios_do_tipo(tipo)
                 if not str(request.data.get(k) or '').strip()]
     if faltando:
         return Response({'error': 'Preencha todos os campos obrigatórios.', 'fields': faltando}, status=400)
@@ -910,7 +932,7 @@ def doc_request_submit(request, token):
 
     # O arquivo vai junto do resto: é o serializer de sempre que valida os bytes
     # e devolve a imagem re-encodada (sem EXIF nem GPS).
-    dados = {'doc_type': pedido.doc_type, 'file': request.FILES['file']}
+    dados = {'doc_type': tipo, 'file': request.FILES['file']}
     for k in ('doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'):
         v = request.data.get(k)
         if v not in (None, ''):
@@ -919,11 +941,15 @@ def doc_request_submit(request, token):
     if not ser.is_valid():
         return Response(ser.errors, status=400)
     doc = ser.save(passenger=pedido.passenger, origin='cliente', review_status='pending')
+    pedido.documents.add(doc)
 
-    DocumentRequest.objects.filter(pk=pedido.pk).update(used_at=timezone.now(), document=doc)
+    restam = pedido.faltando()
+    if not restam:
+        DocumentRequest.objects.filter(pk=pedido.pk).update(used_at=timezone.now())
     from audit.files import log_file_event
     log_file_event('upload', file=doc.file, model_name='PassengerDocument',
                    model_label='Documento (enviado pelo cliente)', object_id=doc.id,
-                   object_repr=f'{rotulo_do_tipo(pedido.doc_type)} — {pedido.passenger}',
+                   object_repr=f'{rotulo_do_tipo(tipo)} — {pedido.passenger}',
                    user=None)
-    return Response({'ok': True}, status=201)
+    return Response({'ok': True, 'faltando': [{'key': t, 'label': rotulo_do_tipo(t)} for t in restam]},
+                    status=201)

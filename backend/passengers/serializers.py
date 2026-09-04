@@ -268,20 +268,24 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
 class DocumentRequestSerializer(serializers.ModelSerializer):
     """O pedido como a AGÊNCIA o vê. O token vai junto — é ele que vira o
     endereço e o QR na tela de quem pediu."""
-    doc_type_label  = serializers.SerializerMethodField()
+    doc_labels      = serializers.SerializerMethodField()
+    faltando        = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     situacao        = serializers.CharField(read_only=True)
 
     class Meta:
         model  = DocumentRequest
-        fields = ['id', 'passenger', 'doc_type', 'doc_type_label', 'token',
+        fields = ['id', 'passenger', 'doc_types', 'doc_labels', 'faltando', 'token',
                   'requires_birth_date', 'created_by_name', 'created_at', 'expires_at',
-                  'opens', 'used_at', 'revoked_at', 'situacao', 'document']
+                  'opens', 'used_at', 'revoked_at', 'situacao']
         read_only_fields = ['token', 'created_by_name', 'created_at', 'expires_at',
-                            'opens', 'used_at', 'revoked_at', 'situacao', 'document']
+                            'opens', 'used_at', 'revoked_at', 'situacao', 'doc_labels', 'faltando']
 
-    def get_doc_type_label(self, obj):
-        return rotulo_do_tipo(obj.doc_type)
+    def get_doc_labels(self, obj):
+        return [rotulo_do_tipo(t) for t in (obj.doc_types or [])]
+
+    def get_faltando(self, obj):
+        return obj.faltando()
 
     def get_created_by_name(self, obj):
         u = obj.created_by

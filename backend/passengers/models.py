@@ -221,7 +221,10 @@ class DocumentRequest(models.Model):
       pedido existiu, quem o criou e quantas vezes foi aberto.
     """
     passenger  = models.ForeignKey(Passenger, on_delete=models.CASCADE, related_name='document_requests')
-    doc_type   = models.CharField('Documento pedido', max_length=50)
+    # VÁRIOS documentos no mesmo endereço: quem precisa do RG e do passaporte
+    # manda um link só, e o cliente resolve tudo numa sentada. Lista de chaves de
+    # tipo (`CustomDocType.key`), na ordem em que serão pedidos.
+    doc_types  = models.JSONField('Documentos pedidos', default=list)
     token      = models.CharField('Token', max_length=64, unique=True, db_index=True)
     # Falso quando o cadastro não tem data de nascimento: sem ela não há o que
     # conferir, e exigir um dado que não existe travaria o cliente para sempre.
@@ -234,8 +237,8 @@ class DocumentRequest(models.Model):
     failed_checks = models.PositiveIntegerField('Erros na conferência', default=0)
     used_at    = models.DateTimeField('Documento recebido em', null=True, blank=True)
     revoked_at = models.DateTimeField('Fechado em', null=True, blank=True)
-    document   = models.ForeignKey(PassengerDocument, null=True, blank=True, on_delete=models.SET_NULL,
-                                   related_name='+', verbose_name='Documento recebido')
+    documents  = models.ManyToManyField(PassengerDocument, blank=True, related_name='+',
+                                       verbose_name='Documentos recebidos')
 
     ERROS_ATE_QUEIMAR = 5
 
@@ -245,7 +248,14 @@ class DocumentRequest(models.Model):
         verbose_name_plural = 'Pedidos de documento'
 
     def __str__(self):
-        return f'{self.get_doc_type_display() if hasattr(self, "get_doc_type_display") else self.doc_type} — {self.passenger}'
+        return f'{", ".join(self.doc_types or [])} — {self.passenger}'
+
+    def faltando(self):
+        """Os tipos que ainda não chegaram. É o que a página do cliente pede em
+        seguida, e o que decide quando o endereço fecha: uso único quer dizer
+        'até completar o pedido', não 'até o primeiro arquivo'."""
+        recebidos = {d.doc_type for d in self.documents.all()}
+        return [t for t in (self.doc_types or []) if t not in recebidos]
 
     @property
     def queimado(self):
@@ -258,6 +268,8 @@ class DocumentRequest(models.Model):
         from django.utils import timezone
         return (self.revoked_at is None and self.used_at is None
                 and not self.queimado and self.expires_at > timezone.now())
+        # (used_at só é marcado quando o ÚLTIMO documento pedido chega — ver
+        #  `faltando`; até lá o endereço segue aberto para o cliente continuar.)
 
     @property
     def situacao(self):

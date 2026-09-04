@@ -13,7 +13,8 @@ from datetime import date, timedelta
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.core.cache import cache
+from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -31,9 +32,13 @@ def _jpeg():
     return SimpleUploadedFile('passaporte.jpg', buf.getvalue(), content_type='image/jpeg')
 
 
-@override_settings(DEFAULT_THROTTLE_RATES_DISABLED=True)
 class PedidoDeDocumentoTest(TestCase):
     def setUp(self):
+        # O teto por IP é do sistema, não deste teste: os contadores do throttle
+        # vivem no cache e vazariam de um teste para o outro (o segundo veria
+        # 429 sem ter feito nada). O que ESTE arquivo prova é o limite por
+        # PEDIDO — cinco erros queimam —, que é o que protege de verdade.
+        cache.clear()
         self.op = User.objects.create_user('op', 'op@x.com', 'pw12345678')
         self.op.is_superuser = True; self.op.is_staff = True; self.op.save()
         UserPermissions.objects.get_or_create(user=self.op)
@@ -49,9 +54,9 @@ class PedidoDeDocumentoTest(TestCase):
                             ('expiry_date', 'Validade', True), ('issued_by', 'País emissor', True)):
             CustomDocField.objects.create(doc_type=t, key=k, label=lab, required=req)
 
-    def _pedir(self):
+    def _pedir(self, tipos=('passport',)):
         r = self.client.post('/api/passengers/doc-requests/',
-                             {'passenger': self.pax.id, 'doc_type': 'passport'}, format='json')
+                             {'passenger': self.pax.id, 'doc_types': list(tipos)}, format='json')
         self.assertEqual(r.status_code, 201, r.data)
         return r.data
 
@@ -67,7 +72,7 @@ class PedidoDeDocumentoTest(TestCase):
         anon = APIClient()
         r = anon.get(f'/api/passengers/doc/{pedido["token"]}/')
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['doc_label'], 'Passaporte')
+        self.assertEqual([p['label'] for p in r.data['pendentes']], ['Passaporte'])
         self.assertTrue(r.data['needs_birth_date'])
         # A página não conta nada da pessoa antes de ela se identificar.
         self.assertNotIn('first_name', r.data)
@@ -125,7 +130,7 @@ class PedidoDeDocumentoTest(TestCase):
         sem_data = Passenger.objects.create(full_name='Sem Data')
         sem_data.agencies.add(self.ag)
         r = self.client.post('/api/passengers/doc-requests/',
-                             {'passenger': sem_data.id, 'doc_type': 'passport'}, format='json')
+                             {'passenger': sem_data.id, 'doc_types': ['passport']}, format='json')
         self.assertFalse(r.data['requires_birth_date'])
         anon = APIClient()
         self.assertEqual(anon.get(f'/api/passengers/doc/{r.data["token"]}/').status_code, 200)
@@ -185,7 +190,7 @@ class PedidoDeDocumentoTest(TestCase):
         p.passengers_view_full = True; p.save()
         c = APIClient(); c.force_authenticate(vend)
         r = c.post('/api/passengers/doc-requests/',
-                   {'passenger': self.pax.id, 'doc_type': 'passport'}, format='json')
+                   {'passenger': self.pax.id, 'doc_types': ['passport']}, format='json')
         self.assertEqual(r.status_code, 403)
 
     def test_agencia_nao_pede_documento_de_passageiro_de_outra(self):
@@ -199,7 +204,7 @@ class PedidoDeDocumentoTest(TestCase):
         AgencyMember.objects.create(agency=self.ag, user=u)
         c = APIClient(); c.force_authenticate(u)
         r = c.post('/api/passengers/doc-requests/',
-                   {'passenger': alheio.id, 'doc_type': 'passport'}, format='json')
+                   {'passenger': alheio.id, 'doc_types': ['passport']}, format='json')
         self.assertEqual(r.status_code, 404)
 
     def test_fechar_o_pedido_nao_apaga_a_linha(self):
@@ -213,6 +218,7 @@ class PedidoDeDocumentoTest(TestCase):
 class ConferenciaDoQueChegaTest(TestCase):
     """O que o cliente manda não vale sozinho: alguém da agência confere."""
     def setUp(self):
+        cache.clear()
         self.op = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
         self.op.is_superuser = True; self.op.is_staff = True; self.op.save()
         UserPermissions.objects.get_or_create(user=self.op)
@@ -251,3 +257,72 @@ class ConferenciaDoQueChegaTest(TestCase):
         c = APIClient(); c.force_authenticate(u)
         r = c.post(f'/api/passengers/documents/{self.doc.id}/conferir/', {}, format='json')
         self.assertEqual(r.status_code, 403)
+
+
+class UmLinkComVariosDocumentosTest(TestCase):
+    """RG e passaporte no MESMO endereço: o cliente resolve tudo numa sentada.
+
+    Uso único passa a querer dizer "até completar o pedido": o endereço fecha
+    quando o ÚLTIMO documento chega, não no primeiro.
+    """
+    def setUp(self):
+        cache.clear()   # ver o comentário em PedidoDeDocumentoTest.setUp
+        u = User.objects.create_user('op3', 'op3@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client = APIClient(); self.client.force_authenticate(u)
+        self.pax = Passenger.objects.create(full_name='Afonso', first_name='Afonso',
+                                            birth_date=date(1957, 4, 4))
+        for key, label in (('passport', 'Passaporte'), ('rg', 'Identidade')):
+            t = CustomDocType.objects.create(key=key, label=label)
+            CustomDocField.objects.create(doc_type=t, key='doc_number', label='Número', required=True)
+        r = self.client.post('/api/passengers/doc-requests/',
+                             {'passenger': self.pax.id, 'doc_types': ['passport', 'rg']}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.pedido = r.data
+        self.anon = APIClient()
+
+    def _mandar(self, tipo):
+        return self.anon.post(f'/api/passengers/doc/{self.pedido["token"]}/enviar/',
+                              {'birth_date': '1957-04-04', 'doc_type': tipo, 'file': _jpeg(),
+                               'doc_number': 'X1'}, format='multipart')
+
+    def test_a_pagina_recebe_a_lista_do_que_falta(self):
+        r = self.anon.get(f'/api/passengers/doc/{self.pedido["token"]}/')
+        self.assertEqual([p['key'] for p in r.data['pendentes']], ['passport', 'rg'])
+        self.assertEqual(r.data['total'], 2)
+        self.assertEqual(r.data['recebidos'], 0)
+
+    def test_o_endereco_so_fecha_quando_o_ultimo_chega(self):
+        r = self._mandar('passport')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual([p['key'] for p in r.data['faltando']], ['rg'])
+        # Ainda aberto: falta um.
+        self.assertEqual(self.anon.get(f'/api/passengers/doc/{self.pedido["token"]}/').status_code, 200)
+
+        r = self._mandar('rg')
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.data['faltando'], [])
+        # Agora sim: mesmo 404 de um endereço que nunca existiu.
+        self.assertEqual(self.anon.get(f'/api/passengers/doc/{self.pedido["token"]}/').status_code, 404)
+        self.assertEqual(PassengerDocument.objects.filter(passenger=self.pax).count(), 2)
+
+    def test_mandar_duas_vezes_o_mesmo_tipo_nao_passa(self):
+        self._mandar('passport')
+        self.assertEqual(self._mandar('passport').status_code, 404)
+        self.assertEqual(PassengerDocument.objects.count(), 1)
+
+    def test_tipo_que_ninguem_pediu_nao_passa(self):
+        self.assertEqual(self._mandar('cnh').status_code, 404)
+
+    def test_a_verificacao_devolve_os_campos_de_cada_documento(self):
+        r = self.anon.post(f'/api/passengers/doc/{self.pedido["token"]}/verificar/',
+                           {'birth_date': '1957-04-04'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([p['key'] for p in r.data['pendentes']], ['passport', 'rg'])
+        self.assertEqual(r.data['pendentes'][0]['fields'][0]['key'], 'doc_number')
+
+    def test_tipo_repetido_no_pedido_entra_uma_vez_so(self):
+        r = self.client.post('/api/passengers/doc-requests/',
+                             {'passenger': self.pax.id, 'doc_types': ['rg', 'rg', 'passport']}, format='json')
+        self.assertEqual(r.data['doc_types'], ['rg', 'passport'])
