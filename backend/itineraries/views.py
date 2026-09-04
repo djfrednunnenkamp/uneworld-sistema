@@ -1940,13 +1940,29 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='map-points')
     def add_map_point(self, request, pk=None):
-        """POST /api/itineraries/{id}/map-points/ body: {latitude, longitude, title?, description?, color?}."""
+        """POST /api/itineraries/{id}/map-points/ body: {latitude, longitude, title?, description?, color?}.
+
+        Aceita também `city` (id do catálogo) NO LUGAR das coordenadas: é o
+        caminho de quem escolheu uma cidade nos destinos. Quem resolve onde a
+        cidade fica é o servidor — ele guarda a resposta no catálogo e não está
+        sujeito ao limite por navegador nem à CSP da máquina de quem clicou.
+        """
         from django.db.models import Max
         itinerary = self.get_object()
         try:
             lat, lng = self._parse_latlng(request.data)
         except (TypeError, ValueError):
-            return Response({'detail': 'Coordenadas inválidas.'}, status=status.HTTP_400_BAD_REQUEST)
+            cidade_id = request.data.get('city')
+            if not cidade_id:
+                return Response({'detail': 'Coordenadas inválidas.'}, status=status.HTTP_400_BAD_REQUEST)
+            from config_api.models import ConfigCity
+            from core.geocodificacao import coordenada_da_cidade
+            cidade = (ConfigCity.objects.select_related('state__country')
+                      .filter(pk=cidade_id).first())
+            lat, lng = coordenada_da_cidade(cidade)
+            if lat is None:
+                return Response({'detail': 'Não foi possível localizar esta cidade no mapa.'},
+                                status=status.HTTP_400_BAD_REQUEST)
         from core.sanitize import sanitize_html   # descrição é texto rico → anti-XSS
         nxt = (itinerary.map_points.aggregate(m=Max('order'))['m'] or 0) + 1
         pt = ItineraryMapPoint.objects.create(
