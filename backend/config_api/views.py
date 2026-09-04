@@ -673,7 +673,7 @@ class DocTypeSerializer(serializers.ModelSerializer):
     fields = DocFieldSerializer(many=True, read_only=True)
     class Meta:
         model = CustomDocType
-        fields = ['id', 'key', 'label', 'icon', 'color', 'order', 'is_active', 'fields']
+        fields = ['id', 'key', 'label', 'icon', 'color', 'order', 'is_active', 'two_sided', 'fields']
 
 
 class DocTypeViewSet(viewsets.ModelViewSet):

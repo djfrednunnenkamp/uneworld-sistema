@@ -18,7 +18,8 @@ from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
 from .models import Passenger, PassengerDocument, DocumentRequest
 from .serializers import (PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer,
-                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo)
+                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo,
+                          tem_verso)
 from core.search import AccentInsensitiveSearchFilter
 from core.csv_import import ImportError_
 from dashboard.jobs import run_job
@@ -930,7 +931,7 @@ def doc_request_info(request, token):
     return _sem_cache(Response({
         # O que ainda falta, na ordem em que a agência pediu — é essa lista que
         # a página percorre, um documento por vez.
-        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t)} for t in faltando],
+        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'two_sided': tem_verso(t)} for t in faltando],
         'total': len(pedido.doc_types or []),
         'recebidos': len(pedido.doc_types or []) - len(faltando),
         'needs_birth_date': pedido.requires_birth_date,
@@ -961,7 +962,9 @@ def doc_request_verify(request, token):
                                                  .prefetch_related('options').order_by('order', 'id')]
     return _sem_cache(Response({
         'first_name': (pedido.passenger.first_name or pedido.passenger.full_name or '').split(' ')[0],
-        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'fields': campos_de(t)}
+        # `two_sided`: é ele que faz a tela pedir a foto da frente e a do verso.
+        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'fields': campos_de(t),
+                       'two_sided': tem_verso(t)}
                       for t in pedido.faltando()],
     }))
 
@@ -1039,7 +1042,8 @@ def doc_request_submit(request, token):
         return Response({'error': 'Anexe a foto ou o PDF do documento.'}, status=400)
 
     # O arquivo vai junto do resto: é o serializer de sempre que valida os bytes
-    # e devolve a imagem re-encodada (sem EXIF nem GPS).
+    # e devolve a imagem re-encodada (sem EXIF nem GPS). Quando o tipo tem verso,
+    # as duas faces chegam e o serializer as empilha num arquivo só.
     dados = {'doc_type': tipo, 'file': request.FILES['file']}
     for k in ('doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'):
         v = request.data.get(k)

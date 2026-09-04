@@ -33,6 +33,27 @@ class SensitiveFieldsMixin:
         return data
 
 
+def juntar_faces(frente, verso):
+    """Empilha as duas faces num arquivo só (ver core.images).
+
+    Só vale para IMAGEM: um PDF já pode trazer as duas páginas, e recortar
+    página de PDF para colar numa imagem seria trocar um documento legível por
+    um retrato dele. Nesse caso o verso é ignorado — e a tela nem o oferece.
+    """
+    from django.core.files.uploadedfile import InMemoryUploadedFile
+    from core.images import juntar_frente_e_verso, CONTENT_TYPE
+    import io
+    frente.seek(0)
+    if frente.read(4) == b'%PDF':
+        frente.seek(0)
+        return frente
+    frente.seek(0)
+    dados = juntar_frente_e_verso(frente, verso)
+    buf = io.BytesIO(dados)
+    nome = 'documento-frente-e-verso.webp'
+    return InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
+
+
 def nome_do_documento(doc, rotulo_do_tipo_do_doc):
     """Como o documento se chama na tela. Regra única — a lista de documentos do
     passageiro e a listagem geral mostram o MESMO nome."""
@@ -288,6 +309,14 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
         if request and request.FILES.get('file'):
             f = request.FILES['file']
             original_name = f.name
+            verso = request.FILES.get('file_back')
+            if verso is not None:
+                # FRENTE E VERSO viram um arquivo só, aqui — antes de tudo o
+                # mais. Assim o resto do sistema (validação, conferência,
+                # download, PDF) continua lidando com UM documento, que é o que
+                # um RG sempre foi.
+                f = juntar_faces(f, verso)
+                original_name = f.name
             # Imagem volta convertida em WebP; PDF volta como veio. O arquivo
             # gravado é o processado — nunca os bytes originais do cliente.
             f = validate_document_file(f)
@@ -335,6 +364,12 @@ def rotulo_do_tipo(doc_type):
     if t:
         return t.label
     return dict(PassengerDocument.DOC_TYPE_CHOICES).get(doc_type, doc_type or 'Documento')
+
+
+def tem_verso(doc_type):
+    """O tipo é de frente E VERSO? (Configurações › Tipos de documento.)"""
+    from config_api.models import CustomDocType
+    return bool(CustomDocType.objects.filter(key=doc_type, two_sided=True).exists())
 
 
 def campos_obrigatorios_do_tipo(doc_type):

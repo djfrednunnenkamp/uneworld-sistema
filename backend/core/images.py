@@ -314,6 +314,44 @@ class ProcessedImage:
         return base + OUTPUT_EXT
 
 
+def juntar_frente_e_verso(frente, verso) -> bytes:
+    """As duas faces de um documento viram UMA imagem, uma sobre a outra.
+
+    Um RG é um documento só, com dois lados. Guardado como dois arquivos, ele
+    aparece duas vezes na lista, é conferido duas vezes e, na hora de anexar ao
+    processo, alguém esquece metade. Empilhados, viram o que sempre foram: um
+    documento — e quem confere vê os dois lados numa olhada.
+
+    A de baixo é reescalada para a largura da de cima (a foto de trás quase
+    nunca sai no mesmo enquadramento da da frente), e entre elas fica uma linha
+    fina: sem ela, dois documentos claros viram um borrão só.
+
+    Devolve os BYTES em WebP — o mesmo formato de saída de todo o resto, já sem
+    EXIF nem GPS (ver `process_image`).
+    """
+    imgs = []
+    for arquivo in (frente, verso):
+        validate_image(arquivo)
+        arquivo.seek(0)
+        dados = arquivo.read()
+        arquivo.seek(0)
+        imgs.append(normalize_image(decode_image(dados), max_dim=PRESETS['photo']))
+
+    de_cima, de_baixo = imgs
+    largura = de_cima.width
+    if de_baixo.width != largura:
+        altura = max(1, round(de_baixo.height * largura / de_baixo.width))
+        de_baixo = de_baixo.resize((largura, altura), Image.LANCZOS)
+
+    SEPARADOR = 6
+    juntas = Image.new('RGB', (largura, de_cima.height + SEPARADOR + de_baixo.height), (255, 255, 255))
+    juntas.paste(de_cima, (0, 0))
+    juntas.paste(de_baixo, (0, de_cima.height + SEPARADOR))
+    # O empilhamento pode passar do lado máximo — normaliza de novo antes de sair.
+    juntas = normalize_image(juntas, max_dim=PRESETS['photo'])
+    return convert_to_webp(juntas)
+
+
 def process_image(file, *, preset='photo', max_dim=None, quality=None,
                   flatten_bg=None, max_bytes=None) -> ProcessedImage:
     """O pipeline inteiro, de ponta a ponta. É a única porta de entrada que os

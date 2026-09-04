@@ -405,6 +405,11 @@ class CustomDocType(models.Model):
     color     = models.CharField('Cor', max_length=20, default='#475569')
     order     = models.PositiveIntegerField('Ordem', default=0)
     is_active = models.BooleanField('Ativo', default=True)
+    # FRENTE E VERSO: RG e CNH só valem com os dois lados; passaporte e
+    # comprovante de residência, não. Quem sabe disso é o tipo, e não quem está
+    # com o telefone na mão na hora de fotografar — por isso a marca vive aqui,
+    # em Configurações, e a tela de envio apenas obedece.
+    two_sided = models.BooleanField('Frente e verso', default=False)
 
     class Meta:
         ordering = ['order', 'label']
