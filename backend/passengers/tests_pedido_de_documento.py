@@ -435,3 +435,44 @@ class ListagemMostraOQueFaltaConferirTest(TestCase):
         self.client.post(f'/api/passengers/documents/{self.doc.id}/conferir/',
                          {'aprovar': True}, format='json')
         self.assertEqual(self.linhas()['Com pendência']['docs_a_conferir'], [])
+
+
+class FichaDeUmDocumentoTest(TestCase):
+    """A conferência aberta da LISTAGEM só tem o id do documento — a ficha vem
+    por esta porta. Ela existia só como 405 até a listagem precisar dela."""
+
+    def setUp(self):
+        cache.clear()   # ver o comentário em PedidoDeDocumentoTest.setUp
+        self.u = User.objects.create_user('op6', 'op6@x.com', 'pw12345678')
+        self.u.is_superuser = True; self.u.is_staff = True; self.u.save()
+        UserPermissions.objects.get_or_create(user=self.u)
+        CustomDocType.objects.create(key='passport', label='Passaporte')
+        self.ag = Agency.objects.create(name='Agência A')
+        self.pax = Passenger.objects.create(full_name='Iracema')
+        self.pax.agencies.add(self.ag)
+        self.doc = PassengerDocument.objects.create(
+            passenger=self.pax, doc_type='passport', doc_number='AB123', issued_by='Brasil',
+            mime_type='image/webp',
+            file=SimpleUploadedFile('p.webp', b'x', content_type='image/webp'),
+            origin='cliente', review_status='pending')
+        self.client = APIClient(); self.client.force_authenticate(self.u)
+
+    def test_a_ficha_traz_o_que_a_conferencia_mostra(self):
+        r = self.client.get(f'/api/passengers/documents/{self.doc.id}/')
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual(d['doc_number'], 'AB123')
+        self.assertEqual(d['display_name'], 'Passaporte — Brasil')
+        self.assertEqual(d['review_status'], 'pending')
+        self.assertTrue(d['preview_url'])
+
+    def test_documento_de_outra_agencia_nao_abre(self):
+        """O mesmo isolamento do download: por id não se vaza documento alheio."""
+        outra = Agency.objects.create(name='Outra')
+        u = User.objects.create_user('ag2', 'ag2@x.com', 'pw12345678')
+        p, _ = UserPermissions.objects.get_or_create(user=u)
+        p.passengers_view_full = True; p.save()
+        from agencies.models import AgencyMember
+        AgencyMember.objects.create(agency=outra, user=u)
+        c = APIClient(); c.force_authenticate(u)
+        self.assertIn(c.get(f'/api/passengers/documents/{self.doc.id}/').status_code, (403, 404))

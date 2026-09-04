@@ -551,7 +551,24 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             return [RequirePermission('passengers_download_docs')()]
         if self.action in ('partial_update', 'destroy', 'conferir'):
             return [RequirePermission('passengers_edit')()]
+        if self.action == 'retrieve':
+            # Ver UM documento é ver a ficha dele — a mesma porta da lista de
+            # documentos do passageiro (`PassengerViewSet.documents`).
+            return [RequirePermission('passengers_view_full')()]
         return super().get_permissions()
+
+    def retrieve(self, request, pk=None):
+        """A ficha de UM documento.
+
+        A listagem de passageiros abre a conferência direto da linha, e ali não
+        existe a lista de documentos do passageiro — só o id. Sem esta porta, o
+        pop-up ficava girando: o viewset respondia 405 e a tela não tinha o que
+        mostrar."""
+        try:
+            doc = self.get_queryset().get(pk=pk)
+        except PassengerDocument.DoesNotExist:
+            raise Http404
+        return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
 
     def get_queryset(self):
         """Isolamento por agência (A-01): usuário de agência só acessa documentos de
