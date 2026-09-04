@@ -390,3 +390,48 @@ class GeografiaDaPortaPublicaTest(TestCase):
         campo = r.json()['pendentes'][0]['fields'][0]
         self.assertEqual(campo['type'], 'country')
         self.assertEqual(campo['subtype'], 'country_only')
+
+
+class ListagemMostraOQueFaltaConferirTest(TestCase):
+    """Conferir é trabalho de rotina: a listagem de passageiros diz quem tem
+    documento esperando, para não ser preciso abrir cadastro por cadastro."""
+
+    def setUp(self):
+        cache.clear()   # ver o comentário em PedidoDeDocumentoTest.setUp
+        u = User.objects.create_user('op5', 'op5@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client = APIClient(); self.client.force_authenticate(u)
+        CustomDocType.objects.create(key='passport', label='Passaporte')
+        self.com = Passenger.objects.create(full_name='Com pendência')
+        self.sem = Passenger.objects.create(full_name='Sem pendência')
+        self.doc = PassengerDocument.objects.create(
+            passenger=self.com, doc_type='passport', issued_by='Brasil',
+            file=SimpleUploadedFile('p.webp', b'x', content_type='image/webp'),
+            origin='cliente', review_status='pending')
+        # Documento da agência (não passa por conferência) não conta.
+        PassengerDocument.objects.create(
+            passenger=self.sem, doc_type='passport',
+            file=SimpleUploadedFile('q.webp', b'x', content_type='image/webp'))
+
+    def linhas(self):
+        r = self.client.get('/api/passengers/')
+        self.assertEqual(r.status_code, 200)
+        dados = r.json()
+        return {p['full_name']: p for p in (dados.get('results') or dados)}
+
+    def test_a_linha_diz_o_que_espera_conferencia(self):
+        linhas = self.linhas()
+        pendentes = linhas['Com pendência']['docs_a_conferir']
+        self.assertEqual(len(pendentes), 1)
+        self.assertEqual(pendentes[0]['id'], self.doc.id)
+        self.assertEqual(pendentes[0]['doc_type_label'], 'Passaporte')
+        # O mesmo nome que a ficha do passageiro mostra.
+        self.assertEqual(pendentes[0]['display_name'], 'Passaporte — Brasil')
+        # Documento da agência não entra: ele não passa por conferência.
+        self.assertEqual(linhas['Sem pendência']['docs_a_conferir'], [])
+
+    def test_conferido_sai_da_lista(self):
+        self.client.post(f'/api/passengers/documents/{self.doc.id}/conferir/',
+                         {'aprovar': True}, format='json')
+        self.assertEqual(self.linhas()['Com pendência']['docs_a_conferir'], [])

@@ -33,16 +33,57 @@ class SensitiveFieldsMixin:
         return data
 
 
+def nome_do_documento(doc, rotulo_do_tipo_do_doc):
+    """Como o documento se chama na tela. Regra única — a lista de documentos do
+    passageiro e a listagem geral mostram o MESMO nome."""
+    if doc.label:
+        return doc.label
+    # Carteira profissional: mostra "OAB — Nº 12345" em vez do tipo genérico
+    if doc.doc_type == 'prof_card' and doc.doc_number:
+        return f"{doc.doc_number} — {doc.issued_by}" if doc.issued_by else doc.doc_number
+    if doc.issued_by:
+        return f"{rotulo_do_tipo_do_doc} — {doc.issued_by}"
+    return rotulo_do_tipo_do_doc
+
+
 class PassengerListSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
-    agency_names = serializers.SerializerMethodField()
+    agency_names    = serializers.SerializerMethodField()
+    docs_a_conferir = serializers.SerializerMethodField()
 
     class Meta:
         model  = Passenger
         fields = ['id', 'first_name', 'last_name', 'full_name', 'email',
                   'mobile', 'phone1', 'cpf', 'birth_date', 'diet_type',
                   'is_foreign', 'nationality', 'gender', 'is_verified',
-                  'city', 'state', 'status', 'agency_names',
+                  'city', 'state', 'status', 'agency_names', 'docs_a_conferir',
                   'is_deleted', 'deleted_at']
+
+    def get_docs_a_conferir(self, obj):
+        """O que o CLIENTE mandou e ninguém conferiu ainda.
+
+        Vai na listagem — e não só na ficha — porque conferir é trabalho de
+        rotina: quem abre Passageiros de manhã precisa ver de onde partir sem
+        entrar em cadastro por cadastro. Só id, nome e tipo: o suficiente para a
+        coluna, a lista ao passar o mouse e abrir a conferência dali mesmo.
+
+        Para quem não tem nada pendente (a maioria), sai uma lista vazia — o
+        peso na resposta é praticamente zero. O `to_attr` do viewset evita uma
+        consulta por passageiro; sem ele (uso avulso do serializer), cai no
+        filtro direto."""
+        docs = getattr(obj, 'docs_pendentes', None)
+        if docs is None:
+            docs = obj.documents.filter(review_status='pending')
+        rotulos = self.context.setdefault('_rotulos_de_tipo', {})
+        saida = []
+        for d in docs:
+            if d.doc_type not in rotulos:
+                rotulos[d.doc_type] = rotulo_do_tipo(d.doc_type)
+            saida.append({
+                'id': d.id,
+                'doc_type_label': rotulos[d.doc_type],
+                'display_name': nome_do_documento(d, rotulos[d.doc_type]),
+            })
+        return saida
 
     def get_agency_names(self, obj):
         names = []
@@ -240,15 +281,7 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
         return None
 
     def get_display_name(self, obj):
-        if obj.label:
-            return obj.label
-        # Carteira profissional: mostra "OAB — Nº 12345" em vez do tipo genérico
-        if obj.doc_type == 'prof_card' and obj.doc_number:
-            return f"{obj.doc_number} — {obj.issued_by}" if obj.issued_by else obj.doc_number
-        base = self.get_doc_type_label(obj)
-        if obj.issued_by:
-            return f"{base} — {obj.issued_by}"
-        return base
+        return nome_do_documento(obj, self.get_doc_type_label(obj))
 
     def validate(self, attrs):
         request = self.context.get('request')

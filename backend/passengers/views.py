@@ -89,6 +89,18 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         # (e um monte de objetos) por nada.
         if self.action == 'list' and self.request.query_params.get('para') == 'seletor':
             qs = qs.prefetch_related(None).only('id', 'full_name', 'cpf', 'email', 'status', 'created_by', 'is_deleted')
+        elif self.action == 'list':
+            # Os documentos que o cliente mandou e ninguém conferiu vão na
+            # listagem (coluna + filtro). Numa consulta só: sem o prefetch, cada
+            # linha da tabela viraria uma ida ao banco.
+            from django.db.models import Prefetch
+            qs = qs.prefetch_related(Prefetch(
+                'documents',
+                queryset=PassengerDocument.objects.filter(review_status='pending')
+                                                  .only('id', 'passenger_id', 'doc_type', 'label',
+                                                        'doc_number', 'issued_by')
+                                                  .order_by('uploaded_at'),
+                to_attr='docs_pendentes'))
         # Usuário de agência só vê passageiros ligados à(s) própria(s) agência(s).
         scope = agency_scope_ids(self.request.user)
         if scope is not None:
