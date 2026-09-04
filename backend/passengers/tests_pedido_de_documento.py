@@ -1,0 +1,253 @@
+"""A PORTA PELA QUAL O CLIENTE MANDA O DOCUMENTO.
+
+A agência precisa do passaporte e não o tem. Em vez de pedir por WhatsApp, ela
+gera um endereço (ou um QR) que abre uma página só de envio. É a segunda porta
+do sistema aberta a quem não tem conta — e a PRIMEIRA QUE ESCREVE.
+
+Estes testes são o gabarito de segurança dessa porta, no mesmo espírito de
+`drive/tests_public_link.py`: cada um existe porque a falta dele é uma falha
+conhecida.
+"""
+import io
+from datetime import date, timedelta
+
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from agencies.models import Agency
+from config_api.models import CustomDocType, CustomDocField
+from passengers.models import Passenger, PassengerDocument, DocumentRequest
+from users_api.models import UserPermissions
+
+
+def _jpeg():
+    """Um JPEG de verdade — o upload valida pelos BYTES, não pela extensão."""
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new('RGB', (60, 40), (10, 20, 30)).save(buf, format='JPEG')
+    return SimpleUploadedFile('passaporte.jpg', buf.getvalue(), content_type='image/jpeg')
+
+
+@override_settings(DEFAULT_THROTTLE_RATES_DISABLED=True)
+class PedidoDeDocumentoTest(TestCase):
+    def setUp(self):
+        self.op = User.objects.create_user('op', 'op@x.com', 'pw12345678')
+        self.op.is_superuser = True; self.op.is_staff = True; self.op.save()
+        UserPermissions.objects.get_or_create(user=self.op)
+        self.client = APIClient()
+        self.client.force_authenticate(self.op)
+        self.ag = Agency.objects.create(name='Agência A')
+        self.pax = Passenger.objects.create(full_name='Afonso Antonio Dick',
+                                            first_name='Afonso', birth_date=date(1957, 4, 4))
+        self.pax.agencies.add(self.ag)
+        # O tipo e seus campos obrigatórios vivem em Configurações.
+        t = CustomDocType.objects.create(key='passport', label='Passaporte')
+        for k, lab, req in (('doc_number', 'Número', True), ('issued_date', 'Emissão', True),
+                            ('expiry_date', 'Validade', True), ('issued_by', 'País emissor', True)):
+            CustomDocField.objects.create(doc_type=t, key=k, label=lab, required=req)
+
+    def _pedir(self):
+        r = self.client.post('/api/passengers/doc-requests/',
+                             {'passenger': self.pax.id, 'doc_type': 'passport'}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        return r.data
+
+    def _envio(self, **extra):
+        base = {'birth_date': '1957-04-04', 'file': _jpeg(), 'doc_number': 'AB123456',
+                'issued_date': '2020-01-10', 'expiry_date': '2030-01-09', 'issued_by': 'Brasil'}
+        base.update(extra)
+        return base
+
+    # ── O caminho feliz ─────────────────────────────────────────────────────
+    def test_o_cliente_manda_e_o_documento_entra_para_conferencia(self):
+        pedido = self._pedir()
+        anon = APIClient()
+        r = anon.get(f'/api/passengers/doc/{pedido["token"]}/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['doc_label'], 'Passaporte')
+        self.assertTrue(r.data['needs_birth_date'])
+        # A página não conta nada da pessoa antes de ela se identificar.
+        self.assertNotIn('first_name', r.data)
+        self.assertNotIn('passenger', r.data)
+
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/verificar/',
+                      {'birth_date': '1957-04-04'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['first_name'], 'Afonso')
+
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/enviar/', self._envio(), format='multipart')
+        self.assertEqual(r.status_code, 201, r.data)
+        doc = PassengerDocument.objects.get(passenger=self.pax)
+        self.assertEqual(doc.origin, 'cliente')
+        self.assertEqual(doc.review_status, 'pending')   # não vale até alguém conferir
+        self.assertEqual(doc.doc_number, 'AB123456')
+
+    def test_uso_unico_o_endereco_fecha_depois_do_envio(self):
+        pedido = self._pedir()
+        anon = APIClient()
+        anon.post(f'/api/passengers/doc/{pedido["token"]}/enviar/', self._envio(), format='multipart')
+        # Segunda tentativa: o mesmo 404 de um endereço que nunca existiu.
+        r = anon.get(f'/api/passengers/doc/{pedido["token"]}/')
+        self.assertEqual(r.status_code, 404)
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/enviar/', self._envio(), format='multipart')
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(PassengerDocument.objects.filter(passenger=self.pax).count(), 1)
+
+    # ── O segundo fator ─────────────────────────────────────────────────────
+    def test_sem_a_data_de_nascimento_nao_passa(self):
+        pedido = self._pedir()
+        anon = APIClient()
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/verificar/',
+                      {'birth_date': '1980-01-01'}, format='json')
+        self.assertEqual(r.status_code, 404)
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/enviar/',
+                      self._envio(birth_date='1980-01-01'), format='multipart')
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(PassengerDocument.objects.count(), 0)
+
+    def test_cinco_erros_queimam_o_pedido(self):
+        # O limite duro é POR PEDIDO, não por IP: um escritório inteiro sai pelo
+        # mesmo IP, e quem ataca troca de IP.
+        pedido = self._pedir()
+        anon = APIClient()
+        for _ in range(5):
+            anon.post(f'/api/passengers/doc/{pedido["token"]}/verificar/',
+                      {'birth_date': '1900-01-01'}, format='json')
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/verificar/',
+                      {'birth_date': '1957-04-04'}, format='json')   # agora a certa
+        self.assertEqual(r.status_code, 404, 'pedido queimado tem de recusar até a data certa')
+        self.assertEqual(DocumentRequest.objects.get(pk=pedido['id']).situacao, 'queimado')
+
+    def test_cadastro_sem_data_de_nascimento_vale_so_pelo_token(self):
+        sem_data = Passenger.objects.create(full_name='Sem Data')
+        sem_data.agencies.add(self.ag)
+        r = self.client.post('/api/passengers/doc-requests/',
+                             {'passenger': sem_data.id, 'doc_type': 'passport'}, format='json')
+        self.assertFalse(r.data['requires_birth_date'])
+        anon = APIClient()
+        self.assertEqual(anon.get(f'/api/passengers/doc/{r.data["token"]}/').status_code, 200)
+
+    # ── O que nega, nega igual ──────────────────────────────────────────────
+    def test_token_inexistente_expirado_ou_fechado_dao_404(self):
+        anon = APIClient()
+        self.assertEqual(anon.get('/api/passengers/doc/naoexiste/').status_code, 404)
+
+        pedido = DocumentRequest.objects.get(pk=self._pedir()['id'])
+        pedido.expires_at = timezone.now() - timedelta(minutes=1)
+        pedido.save(update_fields=['expires_at'])
+        self.assertEqual(anon.get(f'/api/passengers/doc/{pedido.token}/').status_code, 404)
+
+        outro = DocumentRequest.objects.get(pk=self._pedir()['id'])
+        self.client.post(f'/api/passengers/doc-requests/{outro.id}/revoke/')
+        self.assertEqual(anon.get(f'/api/passengers/doc/{outro.token}/').status_code, 404)
+
+    def test_tokens_sao_imprevisiveis_e_longos(self):
+        tokens = {self._pedir()['token'] for _ in range(5)}
+        self.assertEqual(len(tokens), 5)
+        for t in tokens:
+            self.assertGreaterEqual(len(t), 40)
+
+    # ── O servidor não confia no formulário ─────────────────────────────────
+    def test_campo_obrigatorio_do_tipo_e_conferido_no_servidor(self):
+        # A regra vivia só no front. Com a porta aberta ao cliente, o formulário
+        # que chega é o que ele quiser mandar.
+        pedido = self._pedir()
+        anon = APIClient()
+        r = anon.post(f'/api/passengers/doc/{pedido["token"]}/enviar/',
+                      self._envio(doc_number=''), format='multipart')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('doc_number', r.data['fields'])
+        self.assertEqual(PassengerDocument.objects.count(), 0)
+        # E o pedido continua aberto: erro de preenchimento não queima a porta.
+        self.assertEqual(DocumentRequest.objects.get(pk=pedido['id']).situacao, 'aberto')
+
+    def test_arquivo_e_obrigatorio(self):
+        pedido = self._pedir()
+        envio = self._envio(); envio.pop('file')
+        r = APIClient().post(f'/api/passengers/doc/{pedido["token"]}/enviar/', envio, format='multipart')
+        self.assertEqual(r.status_code, 400)
+
+    def test_arquivo_que_mente_a_extensao_e_recusado(self):
+        pedido = self._pedir()
+        falso = SimpleUploadedFile('foto.jpg', b'<html>oi</html>', content_type='image/jpeg')
+        r = APIClient().post(f'/api/passengers/doc/{pedido["token"]}/enviar/',
+                             self._envio(file=falso), format='multipart')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(PassengerDocument.objects.count(), 0)
+
+    # ── O lado de dentro ────────────────────────────────────────────────────
+    def test_pedir_documento_exige_permissao_de_upload(self):
+        vend = User.objects.create_user('vend', 'v@x.com', 'pw12345678')
+        p, _ = UserPermissions.objects.get_or_create(user=vend)
+        p.passengers_view_full = True; p.save()
+        c = APIClient(); c.force_authenticate(vend)
+        r = c.post('/api/passengers/doc-requests/',
+                   {'passenger': self.pax.id, 'doc_type': 'passport'}, format='json')
+        self.assertEqual(r.status_code, 403)
+
+    def test_agencia_nao_pede_documento_de_passageiro_de_outra(self):
+        outra = Agency.objects.create(name='Agência B')
+        alheio = Passenger.objects.create(full_name='De outra', birth_date=date(1990, 1, 1))
+        alheio.agencies.add(outra)
+        u = User.objects.create_user('ag', 'ag@x.com', 'pw12345678')
+        p, _ = UserPermissions.objects.get_or_create(user=u)
+        p.passengers_upload_docs = True; p.passengers_view_full = True; p.save()
+        from agencies.models import AgencyMember
+        AgencyMember.objects.create(agency=self.ag, user=u)
+        c = APIClient(); c.force_authenticate(u)
+        r = c.post('/api/passengers/doc-requests/',
+                   {'passenger': alheio.id, 'doc_type': 'passport'}, format='json')
+        self.assertEqual(r.status_code, 404)
+
+    def test_fechar_o_pedido_nao_apaga_a_linha(self):
+        pedido = self._pedir()
+        self.client.post(f'/api/passengers/doc-requests/{pedido["id"]}/revoke/')
+        linha = DocumentRequest.objects.get(pk=pedido['id'])
+        self.assertIsNotNone(linha.revoked_at)      # o histórico fica
+        self.assertEqual(linha.situacao, 'fechado')
+
+
+class ConferenciaDoQueChegaTest(TestCase):
+    """O que o cliente manda não vale sozinho: alguém da agência confere."""
+    def setUp(self):
+        self.op = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
+        self.op.is_superuser = True; self.op.is_staff = True; self.op.save()
+        UserPermissions.objects.get_or_create(user=self.op)
+        self.client = APIClient(); self.client.force_authenticate(self.op)
+        self.pax = Passenger.objects.create(full_name='Afonso', birth_date=date(1957, 4, 4))
+        self.doc = PassengerDocument.objects.create(
+            passenger=self.pax, doc_type='passport', file=_jpeg(), original_name='p.jpg',
+            origin='cliente', review_status='pending')
+
+    def test_aprovar_marca_quem_conferiu(self):
+        r = self.client.post(f'/api/passengers/documents/{self.doc.id}/conferir/', {}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.doc.refresh_from_db()
+        self.assertEqual(self.doc.review_status, 'approved')
+        self.assertEqual(self.doc.reviewed_by, self.op)
+        self.assertIsNotNone(self.doc.reviewed_at)
+
+    def test_recusar_guarda_o_motivo(self):
+        r = self.client.post(f'/api/passengers/documents/{self.doc.id}/conferir/',
+                             {'aprovar': False, 'motivo': 'Foto ilegível'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.doc.refresh_from_db()
+        self.assertEqual(self.doc.review_status, 'rejected')
+        self.assertEqual(self.doc.review_note, 'Foto ilegível')
+
+    def test_documento_da_agencia_nao_passa_por_conferencia(self):
+        doc = PassengerDocument.objects.create(passenger=self.pax, doc_type='rg', file=_jpeg(),
+                                               original_name='r.jpg')
+        r = self.client.post(f'/api/passengers/documents/{doc.id}/conferir/', {}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_conferir_exige_permissao_de_edicao(self):
+        u = User.objects.create_user('leitor', 'l@x.com', 'pw12345678')
+        p, _ = UserPermissions.objects.get_or_create(user=u)
+        p.passengers_view_full = True; p.save()
+        c = APIClient(); c.force_authenticate(u)
+        r = c.post(f'/api/passengers/documents/{self.doc.id}/conferir/', {}, format='json')
+        self.assertEqual(r.status_code, 403)

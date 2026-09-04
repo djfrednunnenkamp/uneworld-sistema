@@ -2,7 +2,7 @@ from rest_framework import serializers
 from agencies.models import Agency
 from config_api.models import ConfigSpecialNeed
 from users_api.permissions import has_any_perm
-from .models import Passenger, PassengerDocument
+from .models import Passenger, PassengerDocument, DocumentRequest
 from .validators import validate_document_file
 
 
@@ -185,6 +185,7 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
 
 
 class PassengerDocumentSerializer(serializers.ModelSerializer):
+    reviewed_by_name = serializers.SerializerMethodField()
     download_url  = serializers.SerializerMethodField()
     preview_url   = serializers.SerializerMethodField()
     doc_type_label = serializers.SerializerMethodField()
@@ -199,9 +200,17 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             'file',
             'original_name', 'file_size', 'mime_type', 'notes',
             'uploaded_at', 'download_url', 'preview_url',
+            # De onde veio e em que pé está a conferência (o que o cliente manda
+            # entra como 'pending' e não vale até alguém olhar).
+            'origin', 'review_status', 'review_note', 'reviewed_at', 'reviewed_by_name',
         ]
-        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at']
+        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at',
+                            'origin', 'review_status', 'reviewed_at', 'reviewed_by_name']
         extra_kwargs = {'file': {'write_only': True}}  # não expõe o caminho do arquivo na API
+
+    def get_reviewed_by_name(self, obj):
+        u = obj.reviewed_by
+        return (u.get_full_name() or u.username) if u else ''
 
     # Mapa de fallback para tipos hardcoded (caso CustomDocType ainda não esteja populado)
     _LABEL_FALLBACK = {
@@ -254,3 +263,55 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             attrs['file_size']     = f.size
             attrs['mime_type']     = f.content_type or ''
         return attrs
+
+
+class DocumentRequestSerializer(serializers.ModelSerializer):
+    """O pedido como a AGÊNCIA o vê. O token vai junto — é ele que vira o
+    endereço e o QR na tela de quem pediu."""
+    doc_type_label  = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+    situacao        = serializers.CharField(read_only=True)
+
+    class Meta:
+        model  = DocumentRequest
+        fields = ['id', 'passenger', 'doc_type', 'doc_type_label', 'token',
+                  'requires_birth_date', 'created_by_name', 'created_at', 'expires_at',
+                  'opens', 'used_at', 'revoked_at', 'situacao', 'document']
+        read_only_fields = ['token', 'created_by_name', 'created_at', 'expires_at',
+                            'opens', 'used_at', 'revoked_at', 'situacao', 'document']
+
+    def get_doc_type_label(self, obj):
+        return rotulo_do_tipo(obj.doc_type)
+
+    def get_created_by_name(self, obj):
+        u = obj.created_by
+        return (u.get_full_name() or u.username) if u else ''
+
+
+def rotulo_do_tipo(doc_type):
+    """O nome do tipo de documento como a pessoa o conhece.
+
+    A lista viva é `CustomDocType` (Configurações); os pares antigos do model
+    são a rede de segurança para quem ainda não semeou o cadastro."""
+    from config_api.models import CustomDocType
+    t = CustomDocType.objects.filter(key=doc_type).first()
+    if t:
+        return t.label
+    return dict(PassengerDocument.DOC_TYPE_CHOICES).get(doc_type, doc_type or 'Documento')
+
+
+def campos_obrigatorios_do_tipo(doc_type):
+    """Os campos que o tipo exige — a MESMA regra que a tela da agência aplica
+    (CustomDocField.required), agora também no servidor.
+
+    Ela vivia só no front, e isso bastava enquanto quem preenchia era a equipe.
+    Com a porta aberta ao cliente, o formulário que chega é o que ele quiser
+    mandar: sem esta lista, um passaporte entraria sem número e sem validade —
+    e ninguém descobre isso até o dia do embarque.
+
+    Só as chaves que o cadastro realmente guarda entram (o resto o sistema já
+    descarta ao gravar)."""
+    from config_api.models import CustomDocField
+    GRAVADAS = {'doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'}
+    return [f.key for f in CustomDocField.objects.filter(doc_type__key=doc_type, required=True)
+            if f.key in GRAVADAS]

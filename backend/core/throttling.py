@@ -65,3 +65,18 @@ class InviteRateThrottle(_IPScopedThrottle):
 
 class WebhookRateThrottle(_IPScopedThrottle):
     scope = 'webhook'
+
+
+class DocRequestRateThrottle(_IPScopedThrottle):
+    """Abrir e conferir um pedido de documento (a porta pública do cliente).
+
+    O limite duro NÃO é este: cinco erros na data de nascimento queimam o
+    pedido, como no desafio de 2FA. Este teto por IP existe para o barulho —
+    varredura de tokens ao acaso."""
+    scope = 'doc_request'
+
+
+class DocRequestSubmitRateThrottle(_IPScopedThrottle):
+    """Enviar o arquivo. Poucas por hora: o pedido é de uso único, então mais
+    de um envio por IP já é sinal de que algo está errado."""
+    scope = 'doc_request_submit'

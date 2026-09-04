@@ -3,16 +3,20 @@ import re
 from django.http import FileResponse, Http404
 from django.db.models import Q
 from rest_framework import viewsets, filters, status
-from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from django.db.models import F
+from rest_framework.decorators import (action, api_view, authentication_classes,
+                                       permission_classes, parser_classes, throttle_classes)
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from core.throttling import DocRequestRateThrottle, DocRequestSubmitRateThrottle
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 from core.pagination import StandardResultsPagination
 from core.soft_delete import SoftDeleteViewSetMixin
 from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
-from .models import Passenger, PassengerDocument
-from .serializers import PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer
+from .models import Passenger, PassengerDocument, DocumentRequest
+from .serializers import (PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer,
+                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo)
 from core.search import AccentInsensitiveSearchFilter
 from core.csv_import import ImportError_
 from dashboard.jobs import run_job
@@ -533,7 +537,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
     def get_permissions(self):
         if self.action in ('preview', 'download'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('partial_update', 'destroy'):
+        if self.action in ('partial_update', 'destroy', 'conferir'):
             return [RequirePermission('passengers_edit')()]
         return super().get_permissions()
 
@@ -561,6 +565,35 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             serializer.save()
             return Response(serializer.data)
         return Response(serializer.errors, status=400)
+
+    @action(detail=True, methods=['post'])
+    def conferir(self, request, pk=None):
+        """A agência olhou a foto e os dados e diz se valem.
+
+        O que o cliente manda entra 'pending' — foto ilegível e número digitado
+        errado são o caso comum, e descobrir isso no balcão do aeroporto é
+        tarde. `aprovar=false` recusa, com motivo, e o documento fica à vista
+        para alguém pedir de novo."""
+        from django.utils import timezone
+        try:
+            doc = self.get_queryset().get(pk=pk)
+        except PassengerDocument.DoesNotExist:
+            raise Http404
+        if doc.review_status not in ('pending', 'rejected', 'approved'):
+            return Response({'error': 'Este documento não passa por conferência.'}, status=400)
+        aprovar = request.data.get('aprovar', True)
+        aprovar = aprovar if isinstance(aprovar, bool) else str(aprovar).lower() not in ('false', '0')
+        antes = doc.review_status
+        doc.review_status = 'approved' if aprovar else 'rejected'
+        doc.review_note = '' if aprovar else (request.data.get('motivo') or '')[:300]
+        doc.reviewed_by = request.user
+        doc.reviewed_at = timezone.now()
+        doc.save(update_fields=['review_status', 'review_note', 'reviewed_by', 'reviewed_at'])
+        log_event('update', model_name='PassengerDocument', model_label='Documento',
+                  object_id=doc.id, object_repr=str(doc),
+                  changes={'Conferência': {'antes': antes or '—', 'depois': doc.review_status}},
+                  user=request.user)
+        return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
 
     def destroy(self, request, pk=None):
         try:
@@ -686,3 +719,211 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             ip_address=get_current_ip(),
         )
         return response
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  PEDIR O DOCUMENTO AO CLIENTE
+#
+#  A agência precisa do passaporte e não o tem. Em vez de pedir por WhatsApp e
+#  receber uma foto tremida por e-mail, ela gera um endereço (ou um QR, para o
+#  cliente ler com o próprio celular) que abre UMA página: a foto enquadrada, os
+#  campos do documento, e pronto.
+#
+#  É a segunda porta do sistema aberta a quem não tem conta — e a primeira que
+#  ESCREVE. Vale a doutrina inteira do link público do Drive (ver o guia), mais
+#  o que só a escrita exige: segundo fator, uso único, prazo curto, o pedido que
+#  se queima ao ser adivinhado e a validação dos campos NO SERVIDOR, porque quem
+#  preenche está fora da operadora.
+# ═══════════════════════════════════════════════════════════════════════════
+
+class DocumentRequestViewSet(viewsets.GenericViewSet):
+    """O lado da AGÊNCIA: pedir, acompanhar e fechar."""
+    serializer_class = DocumentRequestSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        # Pedir um documento é a mesma autoridade de anexá-lo.
+        if self.action in ('create', 'revoke'):
+            return [RequirePermission('passengers_upload_docs')()]
+        return [RequirePermission('passengers_view_full')()]
+
+    def get_queryset(self):
+        """Mesmo isolamento por agência dos documentos: um pedido revela nome e
+        data de nascimento de quem não é da sua agência."""
+        from users_api.permissions import agency_scope_ids
+        qs = DocumentRequest.objects.select_related('passenger', 'created_by')
+        scope = agency_scope_ids(self.request.user)
+        if scope is not None:
+            qs = qs.filter(passenger__agencies__in=scope).distinct()
+        return qs
+
+    def list(self, request):
+        qs = self.get_queryset()
+        passenger = request.query_params.get('passenger')
+        if passenger:
+            qs = qs.filter(passenger_id=passenger)
+        return Response(DocumentRequestSerializer(qs[:50], many=True).data)
+
+    def create(self, request):
+        from django.utils import timezone
+        from datetime import timedelta
+        import secrets
+        passenger_id = request.data.get('passenger')
+        doc_type = (request.data.get('doc_type') or '').strip()
+        if not passenger_id or not doc_type:
+            return Response({'error': 'Informe o passageiro e o tipo de documento.'}, status=400)
+        from users_api.permissions import agency_scope_ids
+        qs = Passenger.objects.all()
+        scope = agency_scope_ids(request.user)
+        if scope is not None:
+            qs = qs.filter(agencies__in=scope).distinct()
+        try:
+            passenger = qs.get(pk=passenger_id)
+        except Passenger.DoesNotExist:
+            raise Http404
+        pedido = DocumentRequest.objects.create(
+            passenger=passenger, doc_type=doc_type,
+            # Imprevisível e sem relação nenhuma com o passageiro ou com a hora.
+            token=secrets.token_urlsafe(32),
+            # Sem data de nascimento no cadastro não há segundo fator possível —
+            # a tela avisa, e o link vale só pelo token.
+            requires_birth_date=bool(passenger.birth_date),
+            created_by=request.user,
+            expires_at=timezone.now() + timedelta(hours=48),
+        )
+        log_event('create', model_name='DocumentRequest', model_label='Pedido de documento',
+                  object_id=pedido.id, object_repr=f'{rotulo_do_tipo(doc_type)} — {passenger}',
+                  changes={'Pedido criado': {'antes': '—', 'depois': 'link enviado ao cliente (48h, uso único)'}},
+                  user=request.user)
+        return Response(DocumentRequestSerializer(pedido).data, status=201)
+
+    @action(detail=True, methods=['post'])
+    def revoke(self, request, pk=None):
+        """Fechar o endereço antes da hora. Não apaga a linha: fica o histórico
+        de que ele existiu, quem pediu e quantas vezes foi aberto."""
+        from django.utils import timezone
+        try:
+            pedido = self.get_queryset().get(pk=pk)
+        except DocumentRequest.DoesNotExist:
+            raise Http404
+        if pedido.revoked_at is None:
+            pedido.revoked_at = timezone.now()
+            pedido.save(update_fields=['revoked_at'])
+            log_event('update', model_name='DocumentRequest', model_label='Pedido de documento',
+                      object_id=pedido.id, object_repr=f'{rotulo_do_tipo(pedido.doc_type)} — {pedido.passenger}',
+                      changes={'Pedido fechado': {'antes': 'aberto', 'depois': 'fechado pela agência'}},
+                      user=request.user)
+        return Response(DocumentRequestSerializer(pedido).data)
+
+
+def _pedido_aberto(token):
+    """O pedido, se ele ainda aceita envio. TUDO o que nega, nega com 404:
+    expirado, usado, fechado, queimado ou inexistente respondem igual — um 403
+    confirmaria que aquele endereço existiu."""
+    pedido = DocumentRequest.objects.select_related('passenger').filter(token=token).first()
+    if pedido is None or not pedido.aberto:
+        raise Http404
+    return pedido
+
+
+def _confere_nascimento(pedido, valor):
+    """O segundo fator. Erra cinco vezes e o pedido QUEIMA — o limite duro é por
+    pedido, não por IP (um escritório inteiro sai pelo mesmo IP, e quem ataca
+    troca de IP). Mesma regra do desafio de 2FA."""
+    if not pedido.requires_birth_date:
+        return True
+    from django.db.models import F
+    esperado = pedido.passenger.birth_date
+    if valor and esperado and str(valor).strip() == esperado.isoformat():
+        return True
+    DocumentRequest.objects.filter(pk=pedido.pk).update(failed_checks=F('failed_checks') + 1)
+    return False
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([DocRequestRateThrottle])
+def doc_request_info(request, token):
+    """O que a página do cliente precisa saber ANTES de ele se identificar.
+
+    Nada sobre o sistema, nada sobre a pessoa: só QUE documento está sendo
+    pedido e se há segundo fator. Nem o nome do passageiro sai daqui — quem
+    abriu ainda não provou ser ele, e o nome já seria informação demais."""
+    pedido = _pedido_aberto(token)
+    DocumentRequest.objects.filter(pk=pedido.pk).update(opens=F('opens') + 1)
+    return Response({
+        'doc_type': pedido.doc_type,
+        'doc_label': rotulo_do_tipo(pedido.doc_type),
+        'needs_birth_date': pedido.requires_birth_date,
+        'expires_at': pedido.expires_at,
+    })
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([DocRequestRateThrottle])
+def doc_request_verify(request, token):
+    """O segundo fator. Acertou, a página se abre e o primeiro nome aparece —
+    é o que diz à pessoa que ela está no lugar certo, e só depois de ela provar
+    quem é. Errou, 404: a mesma resposta de um endereço que não existe."""
+    pedido = _pedido_aberto(token)
+    if not _confere_nascimento(pedido, request.data.get('birth_date')):
+        raise Http404
+    from config_api.models import CustomDocField
+    campos = CustomDocField.objects.filter(doc_type__key=pedido.doc_type).order_by('order', 'id')
+    return Response({
+        'first_name': (pedido.passenger.first_name or pedido.passenger.full_name or '').split(' ')[0],
+        'doc_label': rotulo_do_tipo(pedido.doc_type),
+        'fields': [{'key': f.key, 'label': f.label, 'type': f.field_type, 'required': f.required}
+                   for f in campos],
+    })
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([DocRequestSubmitRateThrottle])
+@parser_classes([MultiPartParser, FormParser])
+def doc_request_submit(request, token):
+    """O envio. O arquivo passa pela MESMA validação do upload da agência
+    (`PassengerDocumentSerializer`): tipo conferido pelos bytes, imagem
+    re-encodada em WebP — o que apaga EXIF e GPS da foto do celular, que aqui
+    não é detalhe: é a casa da pessoa junto do documento dela.
+
+    Os campos obrigatórios do tipo são conferidos AQUI, e não só na tela: quem
+    preenche está fora da operadora, e um passaporte sem número entraria calado.
+
+    Uso único: gravado o documento, o endereço fecha."""
+    from django.utils import timezone
+    pedido = _pedido_aberto(token)
+    if not _confere_nascimento(pedido, request.data.get('birth_date')):
+        raise Http404
+
+    faltando = [k for k in campos_obrigatorios_do_tipo(pedido.doc_type)
+                if not str(request.data.get(k) or '').strip()]
+    if faltando:
+        return Response({'error': 'Preencha todos os campos obrigatórios.', 'fields': faltando}, status=400)
+    if not request.FILES.get('file'):
+        return Response({'error': 'Anexe a foto ou o PDF do documento.'}, status=400)
+
+    # O arquivo vai junto do resto: é o serializer de sempre que valida os bytes
+    # e devolve a imagem re-encodada (sem EXIF nem GPS).
+    dados = {'doc_type': pedido.doc_type, 'file': request.FILES['file']}
+    for k in ('doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'):
+        v = request.data.get(k)
+        if v not in (None, ''):
+            dados[k] = v
+    ser = PassengerDocumentSerializer(data=dados, context={'request': request})
+    if not ser.is_valid():
+        return Response(ser.errors, status=400)
+    doc = ser.save(passenger=pedido.passenger, origin='cliente', review_status='pending')
+
+    DocumentRequest.objects.filter(pk=pedido.pk).update(used_at=timezone.now(), document=doc)
+    from audit.files import log_file_event
+    log_file_event('upload', file=doc.file, model_name='PassengerDocument',
+                   model_label='Documento (enviado pelo cliente)', object_id=doc.id,
+                   object_repr=f'{rotulo_do_tipo(pedido.doc_type)} — {pedido.passenger}',
+                   user=None)
+    return Response({'ok': True}, status=201)
