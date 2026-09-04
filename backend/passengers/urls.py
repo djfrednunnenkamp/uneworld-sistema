@@ -1,7 +1,8 @@
 from rest_framework.routers import DefaultRouter
 from django.urls import path
 from .views import (PassengerViewSet, PassengerDocumentViewSet, DocumentRequestViewSet,
-                    doc_request_info, doc_request_verify, doc_request_submit)
+                    doc_request_info, doc_request_verify, doc_request_submit,
+                    doc_request_lugares)
 
 router = DefaultRouter()
 router.register('documents', PassengerDocumentViewSet, basename='passenger-document')
@@ -13,6 +14,7 @@ urlpatterns = [
     path('doc/<str:token>/', doc_request_info),
     path('doc/<str:token>/verificar/', doc_request_verify),
     path('doc/<str:token>/enviar/', doc_request_submit),
+    path('doc/<str:token>/lugares/', doc_request_lugares),
 ]
 
 router.register('', PassengerViewSet, basename='passenger')

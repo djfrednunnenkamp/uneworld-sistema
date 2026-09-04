@@ -884,13 +884,52 @@ def doc_request_verify(request, token):
         raise Http404
     from config_api.models import CustomDocField
     def campos_de(tipo):
-        return [{'key': f.key, 'label': f.label, 'type': f.field_type, 'required': f.required}
-                for f in CustomDocField.objects.filter(doc_type__key=tipo).order_by('order', 'id')]
+        # `subtype` e `options` vão junto: é o que decide se "país emissor" é
+        # país, país+estado ou país+estado+cidade — a mesma configuração que a
+        # tela da agência lê.
+        return [{'key': f.key, 'label': f.label, 'type': f.field_type,
+                 'subtype': f.subtype or 'country_state_city',
+                 'options': [o.value for o in f.options.all()], 'required': f.required}
+                for f in CustomDocField.objects.filter(doc_type__key=tipo)
+                                                 .prefetch_related('options').order_by('order', 'id')]
     return Response({
         'first_name': (pedido.passenger.first_name or pedido.passenger.full_name or '').split(' ')[0],
         'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'fields': campos_de(t)}
                       for t in pedido.faltando()],
     })
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([DocRequestRateThrottle])
+def doc_request_lugares(request, token):
+    """A geografia para os campos de lugar, servida ATRÁS do token.
+
+    O cliente precisa escolher o país emissor do jeito do sistema — digitando e
+    vendo as sugestões —, e os mesmos componentes da tela da agência pedem esta
+    lista. Como a página não tem sessão, ela entra por aqui.
+
+    O que sai é geografia e nada mais: nome, código e id de país/estado/cidade.
+    Nenhum dado da operadora, do passageiro ou do pedido passa por esta porta —
+    e ela só responde enquanto o pedido está aberto, como todo o resto do fluxo.
+    """
+    from config_api.models import ConfigCountry, ConfigState, ConfigCity
+    _pedido_aberto(token)
+    tipo = (request.GET.get('tipo') or '').strip()
+    ident = request.GET.get('id') or ''
+    if tipo == 'paises':
+        dados = [{'id': c.id, 'name': c.name, 'code': c.code}
+                 for c in ConfigCountry.objects.all().order_by('name')]
+    elif tipo == 'estados' and ident.isdigit():
+        dados = [{'id': s.id, 'name': s.name, 'code': s.code}
+                 for s in ConfigState.objects.filter(country_id=int(ident)).order_by('name')]
+    elif tipo == 'cidades' and ident.isdigit():
+        dados = [{'id': c.id, 'name': c.name}
+                 for c in ConfigCity.objects.filter(state_id=int(ident)).order_by('name')]
+    else:
+        raise Http404
+    return Response(dados)
 
 
 @api_view(['POST'])

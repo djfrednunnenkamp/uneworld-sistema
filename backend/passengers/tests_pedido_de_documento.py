@@ -9,6 +9,7 @@ Estes testes são o gabarito de segurança dessa porta, no mesmo espírito de
 conhecida.
 """
 import io
+import secrets
 from datetime import date, timedelta
 
 from django.contrib.auth.models import User
@@ -19,7 +20,8 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from agencies.models import Agency
-from config_api.models import CustomDocType, CustomDocField
+from config_api.models import (CustomDocType, CustomDocField,
+                               ConfigCountry, ConfigState, ConfigCity)
 from passengers.models import Passenger, PassengerDocument, DocumentRequest
 from users_api.models import UserPermissions
 
@@ -326,3 +328,65 @@ class UmLinkComVariosDocumentosTest(TestCase):
         r = self.client.post('/api/passengers/doc-requests/',
                              {'passenger': self.pax.id, 'doc_types': ['rg', 'rg', 'passport']}, format='json')
         self.assertEqual(r.data['doc_types'], ['rg', 'passport'])
+
+
+class GeografiaDaPortaPublicaTest(TestCase):
+    """Os campos de lugar da página do cliente são os do sistema — e eles
+    precisam da lista de países/estados/cidades. Sem sessão, ela entra pelo
+    token do pedido, e só enquanto o pedido está aberto."""
+
+    def setUp(self):
+        cache.clear()   # ver o comentário em PedidoDeDocumentoTest.setUp
+        u = User.objects.create_user('op4', 'op4@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        CustomDocType.objects.create(key='passport', label='Passaporte')
+        self.pax = Passenger.objects.create(full_name='Iracema', first_name='Iracema',
+                                            birth_date=date(1990, 5, 5))
+        self.pedido = DocumentRequest.objects.create(
+            passenger=self.pax, doc_types=['passport'], created_by=u, token=secrets.token_urlsafe(32),
+            expires_at=timezone.now() + timedelta(hours=48), requires_birth_date=True,
+        )
+        pais = ConfigCountry.objects.create(name='Brasil', code='BR')
+        uf   = ConfigState.objects.create(country=pais, name='Santa Catarina', code='SC')
+        ConfigCity.objects.create(state=uf, name='Florianópolis')
+        self.pais, self.uf = pais, uf
+        self.anon = APIClient()
+
+    def url(self, **q):
+        from urllib.parse import urlencode
+        return f'/api/passengers/doc/{self.pedido.token}/lugares/?{urlencode(q)}'
+
+    def test_pais_estado_cidade_saem_sem_login(self):
+        r = self.anon.get(self.url(tipo='paises'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([c['name'] for c in r.json()], ['Brasil'])
+
+        r = self.anon.get(self.url(tipo='estados', id=self.pais.id))
+        self.assertEqual([s['name'] for s in r.json()], ['Santa Catarina'])
+
+        r = self.anon.get(self.url(tipo='cidades', id=self.uf.id))
+        self.assertEqual([c['name'] for c in r.json()], ['Florianópolis'])
+
+    def test_so_geografia_passa_por_essa_porta(self):
+        """Um `tipo` que ninguém previu não vira consulta nenhuma: 404, como
+        todo o resto do fluxo público."""
+        for tipo in ('passageiros', 'documentos', '', 'estados'):   # 'estados' sem id
+            self.assertEqual(self.anon.get(self.url(tipo=tipo)).status_code, 404, tipo)
+
+    def test_pedido_fechado_nao_serve_mais_nada(self):
+        self.pedido.revoked_at = timezone.now(); self.pedido.save()
+        self.assertEqual(self.anon.get(self.url(tipo='paises')).status_code, 404)
+
+    def test_campos_dizem_o_subtipo_do_lugar(self):
+        """É o `subtype` que decide se "país emissor" é só país, país+estado ou
+        país+estado+cidade — a página não pode adivinhar."""
+        t = CustomDocType.objects.get(key='passport')
+        CustomDocField.objects.create(doc_type=t, key='issued_by', label='País emissor',
+                                      field_type='country', subtype='country_only', required=True)
+        r = self.anon.post(f'/api/passengers/doc/{self.pedido.token}/verificar/',
+                           {'birth_date': '1990-05-05'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        campo = r.json()['pendentes'][0]['fields'][0]
+        self.assertEqual(campo['type'], 'country')
+        self.assertEqual(campo['subtype'], 'country_only')
