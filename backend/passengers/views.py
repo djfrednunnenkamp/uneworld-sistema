@@ -589,10 +589,14 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         doc.reviewed_by = request.user
         doc.reviewed_at = timezone.now()
         doc.save(update_fields=['review_status', 'review_note', 'reviewed_by', 'reviewed_at'])
+        # O MOTIVO entra no log: é a única memória de por que o documento foi
+        # recusado depois que alguém pedir outro e a linha for substituída.
+        mudancas = {'Conferência': {'antes': antes or '—', 'depois': doc.review_status}}
+        if doc.review_note:
+            mudancas['Motivo da recusa'] = {'antes': '—', 'depois': doc.review_note}
         log_event('update', model_name='PassengerDocument', model_label='Documento',
                   object_id=doc.id, object_repr=str(doc),
-                  changes={'Conferência': {'antes': antes or '—', 'depois': doc.review_status}},
-                  user=request.user)
+                  changes=mudancas, user=request.user)
         return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
 
     def destroy(self, request, pk=None):
