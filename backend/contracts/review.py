@@ -134,7 +134,16 @@ def build_review_data(contract):
         value_subtotal += vp * qty          # base (sem comissão) — gera a comissão
         name = (l.accommodation_type.name if l.accommodation_type_id
                 else l.accommodation_label or '—')
-        base = itin_map.get(_line_key(l))
+        # A REFERÊNCIA É A QUE O CONTRATO GUARDOU. O contrato calcula o preço da
+        # precificação viva do roteiro (margem, taxa final, overrides); a tabela
+        # `accommodation_lines` do roteiro é outra projeção, quase sempre velha —
+        # comparar com ela acusava divergência em contrato que ninguém tocou. Só
+        # quando a linha não tem referência guardada (contrato antigo, linha
+        # escrita à mão) é que se cai na projeção, como antes.
+        if l.itinerary_value_per_person_usd is not None:
+            base = (_d(l.itinerary_value_per_person_usd), _d(l.itinerary_taxes_usd) or Decimal('0'))
+        else:
+            base = itin_map.get(_line_key(l))
         changed = False
         base_vp = base_tx = None
         if base is not None:
@@ -180,6 +189,28 @@ def build_review_data(contract):
                 'message': f'Desconto aplicado{(" — " + a.description) if a.description else ""}: '
                            f'US$ {_m(amount)}.',
             })
+
+    # ── Opcionais (adicional por pessoa, vendido à parte) ──
+    # Não está no preço do pacote: entra aqui pelo que cada um leva. A conta é a
+    # mesma de ContractSerializer._recalc_totals — se divergir, a conferência
+    # acusaria diferença num contrato correto.
+    optional_items = []
+    optionals_total = Decimal('0')
+    for o in contract.optionals.prefetch_related('passengers'):
+        pax = list(o.passengers.all())
+        unit = _d(o.unit_value_usd) or Decimal('0')
+        subtotal = unit * len(pax)
+        if o.kind == 'sem_aereo':
+            subtotal = -subtotal          # retirada do aéreo desconta
+        optionals_total += subtotal
+        optional_items.append({
+            'kind': o.kind,
+            'name': o.name or '—',
+            'unit_value_usd': _s(unit),
+            'passengers': [p.full_name for p in pax],
+            'quantity': len(pax),
+            'subtotal_usd': _s(subtotal),
+        })
 
     # ── Comissão da agência (embutida no total) ──
     commission = Decimal('0')
@@ -230,14 +261,14 @@ def build_review_data(contract):
     # taxas) + ajustes − abatimento − desconto à vista. A comissão da agência NÃO
     # entra (já embutida no markup); é mostrada à parte só como referência. Bate com
     # o total armazenado (_recalc_totals) e com o PDF.
-    avista_disc = avista_discount_usd(contract.payment_type, accom_total + adj_total - comm_disc, rate, contract.itinerary)
+    avista_disc = avista_discount_usd(contract.payment_type, accom_total + optionals_total + adj_total - comm_disc, rate, contract.itinerary)
     if avista_disc > 0:
         flags.append({
             'level': 'good', 'code': 'avista_discount',
             'message': f'Desconto à vista aplicado: US$ {_m(avista_disc)}'
                        f'{f" (≈ R$ {_m(avista_disc * rate)})" if rate is not None else ""}.',
         })
-    review_total_usd = accom_total + adj_total - comm_disc - avista_disc
+    review_total_usd = accom_total + optionals_total + adj_total - comm_disc - avista_disc
     review_total_brl = (review_total_usd * rate) if rate is not None else _d(contract.total_brl)
     # As parcelas representam o que o cliente paga (total REAL do contrato), então a
     # conferência "entrada + parcelas x total" compara com o total armazenado — assim
@@ -356,6 +387,8 @@ def build_review_data(contract):
         'accom_subtotal_usd': _s(accom_total),
         'adjustments': adj_items,
         'adjustments_total_usd': _s(adj_total),
+        'optionals': optional_items,
+        'optionals_total_usd': _s(optionals_total),
         'commission': {
             'pct': _s(commission_pct), 'amount_usd': _s(commission),
         } if commission_pct is not None else None,

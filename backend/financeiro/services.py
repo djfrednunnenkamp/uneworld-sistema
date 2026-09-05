@@ -161,7 +161,7 @@ def liquido_das_parcelas(rows):
         info = taxas.get(inst.contract_id) if e_cartao(inst.payment_method) else None
         pct = info['pct'] if info else None
         taxa = (bruto * pct / 100).quantize(CENT) if pct is not None else Decimal('0')
-        saida[inst.id] = (bruto, taxa, bruto - taxa, pct, (info or {}).get('gateway'))
+        saida[inst.id] = (bruto, taxa, bruto - taxa, pct, info or {})
     return saida
 
 
@@ -215,7 +215,8 @@ def receivables_report(user, f, limit=300, can_past=True):
     fim_ano = date(t.year, 12, 31)
     detail = []
     for inst in rows:
-        bruto, fee, v, pct, gateway = liquidos[inst.id]
+        bruto, fee, v, pct, info_cartao = liquidos[inst.id]
+        gateway = info_cartao.get('gateway')
         # `v` é o LÍQUIDO: daqui para baixo, todo total do financeiro usa ele.
         recebido, pagamentos = recebimentos[inst.id]
         recebido = min(recebido, v)          # a view impede passar; aqui é cinto e suspensório
@@ -273,6 +274,12 @@ def receivables_report(user, f, limit=300, can_past=True):
                 # Por onde a venda passa e o que ela custa. `gateway` é None
                 # quando a forma não é cartão (boleto, Pix: sem taxa aqui).
                 'gateway': gateway,
+                # A taxa saiu da foto tirada quando o gateway foi escolhido
+                # (`fee_frozen`) ou da tabela de hoje. A tela avisa qual, porque
+                # a diferença muda o que o número significa: uma é o que ESTA
+                # venda custou, a outra é o que custaria se fosse vendida hoje.
+                'fee_frozen': bool(info_cartao.get('congelada')),
+                'fee_frozen_at': info_cartao.get('frozen_at'),
                 'fee_pct': str(pct) if pct is not None else None,
                 'fee_brl': str(fee) if pct is not None else None,
                 'gross_brl': str(bruto.quantize(CENT)),
@@ -323,7 +330,9 @@ def receivables_report(user, f, limit=300, can_past=True):
         'note_liquido': ('Todos os totais são LÍQUIDOS: o valor já vem menos a taxa da adquirente, '
                          'que é o que de fato entra na conta.'),
         'note_taxas': ('A taxa do cartão é a da bandeira mais cara do gateway naquele plano — '
-                       'a bandeira só se sabe quando o cliente passa o cartão.'),
+                       'a bandeira só se sabe quando o cliente passa o cartão. Ela fica CONGELADA '
+                       'no contrato quando o financeiro escolhe a adquirente: renegociar a tabela '
+                       'depois não muda o que uma venda antiga custou.'),
         'note_realizado': ('Recebido é o que foi LANÇADO na parcela (data e valor). Pagamento parcial deixa a '
                            'parcela como "parcial" e o saldo segue como dinheiro a receber. Sem lançamento '
                            'nenhum, ainda vale a aproximação antiga pelo estágio "faturado" do contrato.'),
@@ -339,6 +348,17 @@ def _item_gross(it):
     else:
         v = v + tv
     return v
+
+
+def _tax_label(it):
+    """Como a taxa do custo se apresenta na conta a pagar: nome e quanto."""
+    tv = _d(it.tax_value)
+    if not tv:
+        return ''
+    nome = (getattr(it, 'tax_name', '') or '').strip()
+    quanto = (f'{tv.normalize():f}%'.replace('.', ',') if it.tax_kind == 'percent'
+              else f'{(it.currency or "").upper()} {tv:.2f}'.strip())
+    return f'{nome} · {quanto}' if nome else quanto
 
 
 def payables_rows(user, f):
@@ -376,6 +396,9 @@ def payables_rows(user, f):
                 'itinerary': it.itinerary.name if it.itinerary_id else None,
                 'trip_start': str(it.itinerary.start_date) if (it.itinerary_id and it.itinerary.start_date) else None,
                 'description': it.description, 'category': it.category, 'supplier': it.supplier or '',
+                # A taxa embutida no valor, por extenso: quem paga a conta vê
+                # "IOF · 4%" em vez de um total sem explicação.
+                'tax_label': _tax_label(it),
                 'due_date': due, 'percent': str(pct), 'note': p.get('note') or '',
                 'currency': cur, 'amount': str(amt), 'amount_brl': (str(amt_brl) if amt_brl is not None else None),
                 'has_rate': amt_brl is not None, 'status': st,

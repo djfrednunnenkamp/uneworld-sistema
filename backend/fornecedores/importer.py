@@ -12,6 +12,7 @@ import csv
 import io
 
 from django.db import transaction
+from django.utils import timezone
 
 from .models import Fornecedor
 from .normalize import (
@@ -81,8 +82,21 @@ def parse_csv_bytes(data):
     if not text.strip():
         raise ImportError_('Arquivo vazio.')
 
-    first_line = text.split('\n', 1)[0]
-    delim = _detect_delimiter(first_line)
+    linhas = [ln for ln in text.split('\n') if ln.strip()]
+    delim = _detect_delimiter(linhas[0])
+    # O cabeçalho manda no separador — mas as LINHAS têm de se partir com ele
+    # também. Um arquivo com cabeçalho em ";" e linhas em "," passava batido: o
+    # csv devolvia uma coluna só e a linha inteira ia parar no campo Nome
+    # ("A-ROSA CRUISES,Ativo,Operadora,,ROSTOCK,..."). Melhor recusar o arquivo
+    # do que gravar 1.400 fornecedores com o nome errado.
+    amostra = linhas[1:6]
+    if amostra:
+        maior = max(len(r) for r in csv.reader(amostra, delimiter=delim))
+        do_conteudo = _detect_delimiter('\n'.join(amostra))
+        if maior == 1 and do_conteudo != delim:
+            raise ImportError_(
+                f'O cabeçalho está separado por "{delim}" e as linhas por "{do_conteudo}". '
+                'Salve o arquivo com um separador só e tente de novo.')
     reader = csv.reader(io.StringIO(text), delimiter=delim)
     try:
         header = next(reader)
@@ -242,49 +256,138 @@ def analyze_rows(raw_rows):
     return results, counts
 
 
-@transaction.atomic
-def apply_rows(raw_rows, mode, user):
-    """Aplica a importação. mode ∈ {'create','upsert'}:
+def apply_rows(raw_rows, mode, user, progress=None):
+    """Aplica a importação. mode ∈ {'create','upsert','all','delete'}:
       - create → cria só os novos (ignora existentes)
       - upsert → cria novos e atualiza os que casaram por identificador forte
+      - all    → SUBSTITUI a lista: faz o mesmo que 'upsert' e, no fim, manda
+                 para a lixeira todo fornecedor ativo que NÃO veio no arquivo
+      - delete → NÃO cria nada; manda para a lixeira os fornecedores do arquivo
+                 que casaram com um cadastro existente
+
+    Os modos que apagam usam a LIXEIRA, não exclusão definitiva: um fornecedor
+    aparece em custos e roteiros, e apagá-lo de vez por um CSV seria
+    irreversível demais.
 
     Transacional: erro geral desfaz tudo. Linhas com erro são puladas. Cada
     gravação passa pelo save() normal → auditada automaticamente (origem CSV
     via header X-Audit-Source). Retorna o resumo com contagens e erros.
     """
+    # ── Gravação em LOTES ────────────────────────────────────────────────
+    # Cada lote é uma transação. É o commit de cada um que faz as linhas
+    # aparecerem na tela ENQUANTO a importação corre: numa transação única nada
+    # existe para quem lê até o fim, e a lista ficava vazia e o contador em zero
+    # durante todo o trabalho.
+    #
+    # O preço, dito claramente: um erro no meio não desfaz mais o que já foi
+    # gravado. Para planilha isso é preferível — o resumo diz o que entrou, e
+    # reimportar o mesmo arquivo reaproveita quem já existe em vez de duplicar.
+    POR_LOTE = 200
+    lote = [None]
+
+    def abrir_lote():
+        if lote[0] is None:
+            lote[0] = transaction.atomic()
+            lote[0].__enter__()
+
+    def fechar_lote(erro=None):
+        if lote[0] is not None:
+            ctx, lote[0] = lote[0], None
+            ctx.__exit__(type(erro) if erro else None, erro, None)
+
+    # Quem o arquivo tocou (casou ou criou) — no modo 'all', o resto vai para a
+    # lixeira no fim.
+    tocados = set()
+
     results, _counts = analyze_rows(raw_rows)
-    summary = {'total': len(results), 'created': 0, 'updated': 0,
+    summary = {'total': len(results), 'created': 0, 'updated': 0, 'deleted': 0,
                'skipped': 0, 'duplicated': 0, 'errors': 0, 'error_rows': []}
     editable = {'name', 'status', 'category', 'person_type', 'airline_abbr', 'city', 'country',
                 'cpf', 'cnpj', 'company_name', 'supplier_network'}
 
-    for r in results:
-        n, action = r['normalized'], r['action']
-        if action == 'error':
-            summary['errors'] += 1
-            summary['error_rows'].append({'line': r['line'], 'name': n.get('name', ''),
-                                          'errors': r['errors']})
-            continue
-        if action == 'update':
-            if mode != 'upsert':
-                summary['skipped'] += 1
+    # `progress` existe para a barra da lateral: sem ela, a tela só conseguia
+    # medir o ENVIO das linhas (que é instantâneo) e ficava em 100% durante todo
+    # o trabalho de verdade, que é este laço.
+    if progress:
+        progress(0, len(results) or 1)
+
+    try:
+        for indice, r in enumerate(results, start=1):
+            # Fecha o lote anterior ANTES de seguir: no fim do corpo não
+            # funcionaria, porque quase todo caminho aqui termina em `continue`
+            # (linha com erro, ignorada, duplicada…).
+            if (indice - 1) % POR_LOTE == 0:
+                fechar_lote()
+            abrir_lote()
+
+            if progress and (indice % 20 == 0 or indice == len(results)):
+                progress(indice, len(results))
+            n, action = r['normalized'], r['action']
+            if action == 'error':
+                summary['errors'] += 1
+                summary['error_rows'].append({'line': r['line'], 'name': n.get('name', ''),
+                                              'errors': r['errors']})
                 continue
-            obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
-            if not obj:
-                # sumiu no meio do caminho → cria como novo
-                obj = Fornecedor(created_by=user)
-            for f in editable:
-                setattr(obj, f, n[f])
-            if obj.created_by is None:
-                obj.created_by = user
+            # Modo excluir: só mexe em quem foi encontrado; o resto é ignorado.
+            if mode == 'delete':
+                if action != 'update':
+                    summary['skipped'] += 1
+                    continue
+                obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+                if not obj:
+                    summary['skipped'] += 1
+                    continue
+                obj.is_deleted = True
+                obj.deleted_at = timezone.now()
+                obj.save(update_fields=['is_deleted', 'deleted_at'])
+                summary['deleted'] += 1
+                continue
+
+            if action == 'update':
+                if mode not in ('upsert', 'all'):
+                    summary['skipped'] += 1
+                    continue
+                obj = Fornecedor.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+                if not obj:
+                    # sumiu no meio do caminho → cria como novo
+                    obj = Fornecedor(created_by=user)
+                for f in editable:
+                    setattr(obj, f, n[f])
+                if obj.created_by is None:
+                    obj.created_by = user
+                obj.save()
+                tocados.add(obj.pk)
+                summary['updated'] += 1
+                continue
+            # 'new' ou 'duplicate' → cria
+            obj = Fornecedor(created_by=user, **{f: n[f] for f in editable})
             obj.save()
-            summary['updated'] += 1
-            continue
-        # 'new' ou 'duplicate' → cria
-        obj = Fornecedor(created_by=user, **{f: n[f] for f in editable})
-        obj.save()
-        summary['created'] += 1
-        if action == 'duplicate':
-            summary['duplicated'] += 1
+            tocados.add(obj.pk)
+            summary['created'] += 1
+            if action == 'duplicate':
+                summary['duplicated'] += 1
+
+        fechar_lote()
+
+        # ── 'all': quem não veio no arquivo sai da lista ───────────────────
+        if mode == 'all':
+            sobrando = list(Fornecedor.objects.filter(is_deleted=False)
+                            .exclude(pk__in=tocados).values_list('pk', flat=True))
+            for i in range(0, len(sobrando), POR_LOTE):
+                with transaction.atomic():
+                    for pk in sobrando[i:i + POR_LOTE]:
+                        obj = Fornecedor.objects.filter(pk=pk, is_deleted=False).first()
+                        if not obj:
+                            continue
+                        obj.is_deleted = True
+                        obj.deleted_at = timezone.now()
+                        obj.save(update_fields=['is_deleted', 'deleted_at'])
+                        summary['deleted'] += 1
+                if progress:
+                    progress(len(results) + min(i + POR_LOTE, len(sobrando)),
+                             len(results) + len(sobrando))
+    except Exception as e:
+        fechar_lote(e)   # desfaz só o lote em andamento; os anteriores ficam
+        raise
 
     return summary

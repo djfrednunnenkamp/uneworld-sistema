@@ -1,9 +1,18 @@
 from django.urls import path
 from . import views
+from . import views_2fa
 
 urlpatterns = [
     path('login/',                views.login_view,      name='login'),
     path('logout/',               views.logout_view,     name='logout'),
+    # 2ª etapa do login (público — vale o desafio, não a sessão).
+    path('login/2fa/',            views_2fa.twofa_login_verify, name='login-2fa'),
+    # Autenticação em duas etapas da própria conta.
+    path('2fa/',                  views_2fa.twofa_status,          name='2fa-status'),
+    path('2fa/setup/',            views_2fa.twofa_setup,           name='2fa-setup'),
+    path('2fa/confirm/',          views_2fa.twofa_confirm,         name='2fa-confirm'),
+    path('2fa/recovery-codes/',   views_2fa.twofa_recovery_codes,  name='2fa-recovery-codes'),
+    path('2fa/disable/',          views_2fa.twofa_disable,         name='2fa-disable'),
     path('me/',                   views.me_view,         name='me'),
     path('me/avatar/',            views.me_avatar,       name='me-avatar'),
     path('me/change-password/',   views.change_password, name='change-password'),
@@ -21,6 +30,8 @@ urlpatterns = [
     path('<int:pk>/invite/',       views.send_user_invite, name='send-invite'),
     path('<int:pk>/send-reset/',   views.admin_send_reset, name='admin-send-reset'),
     path('<int:pk>/set-password/', views.admin_set_password, name='admin-set-password'),
+    # Reset administrativo: desliga o 2FA de outra pessoa (nunca revela nada).
+    path('<int:pk>/2fa/reset/',   views_2fa.twofa_admin_reset, name='2fa-admin-reset'),
     path('<int:pk>/avatar/',       views.user_avatar,      name='user-avatar'),
     path('<int:pk>/storage/',      views.user_storage,     name='user-storage'),
     path('<int:pk>/unlink-agencies/', views.user_unlink_agencies, name='user-unlink-agencies'),

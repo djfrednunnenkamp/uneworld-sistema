@@ -7,6 +7,7 @@ from passengers.models import Passenger
 from trips.models import PassengerList, ListEnrollment
 from config_api.models import ConfigExchangeRate
 from users_api.permissions import has_any_perm, agency_scope_ids
+from .jobs import jobs_ativos
 
 
 def _days_until_birthday(bd, today):
@@ -186,3 +187,14 @@ def dashboard_stats(request):
         'exchange_rates': exchange_rates,
         'chart_range': chart_range,
     })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def dashboard_jobs(request):
+    """O que está rodando no servidor agora (exclusões em massa, importações…).
+
+    É o que permite recarregar a página no meio de uma operação longa e ver as
+    barras de progresso voltarem no ponto certo — o trabalho nunca dependeu da
+    aba aberta, só o acompanhamento dependia."""
+    return Response({'jobs': jobs_ativos()})

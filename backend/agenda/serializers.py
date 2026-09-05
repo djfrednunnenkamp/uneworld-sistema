@@ -15,8 +15,8 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
                   'lamina_favorite_patterns', 'lamina_recent_patterns', 'lamina_favorite_recommended',
                   'lamina_favorite_themes',
                   'itinerary_tab_order', 'contract_tab_order', 'drive_columns',
-                  'nav_order', 'nav_hidden', 'nav_groups', 'table_columns', 'gallery_columns',
-                  'voucher_tab_colors', 'lamina_prompt']
+                  'nav_order', 'nav_hidden', 'nav_groups', 'nav_mode', 'table_columns', 'gallery_columns',
+                  'voucher_tab_colors', 'lamina_prompt', 'slides_prompt']
 
     def validate_gallery_columns(self, value):
         # Nº de colunas fixas da grade da Galeria. 0 = legado (o front cai no
@@ -62,6 +62,35 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
     LAMINA_PROMPT_CONTEUDO = {'nome', 'datas', 'destinos', 'saidas', 'tipo', 'destaques',
                               'inclusoes', 'hospedagem', 'transporte', 'campanha',
                               'preco', 'taxas', 'condicoes', 'logo', 'agencia', 'rodape'}
+
+    SLIDES_PROMPT_OPCOES = {
+        'formato':      {'wide', 'classico', 'vertical', 'a4'},
+        'publico':      {'cliente', 'agencia', 'grupo', 'redes'},
+        'tom':          {'comercial', 'informativo', 'sofisticado', 'leve'},
+        'profundidade': {'enxuto', 'padrao', 'completo'},
+        'entrega':      {'roteiro', 'markdown', 'html', 'canva'},
+        'idioma':       {'pt', 'en', 'es'},
+    }
+    SLIDES_PROMPT_SECOES = {'capa', 'resumo', 'destinos', 'destaques', 'dia_a_dia', 'hospedagem',
+                            'transporte', 'saidas', 'inclusoes', 'nao_inclui', 'preco',
+                            'condicoes', 'documentos', 'dicas', 'encerramento'}
+
+    def validate_slides_prompt(self, value):
+        """Só o que a tela oferece entra. Chave ou valor desconhecido é
+        DESCARTADO em silêncio: a preferência é conforto, não dado de negócio —
+        recusar o PATCH inteiro por causa de uma chave estranha faria a tela
+        parar de salvar por um detalhe que não muda nada."""
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('Formato inválido.')
+        out = {}
+        for chave, aceitos in self.SLIDES_PROMPT_OPCOES.items():
+            v = value.get(chave)
+            if isinstance(v, str) and v in aceitos:
+                out[chave] = v
+        secoes = value.get('secoes')
+        if isinstance(secoes, dict):
+            out['secoes'] = {k: bool(v) for k, v in secoes.items() if k in self.SLIDES_PROMPT_SECOES}
+        return out
 
     def validate_lamina_prompt(self, value):
         import re

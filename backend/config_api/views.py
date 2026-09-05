@@ -19,12 +19,12 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigCity, ConfigVaccine, ConfigGender, ConfigProfCard,
                      CustomDocType, CustomDocField, CustomDocFieldOption,
                      ConfigAccommodation, ConfigShipCabin, ConfigListCategory, Airport, Airline,
-                     BusMap, BusMapRow, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
+                     BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryCategory, ConfigContinent,
-                     ConfigItineraryType, ConfigMaritimeCompany, ConfigCurrency, ConfigKeyword, ConfigCostCategory,
+                     ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
-                     ConfigInclusion, ConfigHighlight, ConfigSpecialDate,
+                     ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
@@ -283,6 +283,24 @@ def _geo_prune_replace(csv_countries, csv_states, csv_cities, deleted):
     deleted['countries'] += _bulk_delete_ids(ConfigCountry, del_country)
 
 
+def _log_importacao_geo(counts, deleted=None, origem='CSV', mode='merge'):
+    """Importar países/estados/cidades grava em lote (bulk_create/bulk_update), e
+    lote não dispara signal: 300 cidades novas não deixavam rastro nenhum. Uma
+    linha de log por importação, com os números — logar 300 eventos seria pior
+    que não logar, porque afogaria o resto do dia."""
+    from audit.tracking import log_event
+    mudou = {k: v for k, v in (counts or {}).items() if k != 'rows' and v}
+    apagados = {k: v for k, v in (deleted or {}).items() if v}
+    if not mudou and not apagados:
+        return
+    rotulos = {'countries': 'Países', 'states': 'Estados', 'cities': 'Cidades', 'continents': 'Continentes'}
+    changes = {rotulos.get(k, k): {'antes': '—', 'depois': f'{v} criado(s)'} for k, v in mudou.items()}
+    changes.update({rotulos.get(k, k) + ' apagados': {'antes': f'{v}', 'depois': '0'} for k, v in apagados.items()})
+    changes['Origem'] = f'{origem} (modo: {mode})'
+    log_event('import', model_name='ConfigCountry', model_label='Países, estados e cidades',
+              object_id='', object_repr='Importação de geografia', changes=changes)
+
+
 @api_view(['POST'])
 @permission_classes([RequirePermission('manage_settings', 'settings_countries', 'settings_countries_edit')])
 def geo_import_action(request):
@@ -296,6 +314,7 @@ def geo_import_action(request):
     mode = request.data.get('mode', 'merge')
     rows = request.data.get('rows', [])
     counts, deleted = _bulk_upsert_geo(rows, mode=mode)
+    _log_importacao_geo(counts, deleted, origem='Importação da tela', mode=mode)
     return Response({'created': counts, 'deleted': deleted})
 
 
@@ -379,6 +398,7 @@ def geo_import(request):
         'cidade':     (row.get(col_city)      or '') if col_city  else '',
     } for row in reader)
     counts, _deleted = _bulk_upsert_geo(rows, mode='merge')
+    _log_importacao_geo(counts, origem='Arquivo CSV')
 
     return Response({
         'rows':      counts['rows'],
@@ -867,20 +887,7 @@ class ItineraryCategoryViewSet(viewsets.ModelViewSet):
     get_permissions = _settings_perm('settings_itinerary_categories')
 
 
-# ── Listas do Roteiro: Tipos de Roteiro, Companhias Marítimas, Moedas ──
-
-class ItineraryTypeSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigItineraryType
-        fields = ['id', 'name']
-
-
-class ItineraryTypeViewSet(viewsets.ModelViewSet):
-    queryset = ConfigItineraryType.objects.all()
-    serializer_class = ItineraryTypeSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_itinerary_types')
-
+# ── Listas do Roteiro: Companhias Marítimas, Moedas ──
 
 class MaritimeCompanySerializer(serializers.ModelSerializer):
     class Meta:
@@ -921,23 +928,6 @@ class CurrencyViewSet(viewsets.ModelViewSet):
     serializer_class = CurrencySerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_currencies')
-
-
-class KeywordSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigKeyword
-        fields = ['id', 'name']
-
-
-class KeywordViewSet(viewsets.ModelViewSet):
-    serializer_class = KeywordSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_keywords')
-
-    def get_queryset(self):
-        qs = ConfigKeyword.objects.all()
-        q = self.request.query_params.get('q', '').strip()
-        return qs.filter(name__icontains=q) if q else qs
 
 
 class CostCategorySerializer(serializers.ModelSerializer):
@@ -997,7 +987,7 @@ class FlightClassSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigFlightClass
-        fields = ['id', 'name', 'itinerary']
+        fields = ['id', 'name', 'is_default', 'itinerary']
         validators = []   # unicidade por escopo (itinerary, name) — ver abaixo
 
     def validate(self, attrs):
@@ -1040,6 +1030,23 @@ class FlightClassViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     pagination_class = None
     get_permissions = _settings_perm('settings_flight_classes')
 
+    def _so_uma_padrao(self, obj):
+        """A estrelinha é de uma classe só, dentro do escopo dela: marcar uma
+        apaga a das outras. Guardar duas padrões seria pedir para o custo aéreo
+        escolher sozinho qual das duas usar."""
+        if not obj.is_default:
+            return
+        (ConfigFlightClass.objects
+         .filter(itinerary=obj.itinerary, is_default=True)
+         .exclude(pk=obj.pk)
+         .update(is_default=False))
+
+    def perform_create(self, serializer):
+        self._so_uma_padrao(serializer.save())
+
+    def perform_update(self, serializer):
+        self._so_uma_padrao(serializer.save())
+
     def get_queryset(self):
         qs = ConfigFlightClass.objects.all()
         q = self.request.query_params.get('q', '').strip()
@@ -1061,23 +1068,6 @@ class InclusionViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = ConfigInclusion.objects.all()
-        q = self.request.query_params.get('q', '').strip()
-        return qs.filter(name__icontains=q) if q else qs
-
-
-class HighlightSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigHighlight
-        fields = ['id', 'name']
-
-
-class HighlightViewSet(viewsets.ModelViewSet):
-    serializer_class = HighlightSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_highlights')
-
-    def get_queryset(self):
-        qs = ConfigHighlight.objects.all()
         q = self.request.query_params.get('q', '').strip()
         return qs.filter(name__icontains=q) if q else qs
 
@@ -1281,11 +1271,26 @@ class BoatSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigBoat
-        fields = ['id', 'name', 'website', 'description', 'is_global', 'media']
+        fields = ['id', 'kind', 'name', 'website', 'description', 'is_global', 'media',
+                  'attractions', 'built_year', 'refurbished_year', 'capacity', 'decks']
+
+    def validate_attractions(self, value):
+        """Lista de textos limpos: sem vazio, sem repetido e sem item quilométrico.
+        O que chega da tela é o que vai para o PDF — não dá para confiar."""
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Formato inválido.')
+        vistos, saida = set(), []
+        for item in value[:60]:
+            t = ' '.join(str(item or '').split())[:120]
+            chave = t.casefold()
+            if t and chave not in vistos:
+                vistos.add(chave)
+                saida.append(t)
+        return saida
 
 
 class BoatViewSet(viewsets.ModelViewSet):
-    """Catálogo de barcos (Configurações)."""
+    """Catálogo de navios e trens (Configurações). ?kind=navio|trem separa os dois."""
     serializer_class = BoatSerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_boats')
@@ -1294,7 +1299,9 @@ class BoatViewSet(viewsets.ModelViewSet):
         qs = ConfigBoat.objects.prefetch_related('media')
         if self.action != 'list':
             return qs
-        qs = qs.filter(is_global=True)   # catálogo/busca: só barcos globais
+        qs = qs.filter(is_global=True)   # catálogo/busca: só os globais
+        # Sem `kind` a lista é de NAVIOS: é o que todo chamador antigo espera.
+        qs = qs.filter(kind=self.request.query_params.get('kind') or 'navio')
         q = self.request.query_params.get('q', '').strip()
         return qs.filter(name__icontains=q) if q else qs
 
@@ -1457,6 +1464,17 @@ class GatewayFeeSerializer(serializers.ModelSerializer):
         fields = ['id', 'gateway', 'brand', 'brand_name', 'installments', 'percent']
 
 
+def _log_troca_de_taxas(gw, antes, depois, origem='Tabela substituída'):
+    """A tabela de taxas é trocada inteira (delete + bulk_create), e as duas coisas
+    burlam o signal — a mudança que MAIS mexe em dinheiro ficava invisível no log.
+    Um evento por troca, no gateway, dizendo de quantas para quantas linhas."""
+    from audit.tracking import log_event
+    log_event('update', model_name='PaymentGateway', model_label='Adquirente (gateway)',
+              object_id=gw.pk, object_repr=gw.name,
+              changes={'Tabela de taxas': {'antes': f'{antes} linha(s)', 'depois': f'{depois} linha(s)'},
+                       'Origem': origem})
+
+
 class PaymentGatewaySerializer(serializers.ModelSerializer):
     """O gateway já vem com as taxas: é a tabela inteira que interessa, e quem
     lê (a tela de configuração e o site) sempre quer as duas coisas juntas."""
@@ -1505,8 +1523,10 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
         if erros:
             return Response({'error': ' '.join(erros)}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
+            antes = gw.fees.count()
             gw.fees.all().delete()
             GatewayFee.objects.bulk_create(objetos)
+        _log_troca_de_taxas(gw, antes, len(objetos))
         return Response(PaymentGatewaySerializer(gw).data)
 
     @action(detail=True, methods=['post'], url_path='import-csv',
@@ -1541,6 +1561,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
             tabelas = [escolhida]
 
         with transaction.atomic():
+            antes = gw.fees.count()
             gw.fees.all().delete()
             linhas = []
             for f in tabelas[0]['fees']:
@@ -1548,6 +1569,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
                 linhas.append(GatewayFee(gateway=gw, brand=brand,
                                          installments=f['installments'], percent=f['percent']))
             GatewayFee.objects.bulk_create(linhas)
+        _log_troca_de_taxas(gw, antes, len(linhas), origem='Importação de CSV (este gateway)')
         return Response({'taxas': len(linhas), 'avisos': avisos,
                          'gateway': PaymentGatewaySerializer(gw).data})
 
@@ -1577,6 +1599,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
                     name=t['name'], defaults={'order': ordem})
                 criados += 1 if novo else 0
                 atualizados += 0 if novo else 1
+                antes = gw.fees.count()
                 gw.fees.all().delete()
                 linhas = []
                 for f in t['fees']:
@@ -1585,6 +1608,7 @@ class PaymentGatewayViewSet(viewsets.ModelViewSet):
                     linhas.append(GatewayFee(gateway=gw, brand=brand,
                                              installments=f['installments'], percent=f['percent']))
                 GatewayFee.objects.bulk_create(linhas)
+                _log_troca_de_taxas(gw, antes, len(linhas), origem='Importação de CSV (arquivo da adquirente)')
                 total += len(linhas)
         return Response({
             'gateways_criados': criados, 'gateways_atualizados': atualizados,
@@ -1599,8 +1623,30 @@ class PaymentPlanSerializer(serializers.ModelSerializer):
         model = ConfigPaymentPlan
         fields = ['id', 'name', 'a_vista', 'a_vista_discount_mode', 'a_vista_discount_value',
                   'has_down_payment', 'down_payment_mode', 'down_payment_value',
-                  'down_payment_method', 'down_payment_rounding', 'installments_count', 'payment_method',
+                  'down_payment_method', 'down_payment_methods', 'down_payment_rounding',
+                  'installments_count', 'payment_method', 'payment_methods',
                   'installment_rounding', 'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite']
+
+    def validate_payment_methods(self, v):
+        return self._formas(v)
+
+    def validate_down_payment_methods(self, v):
+        return self._formas(v)
+
+    @staticmethod
+    def _formas(v):
+        """Lista de nomes de forma de pagamento: texto, sem vazio nem repetido.
+        O modelo normaliza de novo ao salvar; aqui é para não aceitar lixo
+        (número, objeto, lista dentro de lista) vindo de fora."""
+        if not isinstance(v, list):
+            return []
+        nomes, vistos = [], set()
+        for item in v:
+            nome = str(item).strip()[:100]
+            if nome and nome.lower() not in vistos:
+                vistos.add(nome.lower())
+                nomes.append(nome)
+        return nomes
 
     def validate_interest_tiers(self, v):
         """Higieniza as faixas de juros por nº de parcelas: {from:int, to:int|None, rate:0..1000}.
@@ -1939,7 +1985,6 @@ class CityViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from django.db.models import Case, When, Value, IntegerField
-        from .textsearch import normalize_text
         state_id = self.request.query_params.get('state_id')
         # `prefer`/`country_ids`: países a PRIORIZAR no ranking (não filtram — cidades
         # deles aparecem primeiro, mas outras cidades continuam pesquisáveis). Sem
@@ -1953,24 +1998,73 @@ class CityViewSet(viewsets.ModelViewSet):
 
         if q:
             from django.db.models import Q
-            nq = normalize_text(q)
-            # casa pelo nome normalizado OU por apelido PT (ex.: 'cidade do méxico').
-            qs = base.filter(Q(name_ascii__icontains=nq) | Q(aliases__icontains=nq))
+            from .textsearch import search_terms
+
+            # Busca por PEDAÇOS. Quem procura escreve o que sabe, na ordem que
+            # lembra: "Porto Portugal", "Porto, Portugal", "porto pt". Comparando a
+            # frase inteira com o nome da cidade, nada disso achava Porto — só
+            # "porto" sozinho achava. Agora cada pedaço é procurado por conta
+            # própria, e ele pode ser a cidade, o estado ou o país.
+            termos = search_terms(q)
+            if not termos:
+                return base.order_by('name')[:200]
+
+            def onde(t):
+                """Um termo pode ser a cidade, o apelido dela, o estado (nome ou
+                sigla) ou o país (nome ou sigla) — quem digita não separa."""
+                return (Q(name_ascii__icontains=t) | Q(aliases__icontains=t)
+                        | Q(state__name_ascii__icontains=t) | Q(state__code__iexact=t)
+                        | Q(state__country__name_ascii__icontains=t)
+                        | Q(state__country__code__iexact=t))
+
+            def buscar(lista):
+                # TODOS os termos precisam bater em alguma coisa: "porto portugal"
+                # não pode devolver Porto Alegre nem Lisboa.
+                achados = base
+                for t in lista:
+                    achados = achados.filter(onde(t))
+                return achados
+
+            qs = buscar(termos)
+            # Termo demais (um endereço colado inteiro, por exemplo) não pode
+            # zerar a busca: nesse caso vale o primeiro pedaço, que é a cidade.
+            if len(termos) > 1 and not qs.exists():
+                qs = buscar(termos[:1])
+
+            principal = termos[0]
+            # As frases que o começo da busca pode formar, da maior para a menor:
+            # "sao paulo brasil" → ['sao paulo brasil', 'sao paulo', 'sao']. Sem
+            # isso, procurar "são paulo brasil" trazia São Bento do Sapucaí na
+            # frente — casava 'sao' e 'paulo' em pedaços soltos do nome.
+            frases = [' '.join(termos[:k]) for k in range(len(termos), 0, -1)]
+            comeca = Q()
+            for f in frases:
+                comeca |= Q(name_ascii__startswith=f) | Q(aliases__startswith=f)
+
             order = []
             if prefer_ids:   # cidades dos países selecionados vêm primeiro
                 qs = qs.annotate(_pref=Case(
                     When(state__country_id__in=prefer_ids, then=Value(0)),
                     default=Value(1), output_field=IntegerField()))
                 order.append('_pref')
-            # cidade famosa reconhecida pelo apelido PT (ex.: 'roma'→Roma/Itália)
-            # aparece antes de homônimas; depois quem COMEÇA com o termo; depois nome.
+            # A cidade em si ganha de quem só casou pelo estado/país: procurando
+            # "porto portugal", Porto vem antes de Lisboa/Portugal. Depois o
+            # apelido em português (ex.: 'roma'→Roma/Itália), depois quem COMEÇA
+            # com o termo, depois o nome.
             qs = qs.annotate(
-                _alias=Case(When(aliases__icontains=nq, then=Value(0)),
+                # O nome é exatamente o que se procurou ("são paulo" → São Paulo).
+                _exato=Case(When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
-                _rank=Case(When(name_ascii__startswith=nq, then=Value(0)),
+                _cidade=Case(When(Q(name_ascii__icontains=principal) | Q(aliases__icontains=principal),
+                                  then=Value(0)),
+                             default=Value(1), output_field=IntegerField()),
+                _alias=Case(When(aliases__icontains=principal, then=Value(0)),
+                            default=Value(1), output_field=IntegerField()),
+                _rank=Case(When(comeca, then=Value(0)),
                            default=Value(1), output_field=IntegerField()))
-            order += ['_alias', '_rank', 'name']
-            return qs.order_by(*order)[:200]
+            order += ['_exato', '_cidade', '_alias', '_rank', 'name']
+            # `distinct`: casar por estado E por país pode repetir a linha na junção.
+            return qs.order_by(*order).distinct()[:200]
 
         # Sem busca: se há países preferidos, mostra as cidades deles; senão amostra.
         if prefer_ids:
@@ -2091,7 +2185,12 @@ def _scoped_config_qs(qs, view):
     if forr:
         scoped = qs.filter(itinerary_id=forr)
         return scoped if scoped.exists() else qs.filter(itinerary__isnull=True)
-    return qs.filter(itinerary__isnull=True)
+    # Sem escopo nenhum: o modelo padrão. Nas cabines ele é por veículo — o
+    # catálogo do trem não se mistura com o do navio.
+    qs = qs.filter(itinerary__isnull=True)
+    if hasattr(qs.model, 'kind'):
+        qs = qs.filter(kind=view.request.query_params.get('kind') or 'navio')
+    return qs
 
 
 class AccommodationSerializer(serializers.ModelSerializer):
@@ -2131,19 +2230,82 @@ class ShipCabinSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigShipCabin
-        fields = ['id', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
+        fields = ['id', 'kind', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
         validators = []   # unicidade por escopo (itinerary, category, name) — ver abaixo
 
     def validate(self, attrs):
         name = attrs.get('name', getattr(self.instance, 'name', None))
         cat  = attrs.get('category', getattr(self.instance, 'category', ''))
         itin = attrs.get('itinerary', getattr(self.instance, 'itinerary', None))
-        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin)
+        # A unicidade é POR ESCOPO: o mesmo "Cabine Externa / Single" pode existir
+        # no modelo padrão e em cada roteiro.
+        tipo = attrs.get('kind', getattr(self.instance, 'kind', 'navio')) or 'navio'
+        qs = ConfigShipCabin.objects.filter(name=name, category=cat or '', itinerary=itin, kind=tipo)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():
-            raise serializers.ValidationError({'name': 'Já existe uma cabine com esse nome nesta categoria aqui.'})
+            raise serializers.ValidationError({'name': 'Já existe uma cabine com esse nome aqui.'})
         return attrs
+
+
+class BoatSectorSerializer(serializers.ModelSerializer):
+    boat_name       = serializers.CharField(source='boat.name', read_only=True)
+    equivalent_name = serializers.CharField(source='equivalent.name', read_only=True)
+
+    class Meta:
+        model  = ConfigBoatSector
+        fields = ['id', 'boat', 'boat_name', 'name', 'image', 'equivalent', 'equivalent_name']
+
+    def validate(self, attrs):
+        boat = attrs.get('boat', getattr(self.instance, 'boat', None))
+        nome = (attrs.get('name', getattr(self.instance, 'name', '')) or '').strip()
+        if not nome:
+            raise serializers.ValidationError({'name': 'Escreva o nome do setor.'})
+        qs = ConfigBoatSector.objects.filter(boat=boat, name__iexact=nome)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError({'name': 'Este navio já tem um setor com esse nome.'})
+        attrs['name'] = nome
+
+        # A correspondência com o catálogo é de UMA para uma dentro do navio.
+        equiv = attrs.get('equivalent', getattr(self.instance, 'equivalent', None))
+        if equiv is not None:
+            outra = ConfigBoatSector.objects.filter(boat=boat, equivalent=equiv)
+            if self.instance:
+                outra = outra.exclude(pk=self.instance.pk)
+            if outra.exists():
+                raise serializers.ValidationError(
+                    {'equivalent': f'"{outra.first().name}" já corresponde a essa cabine neste navio.'})
+        elif 'equivalent' not in attrs and not self.instance:
+            # Cabine nova cujo nome já existe no catálogo nasce correspondida —
+            # é o caso de quem partiu da lista padrão e não mudou nada.
+            achada = ConfigShipCabin.objects.filter(itinerary__isnull=True, name__iexact=nome).first()
+            if achada and not ConfigBoatSector.objects.filter(boat=boat, equivalent=achada).exists():
+                attrs['equivalent'] = achada
+        return attrs
+
+
+class BoatSectorViewSet(viewsets.ModelViewSet):
+    """Os setores de cabine de um navio (nome + foto + a cabine equivalente do
+    catálogo). Filtra por ?boat=<id>; ?all=1 traz os de todos os navios, que é o
+    que a tela de correlação precisa."""
+    serializer_class = BoatSectorSerializer
+    pagination_class = None
+    parser_classes   = [MultiPartParser, FormParser, JSONParser]
+    get_permissions  = _settings_perm('settings_boats')
+
+    def get_queryset(self):
+        qs = ConfigBoatSector.objects.select_related('boat', 'equivalent')
+        if self.action == 'list':
+            boat = self.request.query_params.get('boat')
+            if boat:
+                return qs.filter(boat_id=boat)
+            if self.request.query_params.get('all'):
+                tipo = self.request.query_params.get('kind') or 'navio'
+                return qs.filter(boat__kind=tipo).order_by('boat__name', 'name')
+            return qs.none()
+        return qs
 
 
 class ShipCabinViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
@@ -2400,12 +2562,36 @@ class BusMapRowSerializer(serializers.ModelSerializer):
         fields = ['id', 'deck', 'order', 'left_seats', 'right_seats', 'left_labels', 'right_labels']
 
 
+class BusMapMediaSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = BusMapMedia
+        fields = ['id', 'bus_map', 'file', 'url', 'kind', 'order']
+        extra_kwargs = {'file': {'write_only': True}}
+        read_only_fields = ['kind']
+
+    def get_url(self, obj):
+        try:
+            return obj.file.url
+        except ValueError:
+            return None
+
+
 class BusMapSerializer(serializers.ModelSerializer):
     rows = BusMapRowSerializer(many=True, required=False)
+    # As fotos só saem na leitura: quem envia é o endpoint de mídia (multipart),
+    # como no navio.
+    media = serializers.SerializerMethodField()
 
     class Meta:
         model  = BusMap
-        fields = ['id', 'key', 'label', 'order', 'is_active', 'deck_count', 'rows']
+        fields = ['id', 'key', 'label', 'order', 'is_active', 'deck_count', 'rows',
+                  'bus_class', 'website', 'description', 'attractions', 'is_global', 'media']
+
+    def get_media(self, obj):
+        itens = [m for m in obj.media.all() if not m.is_deleted]
+        return BusMapMediaSerializer(itens, many=True, context=self.context).data
 
     def _save_rows(self, bus_map, rows_data):
         bus_map.rows.all().delete()
@@ -2439,11 +2625,74 @@ class BusMapSerializer(serializers.ModelSerializer):
         return instance
 
 
+class BusMapMediaViewSet(viewsets.ModelViewSet):
+    """Fotos/vídeos de um ônibus (upload multipart) — mesma receita do barco."""
+    serializer_class = BusMapMediaSerializer
+    pagination_class = None
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    get_permissions = _settings_perm('settings_bus_maps', extra_write=['reorder', 'restore'])
+
+    def get_queryset(self):
+        qs = BusMapMedia.objects.all()
+        bus_map = self.request.query_params.get('bus_map')
+        if bus_map:
+            qs = qs.filter(bus_map_id=bus_map)
+        if self.action == 'list':
+            qs = qs.filter(is_deleted=False)
+        return qs
+
+    # Soft-delete, como no barco: excluir só marca (dá para restaurar pelo id).
+    def destroy(self, request, *args, **kwargs):
+        obj = self.get_object()
+        if not obj.is_deleted:
+            obj.is_deleted = True
+            obj.save(update_fields=['is_deleted'])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        obj = self.get_object()
+        if obj.is_deleted:
+            obj.is_deleted = False
+            obj.save(update_fields=['is_deleted'])
+        return Response(BusMapMediaSerializer(obj, context=self.get_serializer_context()).data)
+
+    def perform_create(self, serializer):
+        from passengers.validators import validate_media_file
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        f = self.request.FILES.get('file')
+        if not f:
+            raise DRFValidationError({'file': ['Envie um arquivo de imagem ou vídeo.']})
+        try:
+            kind_str, processed = validate_media_file(f)
+        except DjangoValidationError as e:
+            raise DRFValidationError({'file': e.messages})
+        kind = BusMapMedia.VIDEO if kind_str == 'video' else BusMapMedia.IMAGE
+        serializer.save(kind=kind, file=processed)
+
+    @action(detail=False, methods=['post'], url_path='reorder')
+    def reorder(self, request):
+        ids = request.data.get('ids', [])
+        for i, mid in enumerate(ids):
+            BusMapMedia.objects.filter(id=mid).update(order=i)
+        return Response({'ok': True})
+
+
 class BusMapViewSet(viewsets.ModelViewSet):
-    queryset         = BusMap.objects.prefetch_related('rows').all()
+    queryset         = BusMap.objects.prefetch_related('rows', 'media').all()
     serializer_class = BusMapSerializer
     pagination_class = None
     get_permissions  = _settings_perm('settings_bus_maps')
+
+    def get_queryset(self):
+        """O catálogo mostra os ônibus de TODO MUNDO. Um ônibus criado dentro de
+        um roteiro (`is_global=False`) fica só lá — quem quiser ver todos pede
+        `?todos=1` (é o que a aba Rodoviário faz para achar o dela)."""
+        qs = super().get_queryset()
+        if self.action == 'list' and self.request.query_params.get('todos') != '1':
+            qs = qs.filter(is_global=True)
+        return qs
 
 
 # ── Configurações globais do sistema ─────────────────────────────────────────
@@ -2471,7 +2720,34 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
         model  = SystemSettings
         fields = ['deadline_notification_emails', 'list_notification_users', 'list_notification_users_data',
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
-                  'passenger_address_required']
+                  'passenger_address_required',
+                  'text_font_family', 'text_font_size', 'text_align', 'text_line_height',
+                  'text_color', 'text_highlight']
+
+    def validate_text_font_size(self, v):
+        # Corpo de texto fora disto não é escolha, é engano (e o editor fica
+        # impossível de usar).
+        return max(9, min(int(v or 15), 32))
+
+    def validate_text_line_height(self, v):
+        return max(100, min(int(v or 160), 300))
+
+    # As duas cores só aceitam hexadecimal (ou vazio, que é "sem cor"): o valor
+    # vai direto para uma variável de CSS, então texto solto aqui viraria estilo
+    # quebrado na tela de todo mundo.
+    def _cor(self, v):
+        v = (v or '').strip()
+        if not v:
+            return ''
+        if not re.fullmatch(r'#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})', v):
+            raise serializers.ValidationError('Cor inválida — use hexadecimal, como #1f2937.')
+        return v.lower()
+
+    def validate_text_color(self, v):
+        return self._cor(v)
+
+    def validate_text_highlight(self, v):
+        return self._cor(v)
 
 @api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
@@ -2493,8 +2769,13 @@ def system_settings(request):
         # `passenger_address_required` entra aqui porque QUEM CADASTRA passageiro
         # precisa dela para saber se cobra o endereço — e cadastrar passageiro
         # não é privilégio de admin.
+        # O padrão de formatação também vem para todo mundo: quem ESCREVE no
+        # roteiro precisa ver o texto com a cara que ele vai ter, e isso não é
+        # privilégio de admin (mudar o padrão, sim — o PATCH continua fechado).
         data = {k: data.get(k) for k in ('a_vista_discount_mode', 'a_vista_discount_value',
-                                         'a_vista_payment_method', 'passenger_address_required')}
+                                         'a_vista_payment_method', 'passenger_address_required',
+                                         'text_font_family', 'text_font_size', 'text_align',
+                                         'text_line_height', 'text_color', 'text_highlight')}
     return Response(data)
 
 
@@ -2534,6 +2815,7 @@ BRANDING_SLOTS = {
     'contract': 'logo_contract',  # PDF dos contratos
     'voucher':  'logo_voucher',   # PDF dos vouchers
     'list':     'logo_list',      # PDF da lista de passageiros
+    'share':    'logo_share',     # página do link público de documentos
 }
 # Campo da imagem ORIGINAL (não-destrutivo) de cada slot.
 BRANDING_ORIGINAL_SLOTS = {slot: f'{field}_original' for slot, field in BRANDING_SLOTS.items()}

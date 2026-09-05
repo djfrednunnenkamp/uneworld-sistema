@@ -77,9 +77,19 @@ class ConfigLanguage(models.Model):
 
 class ConfigCountry(models.Model):
     name      = models.CharField('Nome', max_length=100, unique=True)
+    # Nome sem acento e em minúsculas, para a busca casar "mexico" com "México".
+    # A cidade já tinha o dela; o país e o estado não, e por isso procurar
+    # "porto portugal" não achava nada — o termo do país batia numa coluna
+    # acentuada. Ver CityViewSet.
+    name_ascii = models.CharField(max_length=100, blank=True, default='', db_index=True)
     code      = models.CharField('Código ISO', max_length=10, blank=True)
     continent = models.ForeignKey('ConfigContinent', null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='countries', verbose_name='Continente')
+
+    def save(self, *args, **kwargs):
+        from .textsearch import normalize_text
+        self.name_ascii = normalize_text(self.name)
+        super().save(*args, **kwargs)
 
     class Meta:
         ordering = ['name']
@@ -92,7 +102,13 @@ class ConfigCountry(models.Model):
 class ConfigState(models.Model):
     country = models.ForeignKey(ConfigCountry, on_delete=models.CASCADE, related_name='states')
     name    = models.CharField('Nome', max_length=100)
+    name_ascii = models.CharField(max_length=100, blank=True, default='', db_index=True)
     code    = models.CharField('Código', max_length=20, blank=True)
+
+    def save(self, *args, **kwargs):
+        from .textsearch import normalize_text
+        self.name_ascii = normalize_text(self.name)
+        super().save(*args, **kwargs)
 
     class Meta:
         ordering = ['name']
@@ -163,12 +179,22 @@ class ConfigPaymentPlan(models.Model):
     down_payment_mode    = models.CharField('Tipo da entrada', max_length=10, choices=DOWN_PAYMENT_MODE_CHOICES, default='percent')
     # Interpretado conforme down_payment_mode: 'percent' → % do total; 'valor' → R$.
     down_payment_value   = models.DecimalField('Entrada (valor ou %)', max_digits=12, decimal_places=2, default=0)
+    # UMA forma (a principal) e a LISTA das aceitas. O modelo diz o que a
+    # operadora aceita — "entrada no Pix ou no boleto" —, e quem fecha o contrato
+    # escolhe uma. Antes disso, oferecer duas formas obrigava a duplicar o modelo
+    # inteiro só para trocar a palavra.
+    #
+    # O campo antigo continua sendo a PRIMEIRA da lista (`save` mantém os dois em
+    # dia): tudo o que já lia `down_payment_method` — contrato, revisão, lâmina —
+    # continua lendo, sem saber que agora há uma lista.
     down_payment_method  = models.CharField('Forma de pagamento da entrada', max_length=100, blank=True)
+    down_payment_methods = models.JSONField('Formas aceitas na entrada', default=list, blank=True)
     # Passo de arredondamento (em R$) aplicado ao valor da entrada quando o modelo
     # vira contrato. Ex.: 0.01 = centavos (2 casas), 1 = real inteiro, 10, 100…
     down_payment_rounding = models.DecimalField('Arredondamento da entrada (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
     installments_count   = models.PositiveSmallIntegerField('Nº de parcelas', default=0)
     payment_method       = models.CharField('Forma de pagamento', max_length=100, blank=True)
+    payment_methods      = models.JSONField('Formas aceitas nas parcelas', default=list, blank=True)
     # Passo de arredondamento (em R$) aplicado ao valor de CADA parcela.
     installment_rounding = models.DecimalField('Arredondamento das parcelas (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
     # Juros por FAIXA de nº de parcelas. Lista de {up_to, rate}: aplica `rate`% ao
@@ -189,6 +215,31 @@ class ConfigPaymentPlan(models.Model):
 
     def __str__(self):
         return self.name
+
+    @staticmethod
+    def _formas(lista, principal):
+        """Lista limpa (sem vazio, sem repetido, na ordem escolhida) começando
+        pela principal — é ela que os lugares antigos leem."""
+        nomes = [str(x).strip() for x in (lista or []) if str(x).strip()]
+        if principal and principal.strip() and principal.strip() not in nomes:
+            nomes.insert(0, principal.strip())
+        vistos, limpa = set(), []
+        for n in nomes:
+            if n.lower() not in vistos:
+                vistos.add(n.lower())
+                limpa.append(n)
+        return limpa
+
+    def save(self, *args, **kwargs):
+        # Os dois lados sempre em dia: a lista manda, e o campo antigo é a
+        # primeira dela. Quem gravar só o campo antigo (cliente velho, importação
+        # de CSV) ganha a lista com um item.
+        for lista_campo, campo in (('payment_methods', 'payment_method'),
+                                   ('down_payment_methods', 'down_payment_method')):
+            formas = self._formas(getattr(self, lista_campo, None), getattr(self, campo, ''))
+            setattr(self, lista_campo, formas)
+            setattr(self, campo, formas[0] if formas else '')
+        super().save(*args, **kwargs)
 
 
 class ConfigExchangeRate(models.Model):
@@ -463,11 +514,80 @@ class ConfigAccommodation(models.Model):
         return self.name
 
 
+# Navio e trem andam juntos no sistema: são veículos com cabine, e o que muda é
+# o rótulo. Ver o comentário em ConfigBoat.
+TIPO_DE_VEICULO = [('navio', 'Navio'), ('trem', 'Trem')]
+
+
+def cabin_photo_path(instance, filename):   # a foto do SETOR de cabines
+    """Nome único (uuid) para a foto de uma categoria de cabine."""
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'bin'
+    return f'cabines/{uuid.uuid4().hex}.{ext}'
+
+
+class ConfigBoatSector(models.Model):
+    """Um SETOR de cabines do navio — "Balcão Juliet Inferior", "Cabine Externa".
+
+    É a única divisão de cabine que pertence ao navio: o setor existe no barco,
+    tem a foto do barco e não muda de roteiro para roteiro. As CATEGORIAS que
+    moram dentro dele (Duplo Casal, Twin, Single) são decisão comercial e vêm do
+    modelo padrão (Configurações › Cabines de navio) na hora em que o navio
+    entra num roteiro — lá elas podem ser ajustadas roteiro a roteiro.
+
+    A foto é do setor, não da categoria: as três cabines do "Balcão Juliet
+    Superior" mostram todas a mesma. Um navio tem três ou quatro dessas.
+    """
+    boat  = models.ForeignKey('config_api.ConfigBoat', on_delete=models.CASCADE, related_name='sectors')
+    name  = models.CharField('Setor', max_length=200)
+    # Sem foto é comum: o setor nasce só com o nome e a foto vem depois.
+    image = models.ImageField('Foto', upload_to=cabin_photo_path, storage=public_media_storage,
+                              null=True, blank=True)
+    # A CABINE DO CATÁLOGO que esta corresponde (Configurações › Cabines de
+    # navio). Cada navio batiza a cabine do seu jeito — "Balcão Juliet Inferior"
+    # num, "Varanda Inferior" noutro — e é isto que diz que as duas são a mesma
+    # coisa na hora de vender: o roteiro passa a agrupá-las sob o nome do
+    # catálogo, em vez de virar duas linhas de preço para o mesmo produto.
+    equivalent = models.ForeignKey('config_api.ConfigShipCabin', null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name='+',
+                                   verbose_name='Cabine equivalente')
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(fields=['boat', 'name'], name='uniq_setor_do_navio'),
+            # Um navio não pode ter duas cabines valendo a mesma do catálogo:
+            # a correspondência é de uma para uma dentro do barco.
+            models.UniqueConstraint(fields=['boat', 'equivalent'],
+                                    condition=models.Q(equivalent__isnull=False),
+                                    name='uniq_equivalencia_no_navio'),
+        ]
+        verbose_name = 'Setor de cabines'
+        verbose_name_plural = 'Setores de cabines'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigShipCabin(models.Model):
-    """Tipo de cabine de navio (aba Valores › Navio). Igual ao tipo de acomodação:
-    nome + capacidade + se é para casal. Opcionalmente agrupado em uma categoria/
-    setor (ex.: "Balcão Juliet Inferior") para organizar os tipos (Duplo/Twin/
-    Single) do mesmo setor. Cadastrado nas Configurações."""
+    """Cabine de navio. Dois escopos, e a diferença importa:
+
+      sem roteiro → o MODELO PADRÃO (Configurações › Cabines de navio): só os
+                    NOMES das cabines (Interior, Externa, Varanda, Suíte), que é
+                    a lista de onde um navio novo parte para montar os setores
+                    dele. Aqui só `name` vale — `category`, `capacity` e
+                    `is_couple` ficam no padrão e não são usados: ocupação
+                    (Duplo Casal, Twin, Single) é tipo de ACOMODAÇÃO, não cabine;
+
+      com roteiro → a cópia FIXA feita quando o navio entrou no roteiro: uma
+                    linha por cabine do navio × acomodação — `category` é a
+                    cabine ("Balcão Juliet Inferior") e `name`/`capacity`/
+                    `is_couple` são a ocupação. É assim que o preço agrupa
+                    (categoria + capacidade). Mexer no navio depois não mexe
+                    aqui — roteiro vendido não muda sozinho.
+    """
+    # De qual VEÍCULO é esta cabine — o catálogo de trem não se mistura com o de
+    # navio. Na cópia do roteiro ela nasce com o tipo do veículo que a trouxe.
+    kind      = models.CharField('Tipo', max_length=10, choices=TIPO_DE_VEICULO, default='navio', db_index=True)
     category  = models.CharField('Categoria / setor', max_length=200, blank=True, default='', db_index=True)
     name      = models.CharField('Nome', max_length=200)
     capacity  = models.PositiveIntegerField('Capacidade (pessoas)', default=1)
@@ -475,16 +595,18 @@ class ConfigShipCabin(models.Model):
     # Vínculo OPCIONAL com um roteiro (igual à acomodação): null = global; setado
     # = exclusivo do roteiro.
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
-
     class Meta:
-        ordering = ['category', 'name']
-        # Nome único DENTRO de cada categoria — nos globais e dentro de cada roteiro.
+        ordering = ['kind', 'category', 'name']
+        # Nome único dentro de cada escopo: no modelo padrão e, por setor,
+        # dentro de cada roteiro.
         constraints = [
-            models.UniqueConstraint(fields=['category', 'name'], condition=models.Q(itinerary__isnull=True), name='uniq_global_cabin'),
+            models.UniqueConstraint(fields=['kind', 'category', 'name'],
+                                    condition=models.Q(itinerary__isnull=True),
+                                    name='uniq_global_cabin'),
             models.UniqueConstraint(fields=['itinerary', 'category', 'name'], name='uniq_roteiro_cabin'),
         ]
-        verbose_name = 'Tipo de cabine'
-        verbose_name_plural = 'Tipos de cabine'
+        verbose_name = 'Categoria de cabine'
+        verbose_name_plural = 'Categorias de cabine'
 
     def __str__(self):
         return f'{self.category} - {self.name}' if self.category else self.name
@@ -562,8 +684,22 @@ class Airport(models.Model):
         return ' — '.join(p for p in parts if p)
 
 
+def bus_media_path(instance, filename):
+    """Nome único (uuid) para as fotos do ônibus, preservando a extensão."""
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'bin'
+    return f'buses/{uuid.uuid4().hex}.{ext}'
+
+
 class BusMap(models.Model):
-    """Mapa de assentos de um ônibus, configurável fileira a fileira."""
+    """CADASTRO DE ÔNIBUS: a ficha do veículo e o mapa de assentos dele.
+
+    Começou como só o mapa (fileira a fileira), e é por isso que a tabela se
+    chama assim. Hoje guarda também o que o passageiro pergunta antes de
+    escolher a poltrona — nome, site, classe, descrição, o que tem a bordo e as
+    fotos —, do mesmo jeito que o navio e o trem (`ConfigBoat`). O mapa de
+    assentos continua aqui, nas `rows`; na tela ele virou um pop-up de dentro do
+    cadastro, porque é detalhe de layout, não a identidade do ônibus.
+    """
     DECK_COUNT_CHOICES = [(1, 'Andar único'), (2, 'Dois andares')]
 
     key        = models.SlugField('Chave', max_length=60, unique=True)
@@ -572,10 +708,20 @@ class BusMap(models.Model):
     is_active  = models.BooleanField('Ativo', default=True)
     deck_count = models.PositiveSmallIntegerField('Andares do ônibus', choices=DECK_COUNT_CHOICES, default=1)
 
+    # False = ônibus criado dentro de um roteiro, que não entra no catálogo de
+    # todo mundo (mesma ideia do `ConfigBoat.is_global`).
+    is_global   = models.BooleanField('No catálogo geral', default=True, db_index=True)
+
+    # ── A ficha do ônibus ────────────────────────────────────────────────────
+    bus_class   = models.CharField('Classe', max_length=100, blank=True, default='')
+    website     = models.CharField('Site', max_length=500, blank=True, default='')
+    description = models.TextField('Descrição', blank=True, default='')
+    attractions = models.JSONField('A bordo', default=list, blank=True)
+
     class Meta:
         ordering = ['order', 'label']
-        verbose_name = 'Mapa de ônibus'
-        verbose_name_plural = 'Mapas de ônibus'
+        verbose_name = 'Ônibus'
+        verbose_name_plural = 'Ônibus'
 
     def __str__(self):
         return self.label
@@ -601,6 +747,26 @@ class BusMapRow(models.Model):
 
     def __str__(self):
         return f'{self.bus_map.label} · fileira {self.order + 1}'
+
+
+class BusMapMedia(models.Model):
+    """Foto ou vídeo de um ônibus — mesma receita das mídias do barco."""
+    IMAGE = 'image'
+    VIDEO = 'video'
+    bus_map     = models.ForeignKey(BusMap, on_delete=models.CASCADE, related_name='media')
+    file        = models.FileField('Arquivo', upload_to=bus_media_path, storage=public_media_storage)
+    kind        = models.CharField('Tipo', max_length=10, default=IMAGE)
+    order       = models.PositiveIntegerField('Ordem', default=0)
+    uploaded_at = models.DateTimeField('Enviado em', auto_now_add=True)
+    is_deleted  = models.BooleanField('Excluída', default=False, db_index=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Mídia de ônibus'
+        verbose_name_plural = 'Mídias de ônibus'
+
+    def __str__(self):
+        return f'{self.bus_map_id} · {self.kind}'
 
 
 class PermissionProfile(models.Model):
@@ -764,6 +930,10 @@ class SystemSettings(models.Model):
     logo_contract = models.ImageField('Logo dos contratos', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_voucher  = models.ImageField('Logo dos vouchers', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_list     = models.ImageField('Logo do PDF da lista de passageiros', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
+    # Página que quem recebe um LINK PÚBLICO de documento vê — é a única tela do
+    # sistema aberta a quem não tem conta, e a logo dela é a cara da operadora
+    # para fora.
+    logo_share    = models.ImageField('Logo da página de link público', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     # Não-destrutivo: a imagem ORIGINAL de cada logo (para reabrir/desfazer o
     # enquadramento). Os dados do recorte ficam em `branding_crops` (slot → {u,v,du,dv,fw,fh}).
     logo_system_original   = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
@@ -776,6 +946,7 @@ class SystemSettings(models.Model):
     logo_contract_original = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_voucher_original  = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_list_original     = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
+    logo_share_original    = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     branding_crops = models.JSONField('Recortes das logos', default=dict, blank=True)
     # Template GLOBAL padrão do voucher (blocos). Vazio = usa o padrão do código
     # (vouchers.models.DEFAULT_VOUCHER_BLOCKS). Cada lista pode ter o seu próprio.
@@ -785,6 +956,29 @@ class SystemSettings(models.Model):
     # Cores do tema (hex). Vazio = usa a cor padrão do sistema.
     color_primary   = models.CharField('Cor principal', max_length=9, blank=True, default='')
     color_secondary = models.CharField('Cor secundária', max_length=9, blank=True, default='')
+
+    # ── Padrão de formatação do texto dos roteiros ───────────────────────────
+    # Como o texto do roteiro (dia a dia, informações, observações) se apresenta
+    # por padrão: a fonte, o corpo, o alinhamento e a entrelinha. Vale para o
+    # editor, para a prévia e para tudo o que é escrito ali — sem nada gravado
+    # em cada parágrafo, então mudar aqui muda o passado junto.
+    #
+    # Continua dando para mudar uma palavra dentro do roteiro (cor, tamanho,
+    # negrito): o que se define aqui é o PONTO DE PARTIDA, não uma trava.
+    text_font_family = models.CharField('Fonte padrão do texto', max_length=120, blank=True, default='')
+    text_font_size   = models.PositiveSmallIntegerField('Corpo do texto (px)', default=15)
+    TEXT_ALIGN_CHOICES = [('left', 'À esquerda'), ('justify', 'Justificado'),
+                          ('center', 'Centralizado'), ('right', 'À direita')]
+    text_align       = models.CharField('Alinhamento padrão', max_length=8, choices=TEXT_ALIGN_CHOICES, default='left')
+    # Entrelinha em CENTÉSIMOS (160 = 1,6) — inteiro evita o arredondamento de
+    # decimal viajando entre banco, JSON e CSS.
+    text_line_height = models.PositiveSmallIntegerField('Entrelinha (×100)', default=160)
+    # Cor da letra e marca-texto padrão (hex, ex.: '#1f2937'). VAZIO é o normal
+    # e quer dizer "acompanha o tema": no claro o texto sai escuro, no escuro
+    # sai claro. Escolher uma cor fixa aqui vale nos dois temas — é o preço de
+    # querer uma cor específica, e por isso o padrão de fábrica é vazio.
+    text_color     = models.CharField('Cor padrão da letra', max_length=9, blank=True, default='')
+    text_highlight = models.CharField('Marca-texto padrão', max_length=9, blank=True, default='')
 
     class Meta:
         verbose_name = 'Configurações do sistema'
@@ -847,21 +1041,6 @@ class ConfigContinent(models.Model):
         return self.name
 
 
-class ConfigItineraryType(models.Model):
-    """Tipo de roteiro como LISTA extensível (ex.: Aéreo, Terrestre, Marítimo,
-    Cruzeiro, Rodoviário). Complementa — não substitui — o campo de choices
-    Itinerary.trip_type ('aereo'/'terrestre'), que é preservado por compatibilidade."""
-    name = models.CharField('Nome', max_length=120, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Tipo de Roteiro'
-        verbose_name_plural = 'Tipos de Roteiro'
-
-    def __str__(self):
-        return self.name
-
-
 class ConfigMaritimeCompany(models.Model):
     """Companhia marítima / de cruzeiro (ex.: MSC, Costa, Royal Caribbean)."""
     name    = models.CharField('Nome', max_length=200, unique=True)
@@ -871,20 +1050,6 @@ class ConfigMaritimeCompany(models.Model):
         ordering = ['name']
         verbose_name = 'Companhia Marítima'
         verbose_name_plural = 'Companhias Marítimas'
-
-    def __str__(self):
-        return self.name
-
-
-class ConfigKeyword(models.Model):
-    """Palavra-chave de roteiro (tag). Cadastrada em Configurações e escolhida nos
-    roteiros; pode ser criada na hora pelo popup do roteiro."""
-    name = models.CharField('Nome', max_length=120, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Palavra-chave'
-        verbose_name_plural = 'Palavras-chave'
 
     def __str__(self):
         return self.name
@@ -924,6 +1089,11 @@ class ConfigFlightClass(models.Model):
     Pode ser personalizada por roteiro (FK itinerary opcional, igual à
     acomodação/cabine): null = global; setado = exclusiva do roteiro."""
     name = models.CharField('Nome', max_length=80)
+    # A classe PADRÃO — a estrelinha da lista. Uma só por escopo (o cadastro
+    # geral tem a sua; um roteiro com classes próprias tem a dele): é ela que já
+    # vem preenchida ao lançar um custo aéreo, porque quase todo roteiro vende
+    # sempre na mesma classe e escolher de novo a cada custo é digitação à toa.
+    is_default = models.BooleanField('Classe padrão', default=False, db_index=True)
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
 
     class Meta:
@@ -948,20 +1118,6 @@ class ConfigInclusion(models.Model):
         ordering = ['name']
         verbose_name = 'Incluso'
         verbose_name_plural = 'Inclusos'
-
-    def __str__(self):
-        return self.name
-
-
-class ConfigHighlight(models.Model):
-    """Destaque de um pacote/roteiro (ex.: Guia em português, City tour incluso,
-    Hotéis 5 estrelas). Cadastrado em Configurações e escolhido nos roteiros."""
-    name = models.CharField('Nome', max_length=200, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Destaque'
-        verbose_name_plural = 'Destaques'
 
     def __str__(self):
         return self.name
@@ -1072,17 +1228,36 @@ class ConfigHotelMedia(models.Model):
 
 
 class ConfigBoat(models.Model):
-    """Catálogo de barcos (Configurações). Nome, site, descrição e mídias."""
+    """Catálogo de navios E TRENS (Configurações). Nome, site, descrição e mídias.
+
+    Trem e navio são a mesma coisa para o sistema: um veículo com cabines, que
+    entra no roteiro com data de embarque e cujas cabines viram linha de preço.
+    Em vez de duplicar tabela, serializer, tela e — pior — as FKs de preço,
+    contrato e reserva que apontam para a cabine, o que muda é o `kind`. Quem
+    lista filtra por ele; o resto do sistema nem precisa saber.
+    """
+    kind        = models.CharField('Tipo', max_length=10, choices=TIPO_DE_VEICULO, default='navio', db_index=True)
     name        = models.CharField('Nome', max_length=300, db_index=True)
     website     = models.CharField('Site', max_length=500, blank=True)
     description = models.TextField('Descrição', blank=True, default='')
     # False = barco criado só para um roteiro (não aparece no catálogo geral).
     is_global   = models.BooleanField('No catálogo geral', default=True, db_index=True)
 
+    # ── A ficha do navio ─────────────────────────────────────────────────────
+    # O que o passageiro pergunta antes de escolher a cabine: o que tem a bordo,
+    # de quando é o navio (e de quando é a última reforma — num navio de 1998
+    # reformado ano passado, a reforma conta mais que o ano de construção),
+    # quanta gente leva e quantos decks tem.
+    attractions      = models.JSONField('Atrações', default=list, blank=True)
+    built_year       = models.PositiveSmallIntegerField('Ano de construção', null=True, blank=True)
+    refurbished_year = models.PositiveSmallIntegerField('Ano da última reforma', null=True, blank=True)
+    capacity         = models.PositiveIntegerField('Capacidade (passageiros)', null=True, blank=True)
+    decks            = models.PositiveSmallIntegerField('Decks', null=True, blank=True)
+
     class Meta:
         ordering = ['name']
-        verbose_name = 'Barco'
-        verbose_name_plural = 'Barcos'
+        verbose_name = 'Navio/trem'
+        verbose_name_plural = 'Navios e trens'
 
     def __str__(self):
         return self.name

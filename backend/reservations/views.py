@@ -397,7 +397,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
                 'itinerary': itin_id, 'itinerary_name': None,
                 'cover': None, 'start_date': None, 'end_date': None,
                 'seats_for_sale': None, 'passengers': 0, 'available': None,
-                'online_percent': 0.0, 'imediato_percent': 0.0,
+                'online_percent': 0.0, 'imediato_percent': 0.0, 'deadline_hours': None,
                 'available_online': None, 'available_imediato': None, 'reserved_active': 0,
                 'total': 0, 'sem_pagamento': 0, 'pagamento_imediato': 0, 'operadora': 0,
                 'pendente': 0, 'paga': 0, 'convertida': 0, 'expirada': 0, 'cancelada': 0,
@@ -454,6 +454,14 @@ class ReservationViewSet(viewsets.ModelViewSet):
             row['seats_for_sale'] = seats
             row['online_percent'] = float(on or 0)
             row['imediato_percent'] = float(im or 0)
+            # Prazo da reserva sem pagamento, em horas. Sai do VIVO (não da foto
+            # publicada, como os percentuais acima): é exatamente o que o
+            # `perform_create` aplica quando a própria agência reserva. Assim o
+            # valor que a operadora vê sugerido no pop-up é o mesmo que o sistema
+            # usaria sozinho. Roteiro sem override herda o padrão global.
+            _pricing = getattr(itin, 'pricing', None)
+            _dh = getattr(_pricing, 'reservation_deadline_hours', None) if _pricing else None
+            row['deadline_hours'] = _dh if _dh is not None else rsettings.deadline_hours
             vivos.add(itin.id)
 
         # Passageiros já nas listas do roteiro (passageiro real, não bloqueio; lista e

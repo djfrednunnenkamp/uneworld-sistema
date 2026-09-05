@@ -316,8 +316,28 @@ class PassengerListSerializer(serializers.ModelSerializer):
     def get_departure_city_data(self, obj):
         if obj.departure_city_id:
             c = obj.departure_city
-            return {'id': c.id, 'name': c.name}
+            # Estado e país junto: a cidade de saída é escolhida numa busca, e
+            # "Palmas" sozinha é duas cidades diferentes (TO e PR).
+            return {'id': c.id, 'name': c.name,
+                    'state_name':   c.state.name if c.state_id else None,
+                    'country_name': c.state.country.name if c.state_id else None}
         return None
+
+    def validate(self, attrs):
+        """A cidade de saída manda em estado e país.
+
+        Quem edita a lista escolhe a cidade numa barra de busca só — estado e
+        país existem para agrupar (aba "Origens", relatórios) e não são
+        digitados. Derivar aqui evita o par errado quando o cliente manda só a
+        cidade, ou manda a cidade nova com o estado da escolha anterior.
+        """
+        attrs = super().validate(attrs)
+        if 'departure_city' in attrs:
+            cidade = attrs['departure_city']
+            if cidade is not None:
+                attrs['departure_state']   = cidade.state
+                attrs['departure_country'] = cidade.state.country
+        return attrs
 
     def get_bus_map_data(self, obj):
         if obj.bus_map_id:
@@ -573,7 +593,11 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_origin_city_data(self, obj):
         if obj.origin_city_id:
             c = obj.origin_city
-            return {'id': c.id, 'name': c.name}
+            # Estado e país junto: o campo de origem é uma busca de cidade, e
+            # "Palmas" sozinha é duas cidades diferentes (TO e PR).
+            return {'id': c.id, 'name': c.name,
+                    'state_name':   c.state.name if c.state_id else None,
+                    'country_name': c.state.country.name if c.state_id else None}
         return None
 
     def get_origin_airport_data(self, obj):

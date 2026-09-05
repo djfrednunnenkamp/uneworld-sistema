@@ -51,6 +51,10 @@ class Itinerary(models.Model):
     ]
 
     name        = models.CharField('Nome da viagem', max_length=300)
+    # Linha de apoio do título — o que o nome não cabe dizer ("11 dias · saída
+    # garantida", "Réveillon em Lisboa"). Aparece embaixo do nome no roteiro e
+    # acompanha o título onde ele for mostrado; vazio = simplesmente não existe.
+    subtitle    = models.CharField('Subtítulo', max_length=200, blank=True, default='')
     slug        = models.SlugField('Slug', max_length=350, unique=True, blank=True)
     start_date  = models.DateField('Data de início', null=True, blank=True)
     end_date    = models.DateField('Data de término', null=True, blank=True)
@@ -60,10 +64,21 @@ class Itinerary(models.Model):
     # Capacidade total de pessoas do roteiro (nº de lugares no bloqueio aéreo).
     capacity        = models.PositiveIntegerField('Capacidade (pessoas)', null=True, blank=True)
     trip_type   = models.CharField('Tipo', max_length=20, choices=TYPE_CHOICES, default='aereo')
-    # Produto próprio da UneWorld (operação própria) vs. de terceiro/parceiro.
-    is_own_product = models.BooleanField('Produto próprio da UneWorld', default=True)
-    # Marca o roteiro como destaque (ex.: aparecer em vitrine/home).
-    is_featured    = models.BooleanField('Destaque do roteiro', default=False)
+    # COMO o roteiro é operado (a modalidade) e DE QUEM ele é (a origem). Eram um
+    # interruptor só ("produto próprio da UneWorld, sim/não"), que misturava as
+    # duas perguntas: um bloqueio de assentos numa saída regular de parceiro não
+    # tinha como ser dito. A ordenação do site ("próprios primeiro") olha a
+    # ORIGEM — é o que separa o que é da casa do que é de terceiro.
+    PRODUCT_KIND_CHOICES = [
+        ('proprio',          'Produto próprio'),
+        ('bloqueios',        'Bloqueios'),
+        ('saidas_regulares', 'Saídas regulares'),
+    ]
+    product_kind   = models.CharField('Modalidade', max_length=20,
+                                       choices=PRODUCT_KIND_CHOICES, default='proprio')
+    PRODUCT_ORIGIN_CHOICES = [('uneworld', 'Produto UneWorld'), ('parceiros', 'Parceiros')]
+    product_origin = models.CharField('Origem do produto', max_length=12,
+                                       choices=PRODUCT_ORIGIN_CHOICES, default='uneworld')
     # Selo/etiqueta em destaque no canto da capa (ex.: "ÚLTIMAS VAGAS"). Texto +
     # cor de fundo escolhidos pelo usuário; aparece na vitrine e nos previews.
     badge_text     = models.CharField('Texto do selo', max_length=40, blank=True, default='')
@@ -72,6 +87,7 @@ class Itinerary(models.Model):
     # (Voo/Barco/Terrestre). Independentes: um roteiro pode ter mais de um.
     has_voo        = models.BooleanField('Transporte aéreo (Voo)', default=False)
     has_barco      = models.BooleanField('Transporte marítimo (Barco)', default=False)
+    has_trem       = models.BooleanField('Transporte ferroviário (Trem)', default=False)
     has_terrestre  = models.BooleanField('Transporte terrestre', default=False)
     # Categoria puxa da lista "Categorias de acomodação" (Configurações › Categorias),
     # onde ficam Standard/Luxo/Internacional/Nacional etc.
@@ -85,12 +101,8 @@ class Itinerary(models.Model):
 
     # ── Classificação (campos migrados do WordPress) ──
     # ADITIVOS: não substituem `trip_type` (choices aereo/terrestre) nem `category`,
-    # que continuam existindo e funcionando. `itinerary_type` é a taxonomia extensível
-    # por lista; `maritime_company` só se aplica a roteiros marítimos/cruzeiros;
-    # `cities` são as cidades visitadas (múltipla seleção).
-    itinerary_type   = models.ForeignKey('config_api.ConfigItineraryType', null=True, blank=True,
-                                          on_delete=models.SET_NULL, related_name='itineraries',
-                                          verbose_name='Tipo de roteiro (lista)')
+    # que continuam existindo e funcionando. `maritime_company` só se aplica a
+    # roteiros marítimos/cruzeiros; `cities` são as cidades visitadas.
     maritime_company = models.ForeignKey('config_api.ConfigMaritimeCompany', null=True, blank=True,
                                           on_delete=models.SET_NULL, related_name='itineraries',
                                           verbose_name='Companhia marítima')
@@ -100,16 +112,10 @@ class Itinerary(models.Model):
                                                related_name='itineraries', verbose_name='Países')
     airports         = models.ManyToManyField('config_api.Airport', blank=True,
                                                related_name='itineraries', verbose_name='Aeroportos')
-    keywords         = models.ManyToManyField('config_api.ConfigKeyword', blank=True,
-                                               related_name='itineraries', verbose_name='Palavras-chave')
     inclusions       = models.ManyToManyField('config_api.ConfigInclusion', blank=True,
                                                related_name='itineraries', verbose_name='Inclusos no pacote')
     # Quantidade por item incluso: {"<inclusion_id>": <qtde>}. Ausente/1 = uma vez.
     inclusion_counts = models.JSONField('Quantidades dos inclusos', default=dict, blank=True)
-    highlights       = models.ManyToManyField('config_api.ConfigHighlight', blank=True,
-                                               related_name='itineraries', verbose_name='Destaques')
-    itinerary_types  = models.ManyToManyField('config_api.ConfigItineraryType', blank=True,
-                                               related_name='typed_itineraries', verbose_name='Tipos de roteiro')
     special_dates    = models.ManyToManyField('config_api.ConfigSpecialDate', blank=True,
                                                related_name='itineraries', verbose_name='Datas especiais')
 
@@ -121,6 +127,20 @@ class Itinerary(models.Model):
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
     custom_clauses = models.JSONField('Cláusulas personalizadas', default=list, blank=True)
+    # CLÁUSULA QUE DEPENDE DO TRANSPORTE — e da escolha de cada passageiro.
+    #
+    # O mesmo roteiro é vendido com e sem o transporte: quem compra o aéreo junto
+    # e quem chega por conta própria assinam contratos com regras diferentes
+    # (bagagem, remarcação, no-show do voo x apresentar-se no destino). Como as
+    # duas versões existem ao mesmo tempo, elas não cabem na lista de cláusulas
+    # marcadas — que vale para todos.
+    #
+    # Guardado como {slot: identidade}, com os slots 'aereo_com', 'aereo_sem',
+    # 'rodoviario_com' e 'rodoviario_sem'. A identidade é a MESMA convenção do
+    # vínculo de cláusula do opcional: número = cláusula do cadastro
+    # (ContractClause), 'c_xxxx' = cláusula escrita só para este roteiro (vive em
+    # custom_clauses). Slot ausente/vazio = sem cláusula própria naquele caso.
+    transport_clauses = models.JSONField('Cláusulas por transporte', default=dict, blank=True)
     # Sugestão de pagamento (SNAPSHOT/cópia): {name, down_payment_percent,
     # installments_count, payment_method, first_due_days, interval_days}. Vem de um
     # Modelo de pagamento das Configurações ou é criada do zero aqui. O contrato lê
@@ -141,24 +161,30 @@ class Itinerary(models.Model):
     a_vista_payment_method  = models.CharField('Forma de pagamento à vista', max_length=100, blank=True)
 
     # Aba "Informações do Roteiro": campos de texto rico (HTML), editados na intranet.
-    info_general       = models.TextField('Informações', blank=True, default='')
+    info_general       = models.TextField('A experiência', blank=True, default='')
     info_included      = models.TextField('Incluso no Pacote', blank=True, default='')
     info_not_included  = models.TextField('Não Incluso no Pacote', blank=True, default='')
     info_optionals     = models.TextField('Opcionais', blank=True, default='')
-    info_tips          = models.TextField('Dicas de Viagem', blank=True, default='')
     info_documents     = models.TextField('Documentos Necessários', blank=True, default='')
-    info_promo_rules   = models.TextField('Regras Promoção', blank=True, default='')
     info_insurance     = models.TextField('Seguros', blank=True, default='')
-    info_values        = models.TextField('Informações sobre Valores', blank=True, default='')
     info_extras        = models.TextField('Extras', blank=True, default='')
     info_lamina        = models.TextField('Texto informativo da lâmina', blank=True, default='')
-    info_required_docs  = models.TextField('Documentos Obrigatórios', blank=True, default='')
     info_weather        = models.TextField('Clima Previsto', blank=True, default='')
     info_what_to_bring  = models.TextField('O Que Levar', blank=True, default='')
     # Observações por aba (bagagem, políticas, etc.) — editadas nas próprias abas
     # (Voo/Hotéis/Valores/Terrestre/Barco), com suporte a template (igual aos campos
     # de Informações do Roteiro).
     flight_notes        = models.TextField('Observações dos Voos', blank=True, default='')
+    # REGRA DE BAGAGEM do roteiro, estruturada — quantas malas despachadas e de
+    # mão, com peso e medida de cada uma. Vinha escrita à mão na observação dos
+    # voos, onde cada roteiro dizia de um jeito e nada podia ser somado, checado
+    # ou repetido no PDF sem alguém reescrever.
+    #
+    # {'despachadas': {...}, 'mao': {...}, 'observacao': ''} — cada mala com
+    # quantidade, peso_kg e a MEDIDA, que vem nos dois formatos que as companhias
+    # usam: 'lados' (55 × 35 × 25 cm) ou 'soma' (a soma dos três lados, 158 cm).
+    # Ver `utils/bagagem.js` no front, que é quem formata isso para gente ler.
+    baggage             = models.JSONField('Bagagem', default=dict, blank=True)
     hotel_notes         = models.TextField('Observações dos Hotéis', blank=True, default='')
     accommodation_notes = models.TextField('Observações dos Valores', blank=True, default='')
     terrestre_notes     = models.TextField('Observações do Terrestre', blank=True, default='')
@@ -230,22 +256,14 @@ class Itinerary(models.Model):
     info_not_included_template_linked = models.BooleanField(default=False)
     info_optionals_template         = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_optionals_template_linked  = models.BooleanField(default=False)
-    info_tips_template              = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_tips_template_linked       = models.BooleanField(default=False)
     info_documents_template         = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_documents_template_linked  = models.BooleanField(default=False)
-    info_promo_rules_template       = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_promo_rules_template_linked = models.BooleanField(default=False)
     info_insurance_template         = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_insurance_template_linked  = models.BooleanField(default=False)
-    info_values_template            = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_values_template_linked     = models.BooleanField(default=False)
     info_extras_template            = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_extras_template_linked     = models.BooleanField(default=False)
     info_lamina_template            = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_lamina_template_linked     = models.BooleanField(default=False)
-    info_required_docs_template        = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
-    info_required_docs_template_linked = models.BooleanField(default=False)
     info_weather_template              = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     info_weather_template_linked       = models.BooleanField(default=False)
     info_what_to_bring_template        = models.ForeignKey('ItineraryFieldTemplate', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
@@ -745,15 +763,12 @@ class ItineraryFieldTemplate(models.Model):
     Roteiro'. Cada template pertence a UM campo. Ao ser editado nas Configurações,
     reaplica o conteúdo aos roteiros vinculados (vínculo vivo ligado)."""
     FIELD_CHOICES = [
-        ('general',      'Informações'),
+        ('general',      'A experiência'),
         ('included',     'Incluso no Pacote'),
         ('not_included', 'Não Incluso no Pacote'),
         ('optionals',    'Opcionais'),
-        ('tips',         'Dicas de Viagem'),
         ('documents',    'Documentos Necessários'),
-        ('promo_rules',  'Regras Promoção'),
         ('insurance',    'Seguros'),
-        ('values',       'Informações sobre Valores'),
         ('extras',       'Extras'),
         ('lamina',       'Texto informativo da lâmina'),
         ('flights',      'Observações dos Voos'),
@@ -761,7 +776,6 @@ class ItineraryFieldTemplate(models.Model):
         ('accommodation','Observações dos Valores'),
         ('terrestre',    'Observações do Terrestre'),
         ('boat',         'Observações do Barco'),
-        ('required_docs', 'Documentos Obrigatórios'),
         ('weather',       'Clima Previsto'),
         ('what_to_bring', 'O Que Levar'),
     ]
@@ -771,11 +785,8 @@ class ItineraryFieldTemplate(models.Model):
         'included':     ('info_included',     'info_included_template',     'info_included_template_linked'),
         'not_included': ('info_not_included', 'info_not_included_template', 'info_not_included_template_linked'),
         'optionals':    ('info_optionals',    'info_optionals_template',    'info_optionals_template_linked'),
-        'tips':         ('info_tips',         'info_tips_template',         'info_tips_template_linked'),
         'documents':    ('info_documents',    'info_documents_template',    'info_documents_template_linked'),
-        'promo_rules':  ('info_promo_rules',  'info_promo_rules_template',  'info_promo_rules_template_linked'),
         'insurance':    ('info_insurance',    'info_insurance_template',    'info_insurance_template_linked'),
-        'values':       ('info_values',       'info_values_template',       'info_values_template_linked'),
         'extras':       ('info_extras',       'info_extras_template',       'info_extras_template_linked'),
         'lamina':       ('info_lamina',       'info_lamina_template',       'info_lamina_template_linked'),
         'flights':      ('flight_notes',        'flight_notes_template',        'flight_notes_template_linked'),
@@ -783,7 +794,6 @@ class ItineraryFieldTemplate(models.Model):
         'accommodation':('accommodation_notes', 'accommodation_notes_template', 'accommodation_notes_template_linked'),
         'terrestre':    ('terrestre_notes',     'terrestre_notes_template',     'terrestre_notes_template_linked'),
         'boat':         ('boat_notes',          'boat_notes_template',          'boat_notes_template_linked'),
-        'required_docs': ('info_required_docs', 'info_required_docs_template', 'info_required_docs_template_linked'),
         'weather':       ('info_weather', 'info_weather_template', 'info_weather_template_linked'),
         'what_to_bring': ('info_what_to_bring', 'info_what_to_bring_template', 'info_what_to_bring_template_linked'),
     }
@@ -809,7 +819,16 @@ class ItineraryFieldTemplate(models.Model):
         targets = list(Itinerary.objects.filter(**{fk_col: self, linked_col: True}).values_list('pk', flat=True))
         if not targets:
             return
-        Itinerary.objects.filter(pk__in=targets).update(**{content_col: self.content})
+        from itineraries.listas import CAMPOS_DE_LISTA, mesclar_com_template
+        if self.field in CAMPOS_DE_LISTA:
+            # Campo de LISTA: o template não substitui a lista do roteiro — ele
+            # ocupa o topo e o rodapé, e o que o roteiro escreveu fica no meio.
+            # Por isso vai um a um, e não num update em massa.
+            for it in Itinerary.objects.filter(pk__in=targets).only('pk', content_col):
+                novo = mesclar_com_template(getattr(it, content_col) or '', self.content or '')
+                Itinerary.objects.filter(pk=it.pk).update(**{content_col: novo})
+        else:
+            Itinerary.objects.filter(pk__in=targets).update(**{content_col: self.content})
         # O update em massa burla o signal. Loga a reaplicação em cada roteiro afetado
         # com marcador conciso (o conteúdo do campo é texto longo — logar o diff inteiro
         # seria ruído; o essencial é QUE campo foi reaplicado de QUAL template).
@@ -829,6 +848,13 @@ class ItineraryDeparture(models.Model):
     itinerary = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='departures')
     airport   = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Aeroporto de saída')
     expected_pax = models.PositiveIntegerField('Passageiros previstos', null=True, blank=True)  # p/ o cálculo de Valores
+    # QUANTO SE DESCONTA quando o passageiro não quer a passagem ("sem aéreo").
+    # É por SAÍDA porque o bilhete de cada cidade custa o que custa — descontar
+    # o mesmo de quem sai de Curitiba e de quem sai do Rio seria inventar. Vazio
+    # = não se vende sem o aéreo por aqui. Vale para o contrato mais adiante.
+    without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
+    without_air_currency = models.CharField('Moeda do desconto', max_length=3, blank=True, default='')
+    without_air_note     = models.CharField('Observação', max_length=200, blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
@@ -855,6 +881,15 @@ class ItineraryFlight(models.Model):
     destination   = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Destino')
     departs_at    = models.DateTimeField('Saída', null=True, blank=True)
     arrives_at    = models.DateTimeField('Chegada', null=True, blank=True)
+    # QUAL PARTE DA VIAGEM este voo é. Numa fileira só convivem os dois voos da
+    # ida (com a escala), o voo interno entre duas cidades do roteiro e os da
+    # volta — e quem lê o contrato, o PDF ou o bilhete precisa saber qual é qual.
+    #
+    # Vazio = ninguém escolheu: aí vale o palpite dos HORÁRIOS (voos que se
+    # encostam no tempo são a mesma viagem; um vazio de dias entre eles é outro
+    # trecho — ver `utils/trechosDoVoo.js`). Escolha manual manda sobre o palpite.
+    LEG_CHOICES = [('ida', 'Ida'), ('interno', 'Trecho interno'), ('volta', 'Volta')]
+    leg           = models.CharField('Trecho', max_length=10, choices=LEG_CHOICES, blank=True, default='')
     order         = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
@@ -885,6 +920,13 @@ class ItineraryHotel(models.Model):
     address   = models.CharField('Endereço', max_length=400, blank=True)
     phone     = models.CharField('Telefone', max_length=40, blank=True)
     website   = models.CharField('Site', max_length=300, blank=True)
+    # CATEGORIA do hotel em estrelas. Fica no roteiro, e não só no catálogo
+    # (`config_api.ConfigHotel`), porque a mesma rede opera unidades de padrões
+    # diferentes e o que o site precisa dizer é a estrela DAQUELA estadia.
+    # Nulo = não informado; o site simplesmente não desenha estrela nenhuma.
+    stars     = models.PositiveSmallIntegerField(
+        'Estrelas', null=True, blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(5)])
     notes     = models.TextField('Observações', blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 
@@ -898,8 +940,13 @@ class ItineraryHotel(models.Model):
 
 
 class ItineraryBoat(models.Model):
-    """Barco reservado do roteiro (aba 'Barco'). Espelha o hotel, alimentado
-    pelo catálogo de Barcos (Configurações)."""
+    """Navio OU TREM reservado do roteiro (abas 'Navio' e 'Trem'). Espelha o
+    hotel, alimentado pelo catálogo de Navios/Trens (Configurações).
+
+    O `kind` diz de qual aba a linha é. Trem e navio funcionam igual — veículo
+    com cabines, data de embarque, cabine virando linha de preço — e separar em
+    duas tabelas duplicaria também as FKs de preço, contrato e reserva."""
+    kind      = models.CharField('Tipo', max_length=10, default='navio', db_index=True)
     itinerary = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='boats')
     config_boat = models.ForeignKey('config_api.ConfigBoat', null=True, blank=True,
                                     on_delete=models.SET_NULL, related_name='+')
@@ -919,6 +966,44 @@ class ItineraryBoat(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class ItineraryBus(models.Model):
+    """O ÔNIBUS do roteiro rodoviário (um só): qual veículo roda, de onde ele sai
+    e para onde volta.
+
+    Espelha o `ItineraryBoat` (navio/trem): o cadastro do ônibus mora em
+    Configurações (`config_api.BusMap` — ficha, fotos e mapa de assentos) e aqui
+    fica a escolha do roteiro. O nome é copiado junto porque um ônibus removido
+    do catálogo não pode apagar o que já estava escrito no roteiro.
+
+    A cidade de VOLTA quase sempre é a mesma da saída (o ônibus leva e traz o
+    grupo), então a tela preenche uma com a outra — mas são dois campos, porque
+    "quase sempre" não é sempre: há roteiro que sobe de ônibus e volta de avião,
+    ou que termina em outra cidade.
+    """
+    # UM ônibus por roteiro: é um veículo que leva o grupo, não uma frota. A
+    # regra fica no banco para não depender de a tela lembrar dela.
+    itinerary      = models.OneToOneField(Itinerary, on_delete=models.CASCADE, related_name='bus')
+    bus_map        = models.ForeignKey('config_api.BusMap', null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name='+')
+    name           = models.CharField('Nome do ônibus', max_length=200, blank=True, default='')
+    departure_city = models.ForeignKey('config_api.ConfigCity', null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name='+',
+                                       verbose_name='Cidade de saída')
+    return_city    = models.ForeignKey('config_api.ConfigCity', null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name='+',
+                                       verbose_name='Cidade de volta')
+    notes          = models.TextField('Observações', blank=True, default='')
+    order          = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Ônibus do roteiro'
+        verbose_name_plural = 'Ônibus do roteiro'
+
+    def __str__(self):
+        return self.name or f'Ônibus #{self.pk}'
 
 
 class ItineraryTerrestreDeparture(models.Model):
@@ -969,15 +1054,20 @@ class ItineraryPricingConfig(models.Model):
     """Configuração do cálculo de preços do roteiro (1:1). A moeda base fica em
     Itinerary.base_currency; aqui ficam quantidade-base, gratuidades, margem e
     arredondamento."""
+    # Descontinuado junto com rounding_mode (ver abaixo).
     ROUNDING_CHOICES = [
         ('none', 'Sem arredondamento'), ('int', 'Inteiro'),
         ('m5', 'Múltiplo de 5'), ('m10', 'Múltiplo de 10'),
         ('m50', 'Múltiplo de 50'), ('m100', 'Múltiplo de 100'), ('custom', 'Personalizado'),
     ]
+    # Como a gratuidade entra na conta. São duas situações reais, e elas mudam o
+    # custo: ou os pagantes bancam a viagem de quem vai de graça (o normal), ou a
+    # gratuidade é cortesia do fornecedor e não custa nada a ninguém.
+    # 'individual' existia e não queria dizer nada — virou 'absorbed' na migração
+    # 0119, que é o que ele significava na prática.
     FREE_MODE_CHOICES = [
-        ('absorbed', 'Absorvido pelos pagantes'),
-        ('excluded', 'Fora do rateio'),
-        ('individual', 'Tratado individualmente'),
+        ('absorbed', 'Pagantes financiam os gratuitos'),
+        ('excluded', 'Cortesia do fornecedor (não gera custo)'),
     ]
     # Markup por DIVISÃO: venda = net / fator. O fator é digitado como percentual
     # (80 = fator 0,80) ou como decimal direto (0,80). margin_percent guarda o valor
@@ -988,10 +1078,26 @@ class ItineraryPricingConfig(models.Model):
     base_pax    = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
     min_pax     = models.PositiveIntegerField('Quantidade mínima', null=True, blank=True)
     max_pax     = models.PositiveIntegerField('Quantidade máxima estimada', null=True, blank=True)
+    # Gratuidades: quem paga são os `base_pax`; os gratuitos VIAJAM além deles.
+    # 15 pagantes + 1 gratuito = 16 viajantes, financiados pelos 15 (ver
+    # pricing.py::split_pax).
     free_pax    = models.PositiveIntegerField('Passageiros gratuitos', default=0)
     free_mode   = models.CharField('Tratamento dos gratuitos', max_length=12, choices=FREE_MODE_CHOICES, default='absorbed')
-    rounding_mode  = models.CharField('Arredondamento', max_length=8, choices=ROUNDING_CHOICES, default='none')
-    rounding_value = models.DecimalField('Arredondar para múltiplo de', max_digits=18, decimal_places=6, null=True, blank=True)
+    # DESCONTINUADOS (migração 0120). Estes dois arredondavam o PREÇO final do
+    # roteiro, e era a regra errada: o preço é o que é — mexer nele muda o que a
+    # agência vê e o que o cliente assina. O arredondamento comercial existe só
+    # na montagem do parcelamento do contrato, onde a diferença tem para onde ir
+    # (a entrada absorve), e o passo dele vem do MODELO DE PAGAMENTO
+    # (`config_api.ConfigPaymentPlan.installment_rounding`).
+    #
+    # As colunas ficam: apagar destruiria o que roteiros antigos gravaram, e o
+    # histórico de alterações ainda mostra esses campos. Nada mais as lê.
+    rounding_mode  = models.CharField('Arredondamento (descontinuado)', max_length=8,
+                                      choices=ROUNDING_CHOICES, default='none',
+                                      help_text='Não é mais usado: o preço do roteiro não é arredondado. '
+                                                'O arredondamento das parcelas fica no modelo de pagamento.')
+    rounding_value = models.DecimalField('Arredondar para múltiplo de (descontinuado)', max_digits=18,
+                                         decimal_places=6, null=True, blank=True)
     margin_mode    = models.CharField('Tipo do markup', max_length=8, choices=MARGIN_MODE_CHOICES, default='percent')
     margin_percent = models.DecimalField('Markup (valor)', max_digits=9, decimal_places=4, default=Decimal('80'))
     # Taxa percentual aplicada DEPOIS do markup na aba "Preços finais" (ex.: 1%).
@@ -1094,6 +1200,15 @@ class ItineraryCostItem(models.Model):
     # as acomodações com essa capacidade (ex.: capacidade 2 = duplo casal e duplo
     # twin, que têm o mesmo preço). None = não usa escopo por capacidade.
     accommodation_capacity = models.PositiveSmallIntegerField('Capacidade da acomodação', null=True, blank=True)
+    # OPCIONAL (adicional vendido à parte): o custo é de um item da lista
+    # "Opcionais" das Informações do Roteiro. Guardado pelo id do item da lista
+    # (`data-id` do <li>) e não por FK, porque a lista é HTML — e com o RÓTULO
+    # do lado, denormalizado, para o custo sobreviver ao adicional ser renomeado
+    # ou apagado, como já acontece com a acomodação. Custo de opcional NÃO entra
+    # no preço do pacote: quem compra o pacote não paga por ele.
+    optional_id    = models.CharField('Opcional (id do item)', max_length=64, blank=True, default='', db_index=True)
+    optional_label = models.CharField('Opcional (nome)', max_length=200, blank=True, default='')
+
     # "Taxa" (Aplica a › Taxa): NÃO entra no preço net; vira valor separado que
     # alimenta a coluna de Taxas da acomodação. fee_capacities lista as capacidades
     # a que a taxa se aplica (ex.: [1] single, [2] duplo, [1,2] ambos, com o MESMO valor).
@@ -1107,6 +1222,10 @@ class ItineraryCostItem(models.Model):
     # Taxa única: percentual (sobre o valor do item) OU valor fixo (na moeda do item).
     tax_kind     = models.CharField('Tipo da taxa', max_length=8, choices=TAX_KIND_CHOICES, default='percent')
     tax_value    = models.DecimalField('Taxa (valor)', max_digits=18, decimal_places=6, default=0)
+    # COMO SE CHAMA essa taxa (IOF, ISS, taxa de serviço…). Sem isso, quem olha
+    # depois — o financeiro, principalmente — vê "4%" sem saber 4% de quê, e a
+    # única saída era abrir o custo e adivinhar pela descrição.
+    tax_name     = models.CharField('Nome da taxa', max_length=60, blank=True, default='')
 
     payment_method = models.CharField('Forma de pagamento', max_length=100, blank=True, default='')
     due_date     = models.DateField('Vencimento', null=True, blank=True)

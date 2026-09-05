@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from audit.tracking import log_event
 from core.pagination import StandardResultsPagination
+from dashboard.jobs import run_job
 from core.soft_delete import SoftDeleteViewSetMixin
 from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
@@ -34,6 +35,8 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
     search_fields   = ['name', 'company_name', 'email', 'cnpj', 'responsible']
+    # Procurar agência pelo documento digitado só com números.
+    search_number_fields = ['cnpj', 'cpf', 'phone', 'mobile']
     ordering_fields = ['name', 'created_at']
     MERGE_LABEL = 'Agência'
 
@@ -46,7 +49,13 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
         ]
 
     def get_serializer_class(self):
-        return AgencyListSerializer if self.action == 'list' else AgencySerializer
+        if self.action != 'list':
+            return AgencySerializer
+        # `?para=seletor`: só o necessário para desenhar o nome numa lista.
+        if self.request.query_params.get('para') == 'seletor':
+            from .serializers import AgencyPickerSerializer
+            return AgencyPickerSerializer
+        return AgencyListSerializer
 
     def get_queryset(self):
         from django.db.models import Q
@@ -326,14 +335,26 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
 
     @action(detail=False, methods=['post'], url_path='import/apply')
     def import_apply(self, request):
-        """Aplicação transacional da importação (create|upsert|delete)."""
+        """Aplica a importação (create|upsert|delete) como JOB no servidor.
+
+        Antes era uma requisição só, e a tela media o ENVIO das linhas — que é
+        instantâneo. A barra ia a 100% e ficava lá durante todo o trabalho de
+        verdade, sem contar nada; e quem recarregasse a página perdia o
+        acompanhamento. Agora o progresso é contado linha a linha (ver
+        importer.apply_rows) e o resumo volta no evento de conclusão do job,
+        que é o que a tela usa para oferecer "ver o resultado" no fim.
+
+        A gravação continua transacional: erro geral desfaz tudo."""
         mode = (request.data.get('mode') or 'upsert').strip()
-        if mode not in ('create', 'upsert', 'delete'):
+        if mode not in ('create', 'upsert', 'all', 'delete'):
             mode = 'upsert'
         # Excluir pelo CSV é exclusão em massa: além de agencies_import, exige a
         # MESMA permissão do botão de excluir da lista. Sem isso, quem só pode
         # importar apagaria a base inteira por um caminho lateral.
-        if mode == 'delete' and not has_any_perm(request.user, 'agencies_delete'):
+        # Os dois modos que apagam ('all' manda para a lixeira quem não veio no
+        # arquivo) exigem a MESMA permissão do botão de excluir da lista. Sem
+        # isso, quem só pode importar esvaziaria a base por um caminho lateral.
+        if mode in ('delete', 'all') and not has_any_perm(request.user, 'agencies_delete'):
             return Response(
                 {'error': 'Você não tem permissão para excluir agências.'}, status=403)
         raw_rows = request.data.get('rows')
@@ -342,10 +363,30 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
             raw_rows, _mapping = self._read_rows(request)   # aceita re-upload do arquivo
             if raw_rows is None:
                 return Response({'error': self._read_error}, status=400)
-        try:
-            summary = apply_rows(raw_rows, mode, request.user)
-        except ImportError_ as e:
-            return Response({'error': str(e)}, status=400)
+        usuario = request.user
+        total_linhas = len(raw_rows)
+        verbo = 'Excluindo' if mode == 'delete' else 'Importando'   # 'all' também importa
+
+        def tarefa(progress):
+            summary = apply_rows(raw_rows, mode, usuario, progress=progress)
+            # Convites dos admins provisionados na importação: envios SMTP, um
+            # por agência. Ficam fora da transação (que já fechou) e numa thread
+            # à parte — dentro dela, mil agências deixariam o banco preso
+            # durante todos os envios. Falha de envio não desfaz nada.
+            novos_admins = summary.pop('_admins_novos', [])
+            if novos_admins:
+                self._enviar_convites_em_segundo_plano(novos_admins, usuario)
+            self._registrar_evento_de_importacao(summary, filename, mode, usuario)
+            return {'resumo': summary}
+
+        # Um erro dentro da tarefa (CSV inválido, por exemplo) vira o evento de
+        # 'error' do job, com a mensagem — não dá mais para devolvê-lo aqui,
+        # porque a resposta sai antes de o trabalho começar.
+        job_id = run_job('import_agencies', f'{verbo} {total_linhas} agências', tarefa,
+                         scope='agencies')
+        return Response({'job_id': job_id, 'total': total_linhas}, status=202)
+
+    def _registrar_evento_de_importacao(self, summary, filename, mode, usuario):
         # Evento agregado da importação (cada agência já é auditada pelos signals).
         log_event('upload', model_name='Agency', model_label='Agência',
                   object_repr=filename or 'Importação de agências',
@@ -356,8 +397,28 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                       'ignoradas': summary['skipped'],
                       'duplicadas': summary['duplicated'], 'erros': summary['errors'],
                   }},
-                  user=request.user)
-        return Response(summary)
+                  user=usuario)
+
+    @staticmethod
+    def _enviar_convites_em_segundo_plano(user_ids, actor):
+        """Manda os convites de senha fora da requisição (ver import_apply)."""
+        import threading
+
+        from django.contrib.auth.models import User
+        from django.db import connection
+
+        from .provisioning import enviar_convite_admin
+
+        def _worker():
+            try:
+                for u in User.objects.filter(pk__in=user_ids):
+                    enviar_convite_admin(u, actor)
+            finally:
+                # Thread própria = conexão própria com o banco; sem fechar, ela
+                # ficaria aberta para sempre.
+                connection.close()
+
+        threading.Thread(target=_worker, daemon=True, name='convites-import').start()
 
     def _read_rows(self, request):
         """Lê as linhas cruas de um upload (multipart 'file') ou de {rows:[...]}.
@@ -468,33 +529,72 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
 
     @action(detail=True, methods=['get'], url_path='attachable-users')
     def attachable_users(self, request, pk=None):
-        """Usuários que podem ser ANEXADOS a esta agência (para o popup "Adicionar").
-        Dados mínimos (id/nome/e-mail/flags) — liberado por `agencies_edit`, sem
-        precisar da permissão de gerência de usuários. Exclui: já-membros, inativos,
-        superusuários e (para quem não é superusuário) contas staff (regra A-08)."""
-        from users_api.permissions import agency_scope_ids
+        """Usuários que podem ser ANEXADOS a esta agência (pop-up "Adicionar").
+
+        BUSCA NO SERVIDOR, em página. Mandar a base inteira era o desenho antigo:
+        com 2 mil contas, o pop-up baixava 2 mil linhas, montava 2 mil elementos e
+        refazia o filtro a cada tecla — e o servidor perguntava as agências de CADA
+        usuário, uma consulta por pessoa (2.127 no total).
+
+        Parâmetros: `q` (nome, e-mail ou login), `type` (all|agency|internal|super)
+        e `limit`. A resposta traz `total` para a tela poder dizer que há mais.
+
+        Liberado por `agencies_edit`, sem precisar da permissão de gerência de
+        usuários. Exclui: já-membros, inativos, superusuários e (para quem não é
+        superusuário) contas staff (regra A-08).
+        """
+        from django.db.models import Q, Exists, OuterRef
+        from agencies.models import AgencyMember
         agency = self.get_object()
-        member_ids = set(agency.members.values_list('user_id', flat=True))
         is_super_actor = request.user.is_superuser
-        out = []
-        for u in User.objects.filter(is_active=True).order_by('first_name', 'username'):
-            if u.id in member_ids:
-                continue
-            # Contas privilegiadas (staff/superusuário) só entram na lista para um
-            # superusuário — só ele pode anexá-las (regra A-08). O front esconde os
-            # superadmins por padrão, com um filtro para incluí-los.
-            if (u.is_staff or u.is_superuser) and not is_super_actor:
-                continue
-            out.append({
-                'id': u.id,
-                'full_name': f'{u.first_name} {u.last_name}'.strip() or u.username,
-                'email': u.email,
-                'username': u.username,
-                'is_staff': u.is_staff,
-                'is_superuser': u.is_superuser,
-                'is_agency_user': agency_scope_ids(u) is not None,
-            })
-        return Response(out)
+        tipo = (request.query_params.get('type') or 'all').strip()
+        busca = (request.query_params.get('q') or '').strip()
+        try:
+            limite = min(max(int(request.query_params.get('limit') or 30), 1), 100)
+        except (TypeError, ValueError):
+            limite = 30
+
+        qs = User.objects.filter(is_active=True).exclude(
+            id__in=agency.members.values_list('user_id', flat=True))
+        # Contas privilegiadas só entram para um superusuário (regra A-08).
+        if not is_super_actor:
+            qs = qs.exclude(Q(is_staff=True) | Q(is_superuser=True))
+
+        """`de_agencia` numa subconsulta: é o que respondia com uma consulta por
+        usuário. Usuário de agência = tem vínculo e não é equipe interna."""
+        tem_vinculo = AgencyMember.objects.filter(user_id=OuterRef('pk'))
+        qs = qs.annotate(tem_vinculo=Exists(tem_vinculo))
+
+        if tipo == 'agency':
+            qs = qs.filter(tem_vinculo=True, is_staff=False, is_superuser=False)
+        elif tipo == 'internal':
+            # Equipe interna: staff que não é superusuário. (Staff nunca conta como
+            # usuário de agência, mesmo tendo vínculo — ver `is_agency_user`.)
+            qs = qs.filter(is_staff=True, is_superuser=False)
+        elif tipo != 'super':          # 'all' (padrão): sem superadmins
+            qs = qs.exclude(is_superuser=True)
+
+        if busca:
+            # Cada palavra tem de aparecer em algum dos campos — "ana silva"
+            # encontra "Ana Maria Silva".
+            for termo in busca.split():
+                qs = qs.filter(Q(first_name__icontains=termo) | Q(last_name__icontains=termo)
+                               | Q(email__icontains=termo) | Q(username__icontains=termo))
+
+        total = qs.count()
+        linhas = (qs.order_by('first_name', 'username')
+                    .values('id', 'first_name', 'last_name', 'email', 'username',
+                            'is_staff', 'is_superuser', 'tem_vinculo')[:limite])
+        out = [{
+            'id': u['id'],
+            'full_name': f"{u['first_name']} {u['last_name']}".strip() or u['username'],
+            'email': u['email'],
+            'username': u['username'],
+            'is_staff': u['is_staff'],
+            'is_superuser': u['is_superuser'],
+            'is_agency_user': bool(u['tem_vinculo']) and not (u['is_staff'] or u['is_superuser']),
+        } for u in linhas]
+        return Response({'results': out, 'total': total})
 
     @action(detail=False, methods=['get'], url_path='promoters')
     def promoters(self, request):
@@ -536,10 +636,18 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                 # absoluta para o front carregar pelo MediaImg.
                 av = getattr(getattr(u, 'permissions', None), 'avatar', None)
                 return request.build_absolute_uri(av.url) if av else None
+            def _cpf(u):
+                # O CPF vem junto porque a tela de editar PRECISA saber se a conta
+                # já tem um: sem ele o back recusa qualquer troca de nome/e-mail
+                # (é o CPF que diz de quem é a conta), e o pop-up tinha de pedi-lo.
+                from fornecedores.normalize import format_cpf
+                doc = getattr(getattr(u, 'permissions', None), 'cpf', '') or ''
+                return format_cpf(doc) if doc else ''
             return Response([{
                 'id':         m.id,
                 'user_id':    m.user.id,
                 'avatar':     _avatar(m.user),
+                'cpf':        _cpf(m.user),
                 'email':      m.user.email,
                 'first_name': m.user.first_name,
                 'last_name':  m.user.last_name,

@@ -85,6 +85,15 @@ class Contract(models.Model):
     payment_gateway           = models.ForeignKey('config_api.PaymentGateway', on_delete=models.SET_NULL,
                                                   null=True, blank=True, related_name='contracts',
                                                   verbose_name='Gateway de pagamento')
+    # A TABELA DE TAXAS congelada no momento em que o gateway foi escolhido.
+    # A tabela das Configurações muda quando a operadora renegocia a adquirência;
+    # sem esta foto, renegociar reescreveria o líquido de todos os contratos
+    # antigos, e o Financeiro passaria a mostrar para uma venda de meses atrás
+    # uma taxa que ela nunca teve. Formato:
+    #   {'gateway_id', 'gateway_name', 'frozen_at', 'fees': {'12': {'Visa': '2.100', …}}}
+    # Guarda a tabela INTEIRA daquele gateway (não só a taxa do plano contratado)
+    # para o número de parcelas ainda poder mudar sem descongelar o resto.
+    card_fee_snapshot         = models.JSONField('Taxas do cartão congeladas', null=True, blank=True, default=None)
     # O endereço onde ESTE cliente paga. A adquirente gera a cobrança por venda,
     # com o valor daquela venda — por isso o link é do contrato, não do gateway.
     payment_url               = models.URLField('Link de pagamento', max_length=500, blank=True, default='')
@@ -236,6 +245,22 @@ class ContractAccommodationLine(models.Model):
     # (canônico p/ o total); 'BRL' só faz o front mostrar/editar convertido (× câmbio).
     currency             = models.CharField('Moeda da linha', max_length=3, blank=True, default='')
     value_per_person_usd = models.DecimalField('Valor por pessoa (USD)', max_digits=10, decimal_places=2, default=0)
+    # O QUE O ROTEIRO OFERECIA quando esta linha foi puxada — a referência da
+    # venda, congelada aqui.
+    #
+    # A conferência precisa saber se alguém mexeu no preço à mão, e para isso
+    # comparava com a tabela `ItineraryAccommodationLine` do roteiro. Só que o
+    # contrato NÃO puxa dali: ele calcula da precificação viva, com a matemática
+    # dos "Preços finais" (margem, taxa final, price_overrides). Aquela tabela é
+    # uma projeção que só se materializa quando alguém abre a sub-aba
+    # "Acomodações (contrato)" — quase sempre velha. Resultado: contrato que
+    # ninguém tocou aparecia como "valor por pessoa diferente do roteiro".
+    #
+    # Guardando aqui o número que o roteiro ofereceu, a comparação passa a ser
+    # entre duas coisas do próprio contrato: o que veio e o que está. Nulo =
+    # linha antiga (ou escrita à mão) e a conferência cai na projeção, como antes.
+    itinerary_value_per_person_usd = models.DecimalField('Valor por pessoa (roteiro)', max_digits=10, decimal_places=2, null=True, blank=True)
+    itinerary_taxes_usd            = models.DecimalField('Taxas (roteiro)', max_digits=10, decimal_places=2, null=True, blank=True)
     taxes_usd            = models.DecimalField('Taxas (USD)', max_digits=10, decimal_places=2, default=0)
     quantity              = models.PositiveIntegerField('Quantidade', default=1)
     order                 = models.PositiveIntegerField('Ordem', default=0)
@@ -346,3 +371,51 @@ class ContractAdjustment(models.Model):
         if self.mode == 'valor_brl':
             return (self.value_brl / rate) if rate else 0
         return self.value_usd
+
+
+class ContractOptional(models.Model):
+    """UM OPCIONAL VENDIDO NESTE CONTRATO — e QUEM leva.
+
+    O opcional é um adicional vendido à parte (passeio de balão, seguro extra),
+    descrito na lista "Opcionais" do roteiro (`Itinerary.info_optionals`) e
+    precificado em Valores › Opcionais (`ItineraryCostItem.optional_id`), por
+    pessoa. Quem compra o pacote não paga por ele: paga quem quiser.
+
+    Por isso a escolha é POR PESSOA e não do contrato inteiro — é o que o
+    `ContractAdjustment` (linha solta de valor, sem dono) nunca soube dizer. Aqui
+    o vínculo é com o PASSAGEIRO, não com o `ContractGuest`: os hóspedes são
+    apagados e recriados a cada gravação (`_save_children`), e uma FK para eles
+    perderia a escolha em todo salvamento.
+
+    `optional_id` é o `data-id` do `<li>` da lista do roteiro (a mesma chave
+    informal que o custo já usa) — o opcional não é uma entidade no banco. O
+    `name` e o `unit_value_usd` vão DENORMALIZADOS: o contrato é uma foto, e o
+    valor da venda não pode mudar porque alguém mexeu no roteiro depois.
+    """
+    # O opcional normal ACRESCENTA; a retirada do aéreo TIRA. As duas coisas são a
+    # mesma pergunta ("quem leva?") com o sinal trocado, e vivem na mesma tabela
+    # para o contrato ter uma lista só do que cada passageiro escolheu à parte.
+    KIND_CHOICES = [('adicional', 'Adicional'), ('sem_aereo', 'Retirada do aéreo')]
+
+    contract       = models.ForeignKey(Contract, on_delete=models.CASCADE, related_name='optionals')
+    kind           = models.CharField('Tipo', max_length=12, choices=KIND_CHOICES, default='adicional')
+    optional_id    = models.CharField('Opcional (id do item)', max_length=64, blank=True, default='')
+    name           = models.CharField('Opcional', max_length=200)
+    unit_value_usd = models.DecimalField('Valor por pessoa', max_digits=12, decimal_places=2, default=0)
+    passengers     = models.ManyToManyField('passengers.Passenger', blank=True,
+                                            related_name='contract_optionals', verbose_name='Quem leva')
+    order          = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering            = ['order', 'id']
+        verbose_name        = 'Opcional do contrato'
+        verbose_name_plural = 'Opcionais do contrato'
+
+    def __str__(self):
+        return f'{self.name} ({self.contract_id})'
+
+    def total_usd(self):
+        """Quanto este item mexe no contrato: valor por pessoa × quem leva. A
+        retirada do aéreo entra NEGATIVA — é desconto, não venda."""
+        total = (self.unit_value_usd or 0) * self.passengers.count()
+        return -total if self.kind == 'sem_aereo' else total

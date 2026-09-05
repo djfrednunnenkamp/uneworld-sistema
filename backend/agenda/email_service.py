@@ -527,8 +527,12 @@ def _reservation_cards(entries: list) -> str:
 def send_reservation_notice(email: str, entries: list, *, responsible_name: str = '',
                             list_name: str = '', itinerary: str = '', period: str = '',
                             agency: str = '', accommodation: str = '', seats: int = 0,
-                            created_by: str = '') -> bool:
-    """Avisa o RESPONSÁVEL de que assentos foram reservados no nome dele."""
+                            created_by: str = '', para_agencia: bool = False) -> bool:
+    """Avisa que assentos foram reservados.
+
+    Vai para o RESPONSÁVEL ("no seu nome") e também para os usuários da AGÊNCIA
+    da reserva (`para_agencia=True`), que precisam saber do mesmo fato — para
+    esses, o texto diz de quem é a reserva em vez de tratá-los por responsável."""
     if not email or not entries:
         return False
 
@@ -555,12 +559,21 @@ def send_reservation_notice(email: str, entries: list, *, responsible_name: str 
     by = (f'<p style="margin:16px 0 0;font-size:11px;color:#94a3b8;text-align:center">'
           f'Reserva registrada por {_esc(created_by)}.</p>') if created_by else ''
 
+    if para_agencia:
+        de_quem = _esc(responsible_name) or _esc(agency)
+        abertura = (f'Uma reserva foi registrada'
+                    + (f' para <strong style="color:#0f172a">{_esc(agency)}</strong>' if agency else '')
+                    + (f', sob a responsabilidade de <strong style="color:#0f172a">{de_quem}</strong>' if de_quem else '')
+                    + '.')
+    else:
+        abertura = (f'Olá{f", {first_name}" if first_name else ""}! Registramos uma reserva com você como '
+                    f'<strong style="color:#0f172a">responsável</strong>.')
+
     body = f"""
       {_section_header('🎫', 'Reserva registrada', itinerary or list_name, '#1d4ed8')}
       <tr><td style="padding:20px 32px 28px">
         <p style="margin:0 0 16px;font-size:14px;color:#64748b;line-height:1.65">
-          Olá{f', {first_name}' if first_name else ''}! Registramos uma reserva com você como
-          <strong style="color:#0f172a">responsável</strong>.
+          {abertura}
         </p>
         {_seats_banner(seats, itinerary)}
         {info_html}

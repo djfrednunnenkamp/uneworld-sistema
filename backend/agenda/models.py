@@ -75,6 +75,15 @@ class CalendarPreference(models.Model):
     # sabe onde tudo fica prefere a lista corrida, que cabe mais itens na tela —
     # e essa é uma preferência de olho, não de permissão.
     nav_groups           = models.BooleanField('Mostrar blocos na barra lateral', default=True)
+    # Como a barra lateral aparece. São três jeitos porque são três hábitos
+    # diferentes: quem lê os nomes, quem já decorou os ícones e quer a tela toda
+    # para o conteúdo, e quem prefere a barra fora do caminho até precisar dela.
+    #   aberta    → largura inteira, com os nomes (padrão)
+    #   icones    → só os ícones, numa faixa estreita; o nome vem no hover
+    #   escondida → fora da tela; aparece ao encostar o mouse na lateral
+    NAV_MODE_CHOICES = [('aberta', 'Aberta'), ('icones', 'Só ícones'), ('escondida', 'Escondida')]
+    nav_mode             = models.CharField('Aparência da barra lateral', max_length=10,
+                                            choices=NAV_MODE_CHOICES, default='aberta')
     # Colunas das tabelas de lista (ordem + visibilidade) por tabela:
     # {"contracts":[{"key":"payer","on":true},...], "passengers":[...], ...}.
     # A 1ª coluna de cada tabela é fixa e não entra aqui. Vazio = padrão.
@@ -92,6 +101,11 @@ class CalendarPreference(models.Model):
     # Vazio = padrões do sistema. O que depende do roteiro (cidades em destaque,
     # inclusões escolhidas, oferta) e os textos livres NÃO ficam aqui.
     lamina_prompt        = models.JSONField('Configurações do prompt da lâmina', default=dict, blank=True)
+    # Escolhas do pop-up "Gerar slides" (barra do roteiro): público, tom, tamanho
+    # do deck, formato, forma de entrega, idioma e quais slides entram. Também são
+    # do USUÁRIO — as fotos marcadas e a oferta ficam de fora, porque pertencem a
+    # UM roteiro e não fariam sentido no próximo.
+    slides_prompt        = models.JSONField('Configurações do prompt de slides', default=dict, blank=True)
     digest_send_hour     = models.IntegerField('Horário de envio do resumo do calendário', default=8)
     send_hour            = models.IntegerField('Horário de envio das notificações diárias', default=8)
     last_digest_sent     = models.DateField('Último resumo enviado em', null=True, blank=True)

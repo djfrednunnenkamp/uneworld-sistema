@@ -15,7 +15,7 @@ from core.file_cleanup import delete_fieldfile
 from .models import PasswordResetToken, InviteToken
 from .email_service import send_reset_password, send_invite
 from fornecedores.normalize import only_digits, validate_cpf, format_cpf
-from .permissions import PERMISSION_FIELDS, permissions_dict, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
+from .permissions import PERMISSION_FIELDS, permissions_dict, permissions_ligadas, permissoes_ligadas_em_lote, memberships_com_agencia, has_any_perm, sync_is_staff, get_user_permissions, apply_profile, agency_scope_ids, agency_admin_ids, is_operadora_user, can_manage_agency_user, drop_agency_memberships_if_internal
 
 
 def _password_error(new_pw, user=None):
@@ -45,6 +45,24 @@ def _needs_terms_acceptance(perms, terms=None):
     if not perms.terms_accepted_at:
         return True
     return perms.terms_accepted_at < terms.updated_at
+
+
+def _data_de_aniversario(valor):
+    """Data vinda do formulário: '' e None viram vazio; ISO (AAAA-MM-DD) vira data.
+
+    Nada de `parse_date` cru: uma string inválida devolveria None em silêncio e a
+    pessoa acharia que salvou. Aqui um valor que não é data é recusado.
+    """
+    from datetime import date
+    if valor in (None, ''):
+        return None, None
+    if isinstance(valor, date):
+        return valor, None
+    try:
+        ano, mes, dia = str(valor)[:10].split('-')
+        return date(int(ano), int(mes), int(dia)), None
+    except (ValueError, TypeError):
+        return None, 'Data de aniversário inválida. Use o formato AAAA-MM-DD.'
 
 
 def _valid_job_role_id(v):
@@ -119,7 +137,182 @@ def liberar_email(user, perms):
     perms.save(update_fields=['former_email'])
 
 
-def serialize_user(u, perms=None, terms=None):
+def _marcar_hora_do_login(request):
+    """Guarda na sessão QUANDO ela nasceu.
+
+    É o que permite a exigência de 2FA valer "do próximo login em diante": sem
+    esta marca não há como saber se a sessão é anterior ou posterior à decisão
+    do administrador.
+    """
+    from django.utils import timezone as _tz
+    request.session['auth_at'] = _tz.now().timestamp()
+
+
+def estado_do_2fa(user, session=None):
+    """O que o front precisa saber sobre o segundo fator DESTA sessão.
+
+    `two_factor_blocked` é a única fonte da verdade para a tela: quem decide se
+    a pessoa está travada é o mesmo cálculo que o middleware usa, e não a
+    combinação de flags interpretada no navegador.
+    """
+    from core.middleware import TwoFactorRequiredMiddleware
+
+    return {'two_factor_blocked': TwoFactorRequiredMiddleware.precisa_configurar_agora(user, session)}
+
+
+def _two_factor_ligado(u):
+    """O 2FA deste usuário está ativo?
+
+    Usa a relação já carregada quando ela veio no select_related (listagem de
+    usuários — sem isto seria uma consulta por linha). Sem ela, consulta: um
+    `getattr(u, 'two_factor', None)` seco mentiria quando a instância em memória
+    tivesse cacheado a ausência ANTES de o 2FA existir, e o campo diria
+    "desligado" para quem acabou de ativar.
+    """
+    from .models import TwoFactorConfig
+
+    carregado = getattr(getattr(u, '_state', None), 'fields_cache', {}) or {}
+    if 'two_factor' in carregado:
+        cfg = carregado['two_factor']
+        return bool(cfg and cfg.is_enabled)
+    return TwoFactorConfig.objects.filter(user_id=u.pk, is_enabled=True).exists()
+
+
+# ── A LISTAGEM DE USUÁRIOS ───────────────────────────────────────────────────
+# Ela não monta objetos do Django: lê COLUNAS (`.values()`) e devolve dicionários.
+#
+# Com 2.100 usuários, instanciar User + UserPermissions (esta com 465 colunas
+# adiadas) + os vínculos de agência custava ~1s de processador e 3,3 MB de JSON
+# por abertura da tela — para desenhar vinte colunas. Lendo só o que a lista
+# mostra, filtra, ordena e exporta, sobra uma fração disso.
+#
+# O que só o pop-up de um usuário usa (recorte da foto, limite de armazenamento,
+# 2FA, cargo, comissão…) NÃO vem aqui: chega quando ele abre, por
+# `GET /api/users/<id>/`, que devolve o cadastro inteiro.
+
+CAMPOS_DA_LISTA = (
+    'id', 'username', 'email', 'first_name', 'last_name',
+    'is_staff', 'is_superuser', 'is_active', 'date_joined', 'last_login',
+    'password',                       # só para saber se a conta tem senha; nunca sai na resposta
+    'permissions__phone', 'permissions__cpf', 'permissions__birth_date',
+    'permissions__former_email', 'permissions__avatar',
+    'permissions__is_seller', 'permissions__is_promoter',
+    'permissions__job_role__name', 'permissions__profile_id', 'permissions__profile__name',
+    'permissions__is_deleted', 'permissions__deleted_at', 'permissions__updated_at',
+)
+
+CAMPOS_DO_SELETOR = (
+    'id', 'username', 'email', 'first_name', 'last_name',
+    'is_staff', 'is_superuser', 'is_active',
+    'permissions__avatar', 'permissions__is_deleted',
+)
+
+
+def _url_do_avatar(nome):
+    """A URL da foto a partir do NOME do arquivo — sem instanciar o modelo.
+    Quem responde é o mesmo storage do campo, então vale para o disco local e
+    para o S3 igualmente."""
+    if not nome:
+        return None
+    from .models import UserPermissions
+    return UserPermissions._meta.get_field('avatar').storage.url(nome)
+
+
+def _vinculos_de_agencia(so_estes=None):
+    """`{user_id: [(agency_id, nome de exibição)…]}` — duas consultas para a
+    lista inteira. O nome sai da propriedade do próprio modelo de agência (é ela
+    que decide entre nome fantasia, razão social e responsável), para a lista não
+    inventar uma regra de nome própria."""
+    from agencies.models import Agency, AgencyMember
+    from collections import defaultdict
+    membros = AgencyMember.objects.all()
+    if so_estes is not None:
+        membros = membros.filter(user_id__in=so_estes)
+    pares = list(membros.values_list('user_id', 'agency_id'))
+    nomes = {a.id: a.display_name for a in Agency.objects.filter(
+        id__in={aid for _, aid in pares}).only(
+        'id', 'person_type', 'company_name', 'name', 'last_name', 'responsible', 'email')}
+    por_usuario = defaultdict(list)
+    for uid, aid in pares:
+        por_usuario[uid].append((aid, nomes.get(aid) or f'Agência #{aid}'))
+    return por_usuario
+
+
+def linhas_da_listagem(users, seletor=False):
+    """As linhas prontas da listagem de usuários (lista completa ou seletor)."""
+    from django.contrib.auth.hashers import is_password_usable
+
+    linhas = list(users.values(*(CAMPOS_DO_SELETOR if seletor else CAMPOS_DA_LISTA)))
+    # Lista curta (a lixeira, um admin de agência) pergunta pelos vínculos DELA;
+    # a lista inteira leva todos de uma vez, que sai mais barato do que mandar
+    # dois mil identificadores para o banco.
+    ids = [r['id'] for r in linhas]
+    curta = len(ids) <= 500
+    vinculos = _vinculos_de_agencia(ids if curta else None)
+    ligadas = {} if seletor else permissoes_ligadas_em_lote(ids if curta else None)
+    todas = [] if seletor else list(PERMISSION_FIELDS)
+
+    prontas = []
+    for r in linhas:
+        uid = r['id']
+        interno = r['is_superuser'] or r['is_staff']
+        agencias = vinculos.get(uid, [])
+        # "Usuário de agência" é quem tem vínculo e NÃO é equipe interna — a
+        # mesma regra de `agency_scope_ids`.
+        de_agencia = bool(agencias) and not interno
+        nome = f"{r['first_name']} {r['last_name']}".strip() or r['username']
+        base = {
+            'id':             uid,
+            'username':       r['username'],
+            'email':          r['email'],
+            'full_name':      nome,
+            'avatar_url':     _url_do_avatar(r['permissions__avatar']),
+            'is_staff':       r['is_staff'],
+            'is_superuser':   r['is_superuser'],
+            'is_active':      r['is_active'],
+            'is_deleted':     bool(r['permissions__is_deleted']),
+            'is_agency_user': de_agencia,
+        }
+        if seletor:
+            prontas.append(base)
+            continue
+        cpf = r['permissions__cpf'] or ''
+        prontas.append({
+            **base,
+            'first_name':    r['first_name'],
+            'last_name':     r['last_name'],
+            'phone':         r['permissions__phone'] or '',
+            'cpf':           format_cpf(cpf) if cpf else '',
+            'birth_date':    r['permissions__birth_date'].isoformat() if r['permissions__birth_date'] else None,
+            'former_email':  r['permissions__former_email'] or '',
+            'agency_ids':    [aid for aid, _ in agencias] if de_agencia else [],
+            'agencies':      [{'id': aid, 'name': nome_ag} for aid, nome_ag in agencias] if de_agencia else [],
+            'is_seller':     bool(r['permissions__is_seller']),
+            'is_promoter':   bool(r['permissions__is_promoter']),
+            'job_role_name': r['permissions__job_role__name'],
+            # A senha só é lida para responder "esta conta já tem senha?" — o
+            # hash não entra na resposta.
+            'has_account':   is_password_usable(r['password'] or ''),
+            'date_joined':   r['date_joined'],
+            'last_login':    r['last_login'],
+            'updated_at':    r['permissions__updated_at'],
+            # Superusuário tem todas por definição, não por linha no banco.
+            'perms_on':      todas if r['is_superuser'] else ligadas.get(uid, []),
+            'profile_id':    r['permissions__profile_id'],
+            'profile_name':  r['permissions__profile__name'],
+            'deleted_at':    r['permissions__deleted_at'],
+        })
+    return prontas
+
+
+def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
+    """`enxuto=True` troca o dicionário de 465 permissões por `perms_on`, a lista
+    das ligadas — é o que a LISTAGEM manda (ver `permissions_ligadas`). O front
+    reexpande, então o formato que a tela enxerga é o mesmo dos dois jeitos.
+
+    `perms_on` pronto evita a consulta por linha: a listagem lê as permissões de
+    todo mundo de uma vez (`permissoes_ligadas_em_lote`) e passa a fatia de cada
+    usuário."""
     perms = perms or get_user_permissions(u)
     scope = agency_scope_ids(u)   # None p/ interno/superusuário; lista de ids p/ usuário de agência
     admin_ids = agency_admin_ids(u)
@@ -131,8 +324,12 @@ def serialize_user(u, perms=None, terms=None):
         # Agências do usuário (id+nome) — usado no filtro de Agência da lista de
         # Usuários. Só para usuário de agência (interno não entra no filtro).
         'agencies': ([{'id': am.agency_id, 'name': am.agency.display_name}
-                      for am in u.agency_memberships.select_related('agency').all()]
+                      for am in memberships_com_agencia(u)]
                      if scope is not None else []),
+        # Só o ESTADO do segundo fator (ligado/desligado). Segredo, códigos e
+        # hashes moram em TwoFactorConfig e não passam por aqui — este campo
+        # existe para a tela de Segurança e para o admin saber quem já ativou.
+        'two_factor_enabled': _two_factor_ligado(u),
         # Admin de agência: pode gerenciar os usuários da(s) agência(s) dele.
         'agency_admin_ids': admin_ids,
         'is_agency_admin':  bool(admin_ids),
@@ -149,6 +346,7 @@ def serialize_user(u, perms=None, terms=None):
         # Identidade da pessoa (o e-mail é do cargo, não dela). `former_email`
         # só existe em conta excluída — é o endereço que ela devolveu ao sair.
         'cpf':          format_cpf(perms.cpf) if perms.cpf else '',
+        'birth_date':   perms.birth_date.isoformat() if perms.birth_date else None,
         'former_email': perms.former_email,
         'is_seller':    perms.is_seller,
         'is_promoter':  perms.is_promoter,
@@ -161,6 +359,11 @@ def serialize_user(u, perms=None, terms=None):
         'avatar_crop':  perms.avatar_crop or {},
         'lock_photo':   perms.lock_photo,
         'lock_profile': perms.lock_profile,
+        # Exigência do admin. O nome é o MESMO que se usa para gravar — e é
+        # diferente do `two_factor_required` que o LOGIN devolve, que significa
+        # outra coisa ("agora falta a segunda etapa"). Dois significados com um
+        # nome só fizeram a tela de login pedir código para quem não tem 2FA.
+        'require_two_factor': bool(perms.require_two_factor),
         'storage_limit_bytes': perms.storage_limit_bytes,
         'is_staff':     u.is_staff,
         'is_superuser': u.is_superuser,
@@ -169,7 +372,8 @@ def serialize_user(u, perms=None, terms=None):
         'date_joined':  u.date_joined,
         'last_login':   u.last_login,
         'updated_at':   perms.updated_at,
-        'permissions':  permissions_dict(u),
+        **({'perms_on': perms_on if perms_on is not None else permissions_ligadas(u)} if enxuto
+           else {'permissions': permissions_dict(u)}),
         # Perfil de permissão vinculado (link vivo). null = permissões personalizadas.
         'profile_id':   perms.profile_id,
         'profile_name': perms.profile.name if perms.profile_id else None,
@@ -238,7 +442,34 @@ def login_view(request):
         return Response({'error': 'E-mail ou senha inválidos.'}, status=400)
     if not user.is_active:
         return Response({'error': 'Usuário desativado.'}, status=400)
+
+    # ── Segunda etapa, quando a conta tem 2FA ativo ──────────────────────────
+    # A senha certa NÃO cria sessão aqui: sai apenas um desafio de vida curta,
+    # que não abre nenhum endpoint. Quem tem 2FA só passa por
+    # users_api/views_2fa.py::twofa_login_verify. O aviso de que existe 2FA vem
+    # DEPOIS da senha conferida — antes disso, a resposta é a mesma para todo
+    # mundo e não conta quem usa segundo fator.
+    from . import twofa as _twofa
+    from .models import TwoFactorConfig
+    cfg = TwoFactorConfig.objects.filter(user=user, is_enabled=True).first()
+    if cfg is not None:
+        try:
+            desafio = _twofa.criar_desafio(user)
+        except Exception:
+            # O desafio mora no cache (Redis). Sem ele, a única saída segura é
+            # NÃO entrar: cair para o login de uma etapa transformaria uma queda
+            # de infraestrutura em 2FA desligado para todo mundo.
+            return Response({'error': 'Não foi possível iniciar a verificação em duas '
+                                      'etapas agora. Tente novamente em instantes.'}, status=503)
+        return Response({
+            'two_factor_required': True,
+            'challenge': desafio,
+            'expires_in': _twofa.DESAFIO_TTL,
+            'recovery_available': cfg.recovery_remaining > 0,
+        })
+
     login(request, user)
+    _marcar_hora_do_login(request)
 
     from audit.models import AuditLog
     from audit.middleware import get_current_ip
@@ -249,7 +480,7 @@ def login_view(request):
         object_repr='Entrou no sistema', ip_address=get_current_ip(),
     )
 
-    return Response(serialize_user(user))
+    return Response({**serialize_user(user), **estado_do_2fa(user, request.session)})
 
 
 @api_view(['POST'])
@@ -300,7 +531,9 @@ def me_view(request):
             perms = get_user_permissions(user)
             perms.phone = (data['phone'] or '').strip()
             perms.save(update_fields=['phone'])
-    return Response(serialize_user(user))
+    # `two_factor_blocked` vai junto: é por ele que o front decide entre travar a
+    # tela e apenas avisar — e quem calcula é o mesmo código do middleware.
+    return Response({**serialize_user(user), **estado_do_2fa(user, request.session)})
 
 
 # Formatos de imagem aceitos para a foto de perfil (o conteúdo é revalidado
@@ -442,19 +675,22 @@ def user_list(request):
         users = (User.objects
                  .filter(agency_memberships__agency_id__in=admin_ids, is_superuser=False, is_staff=False)
                  .distinct().order_by('username'))
-    # Carrega de uma vez o que serialize_user consulta por usuário (permissões,
-    # perfil/cargo, agências) e os Termos, que valem para todos.
-    users = (users
-             .select_related('permissions__profile', 'permissions__job_role')
-             .prefetch_related('agency_memberships__agency'))
-    from config_api.models import TermsAndConditions
-    terms = TermsAndConditions.get()
-    result = []
-    for u in users:
-        perms = get_user_permissions(u)
-        if bool(perms.is_deleted) == show_deleted:
-            result.append(serialize_user(u, perms, terms=terms))
-    return Response(result)
+    # Nada de select_related/prefetch/defer: `linhas_da_listagem` lê COLUNAS
+    # (`.values()`), sem instanciar User nem UserPermissions — as 465 colunas de
+    # permissão chegam prontas, numa consulta só, e os vínculos de agência em
+    # outras duas. Era aqui que a listagem gastava o segundo dela.
+    # Lixeira × lista: quem decide é o BANCO, não um `if` depois de montar
+    # (quem decide é o BANCO, não um `if` depois de montar todo mundo:
+    # filtrando em Python, abrir a lixeira — dois usuários — fazia o servidor
+    # instanciar os 2.100 e jogar fora). Quem ainda não tem linha de permissões
+    # conta como não-excluído: ela é criada na primeira leitura.
+    from django.db.models import Q
+    users = (users.filter(permissions__is_deleted=True) if show_deleted
+             else users.filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True)))
+    # `?para=seletor`: quem só vai desenhar um nome numa lista (o filtro do Log,
+    # o seletor de usuário da operadora) não precisa de permissões, agências nem
+    # datas — são 2.100 linhas, e o que ninguém lê é peso puro.
+    return Response(linhas_da_listagem(users, seletor=request.query_params.get('para') == 'seletor'))
 
 
 @api_view(['GET'])
@@ -595,11 +831,15 @@ def user_create(request):
     perms_cpf.cpf = cpf
     perms_cpf.save(update_fields=['cpf'])
 
-    if 'phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data or 'show_on_site' in data:
+    if ('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data
+            or 'seller_commission_percent' in data or 'job_role' in data or 'show_on_site' in data):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
             perms.phone = (data.get('phone') or '').strip(); fields.append('phone')
+        if 'birth_date' in data:
+            perms.birth_date, _erro = _data_de_aniversario(data.get('birth_date'))
+            fields.append('birth_date')
         if 'is_seller' in data:
             perms.is_seller = bool(data.get('is_seller')); fields.append('is_seller')
         if 'is_promoter' in data:
@@ -629,13 +869,36 @@ def user_create(request):
     return Response(serialize_user(user), status=201)
 
 
-@api_view(['PUT', 'PATCH'])
+def _pode_ver_usuario(actor, alvo):
+    """Quem enxerga UM usuário é quem enxerga a lista: gestor interno, ou admin
+    de agência limitado às contas da agência dele (e nunca a contas internas)."""
+    if has_any_perm(actor, 'manage_users', 'users_view', 'users_edit', 'users_block',
+                    'users_delete', 'users_manage_permissions'):
+        return True
+    admin_ids = agency_admin_ids(actor)
+    if not admin_ids:
+        return False
+    if alvo.is_superuser or alvo.is_staff:
+        return False
+    return alvo.agency_memberships.filter(agency_id__in=admin_ids).exists()
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def user_update(request, pk):
     try:
         user = User.objects.get(pk=pk)
     except User.DoesNotExist:
         return Response({'error': 'Usuário não encontrado.'}, status=404)
+
+    # GET = ler UM usuário. Existe para a tela trocar só a linha que mudou quando
+    # o WebSocket avisa (antes ela baixava as 2.100 linhas de novo, 1,5 MB, a
+    # cada aviso — inclusive no aviso de um login qualquer). Mesmo formato da
+    # listagem (`enxuto`), para a linha nova encaixar sem tradução.
+    if request.method == 'GET':
+        if not _pode_ver_usuario(request.user, user):
+            return Response({'error': 'Sem permissão.'}, status=403)
+        return Response(serialize_user(user, enxuto=True))
     # Fronteira de privilégio: um não-superusuário NUNCA edita uma conta
     # superusuária. Sem isso, quem tem users_edit poderia trocar o e-mail de um
     # superadmin, disparar forgot-password e assumir a conta (takeover / A-02).
@@ -747,13 +1010,19 @@ def user_update(request, pk):
                     perms.save(update_fields=['profile'])
     else:
         get_user_permissions(user).save()
-    if (('phone' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
-            or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data)
+    if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
+            or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
+            or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
             perms.phone = (data.get('phone') or '').strip(); fields.append('phone')
+        if 'birth_date' in data:
+            valor, erro = _data_de_aniversario(data.get('birth_date'))
+            if erro:
+                return Response({'error': erro}, status=400)
+            perms.birth_date = valor; fields.append('birth_date')
         if 'is_seller' in data:
             perms.is_seller = bool(data.get('is_seller')); fields.append('is_seller')
         if 'is_promoter' in data:
@@ -770,6 +1039,16 @@ def user_update(request, pk):
             perms.lock_photo = bool(data.get('lock_photo')); fields.append('lock_photo')
         if 'lock_profile' in data:
             perms.lock_profile = bool(data.get('lock_profile')); fields.append('lock_profile')
+        if 'require_two_factor' in data:
+            novo_valor = bool(data.get('require_two_factor'))
+            # A marca de tempo só se mexe quando o estado MUDA: religar depois de
+            # desligar recomeça a contagem; salvar a tela de novo, com a exigência
+            # já ligada, não pode reiniciá-la e derrubar quem está trabalhando.
+            if novo_valor != perms.require_two_factor:
+                perms.require_two_factor_since = timezone.now() if novo_valor else None
+                fields.append('require_two_factor_since')
+            perms.require_two_factor = novo_valor
+            fields.append('require_two_factor')
         perms.save(update_fields=fields)
     # Se virou conta interna (staff/superusuário), deixa de ser usuário de agência →
     # remove os vínculos de agência (senão continuava aparecendo na agência).

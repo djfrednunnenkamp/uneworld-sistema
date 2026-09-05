@@ -2,7 +2,7 @@ import re
 from django.db import transaction
 from rest_framework import serializers
 
-from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigKeyword, ConfigInclusion, ConfigHighlight, ConfigItineraryType, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
+from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
 from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
@@ -179,13 +179,61 @@ class ItineraryDepartureSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ItineraryDeparture
-        fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order']
+        fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order',
+                  'without_air_value', 'without_air_currency', 'without_air_note']
 
 
 class TerrestreCompanyMiniSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ConfigTerrestreCompany
         fields = ['id', 'name', 'is_favorite']
+
+
+class BusMapRowMiniSerializer(serializers.ModelSerializer):
+    class Meta:
+        from config_api.models import BusMapRow
+        model  = BusMapRow
+        fields = ['id', 'deck', 'order', 'left_seats', 'right_seats', 'left_labels', 'right_labels']
+
+
+class BusMapMiniSerializer(serializers.ModelSerializer):
+    """A ficha do ônibus, do jeito que o roteiro precisa mostrar: classe, site,
+    descrição, o que tem a bordo, o mapa de assentos e as fotos."""
+    media = serializers.SerializerMethodField()
+    rows  = BusMapRowMiniSerializer(many=True, read_only=True)
+
+    class Meta:
+        from config_api.models import BusMap
+        model  = BusMap
+        # `rows` vem junto porque a aba desenha o mapa de assentos ali mesmo.
+        fields = ['id', 'label', 'bus_class', 'website', 'description', 'attractions',
+                  'deck_count', 'is_global', 'rows', 'media']
+
+    def get_media(self, obj):
+        out = []
+        for m in obj.media.filter(is_deleted=False):
+            try:
+                out.append({'id': m.id, 'url': m.file.url, 'kind': m.kind})
+            except ValueError:
+                continue
+        return out
+
+
+class ItineraryBusSerializer(serializers.ModelSerializer):
+    bus_map_data   = BusMapMiniSerializer(source='bus_map', read_only=True)
+    departure_city_data = CityMiniSerializer(source='departure_city', read_only=True)
+    return_city_data    = CityMiniSerializer(source='return_city', read_only=True)
+
+    class Meta:
+        from .models import ItineraryBus
+        model  = ItineraryBus
+        fields = ['id', 'itinerary', 'bus_map', 'bus_map_data', 'name',
+                  'departure_city', 'departure_city_data',
+                  'return_city', 'return_city_data', 'notes', 'order']
+
+    def validate_notes(self, v):
+        from core.sanitize import sanitize_html   # HTML rico → anti-XSS (A-12)
+        return sanitize_html(v)
 
 
 class ItineraryTerrestreDepartureSerializer(serializers.ModelSerializer):
@@ -237,7 +285,7 @@ class ItineraryHotelSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ItineraryHotel
-        fields = ['id', 'itinerary', 'config_hotel', 'config_hotel_data', 'config_hotel_linked',
+        fields = ['id', 'itinerary', 'config_hotel', 'config_hotel_data', 'config_hotel_linked', 'stars',
                   'name', 'city', 'check_in', 'check_out', 'address', 'phone', 'website', 'notes', 'order']
 
     def validate_notes(self, v):
@@ -270,7 +318,7 @@ class ItineraryBoatSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ItineraryBoat
-        fields = ['id', 'itinerary', 'config_boat', 'config_boat_data', 'config_boat_linked',
+        fields = ['id', 'kind', 'itinerary', 'config_boat', 'config_boat_data', 'config_boat_linked',
                   'name', 'website', 'check_in', 'check_out', 'notes', 'order']
 
     def validate_notes(self, v):
@@ -287,30 +335,12 @@ class ItineraryFlightSerializer(serializers.ModelSerializer):
         model  = ItineraryFlight
         fields = ['id', 'departure', 'airline', 'airline_data', 'flight_number',
                   'origin', 'origin_data', 'destination', 'destination_data',
-                  'departs_at', 'arrives_at', 'order']
-
-
-class KeywordMiniSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = ConfigKeyword
-        fields = ['id', 'name']
+                  'departs_at', 'arrives_at', 'leg', 'order']
 
 
 class InclusionMiniSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ConfigInclusion
-        fields = ['id', 'name']
-
-
-class HighlightMiniSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = ConfigHighlight
-        fields = ['id', 'name']
-
-
-class ItineraryTypeMiniSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = ConfigItineraryType
         fields = ['id', 'name']
 
 
@@ -565,7 +595,6 @@ class ItinerarySerializer(serializers.ModelSerializer):
     shared_agencies_data = serializers.SerializerMethodField()
 
     # ── Novos campos (WordPress) — todos ADITIVOS e opcionais ──
-    itinerary_type_name   = serializers.CharField(source='itinerary_type.name', read_only=True, default=None)
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
     # cities/countries/airports: escrita por IDs (M2M); *_data: leitura resumida.
     cities        = serializers.PrimaryKeyRelatedField(queryset=ConfigCity.objects.all(), many=True, required=False)
@@ -576,16 +605,11 @@ class ItinerarySerializer(serializers.ModelSerializer):
     continents_data = ContinentMiniSerializer(source='continents', many=True, read_only=True)
     airports      = serializers.PrimaryKeyRelatedField(queryset=Airport.objects.all(), many=True, required=False)
     airports_data = AirportMiniSerializer(source='airports', many=True, read_only=True)
-    keywords      = serializers.PrimaryKeyRelatedField(queryset=ConfigKeyword.objects.all(), many=True, required=False)
-    keywords_data = KeywordMiniSerializer(source='keywords', many=True, read_only=True)
     inclusions      = serializers.PrimaryKeyRelatedField(queryset=ConfigInclusion.objects.all(), many=True, required=False)
     inclusions_data = InclusionMiniSerializer(source='inclusions', many=True, read_only=True)
-    highlights      = serializers.PrimaryKeyRelatedField(queryset=ConfigHighlight.objects.all(), many=True, required=False)
-    highlights_data = HighlightMiniSerializer(source='highlights', many=True, read_only=True)
-    itinerary_types      = serializers.PrimaryKeyRelatedField(queryset=ConfigItineraryType.objects.all(), many=True, required=False)
-    itinerary_types_data = ItineraryTypeMiniSerializer(source='itinerary_types', many=True, read_only=True)
     special_dates        = serializers.PrimaryKeyRelatedField(queryset=ConfigSpecialDate.objects.all(), many=True, required=False)
     special_dates_data   = SpecialDateMiniSerializer(source='special_dates', many=True, read_only=True)
+    transport_clauses_data = serializers.SerializerMethodField()   # os textos por trás das escolhas
     days          = ItineraryDaySerializer(many=True, required=False)      # gravável (upsert)
     images        = serializers.SerializerMethodField()                    # só galeria (dia nulo)
     map_points    = ItineraryMapPointSerializer(many=True, read_only=True)  # mapa nativo; escrita por actions
@@ -648,26 +672,43 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   # Campos rich das "Informações do Roteiro" — renderizados CRUS via
                   # innerHTML no PDF do roteiro (generateItineraryHTML) e entram no
                   # published_data da vitrine. Sem sanitizar aqui = stored XSS (A-12).
-                  'info_general', 'info_optionals', 'info_tips', 'info_documents',
-                  'info_insurance', 'info_promo_rules', 'info_extras', 'info_values',
-                  'info_lamina', 'info_included', 'info_not_included',
-                  'info_required_docs', 'info_weather', 'info_what_to_bring'):
+                  'info_general', 'info_optionals', 'info_documents',
+                  'info_insurance', 'info_extras', 'info_lamina', 'info_included', 'info_not_included',
+                  'info_weather', 'info_what_to_bring'):
             if attrs.get(f):
                 attrs[f] = sanitize_html(attrs[f])
         return attrs
 
+    def get_transport_clauses_data(self, obj):
+        # Os textos por trás das escolhas de `transport_clauses` — o contrato e o
+        # PDF leem daqui, sem precisar saber que a identidade pode ser um id do
+        # cadastro ou o uid de uma cláusula escrita só para este roteiro.
+        from core.clausulas import resolver_clausulas_de_transporte
+        return resolver_clausulas_de_transporte(obj.transport_clauses, obj.clauses.all(), obj.custom_clauses)
+
+    def validate_transport_clauses(self, value):
+        # Só os quatro slots conhecidos, e identidade como TEXTO ou número.
+        from core.clausulas import SLOTS_DE_TRANSPORTE
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('Formato inválido.')
+        return {k: v for k, v in value.items() if k in SLOTS_DE_TRANSPORTE and v not in (None, '')}
+
     def get_clauses_data(self, obj):
-        data = [{'id': c.id, 'name': c.name, 'content': c.content} for c in obj.clauses.all()]
-        for cc in (obj.custom_clauses or []):
-            if isinstance(cc, dict) and (cc.get('name') or cc.get('content')):
-                data.append({'id': None, 'name': cc.get('name') or '', 'content': cc.get('content') or '', 'custom': True})
-        return data
+        # Cláusulas marcadas (M2M) + as escritas só para este roteiro, numa lista
+        # só. A cadastrada cujo texto foi trocado AQUI sai com o texto daqui —
+        # uma vez só, e não também como personalizada (ver core/clausulas.py).
+        from core.clausulas import resolver_clausulas
+        # As escritas para um slot de transporte ficam de fora: valem para parte
+        # dos contratos, e esta lista vale para todos.
+        condicionais = [v for v in (obj.transport_clauses or {}).values() if isinstance(v, str)]
+        return resolver_clausulas(obj.clauses.all(), obj.custom_clauses, condicionais)
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'is_own_product', 'is_featured', 'badge_text', 'badge_color',
-                  'has_voo', 'has_barco', 'has_terrestre',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
+                  'has_voo', 'has_barco', 'has_terrestre', 'has_trem',
                   'clauses', 'custom_clauses', 'clauses_data',
+                  'transport_clauses', 'transport_clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
                   'base_currency',
                   'accommodation_lines',
@@ -675,9 +716,9 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
                   # Aba "Informações do Roteiro" (textos ricos):
                   'info_general', 'info_included', 'info_not_included', 'info_optionals',
-                  'info_tips', 'info_documents', 'info_promo_rules', 'info_insurance',
-                  'info_values', 'info_extras', 'info_lamina',
-                  'info_required_docs', 'info_weather', 'info_what_to_bring',
+                  'info_documents', 'info_insurance',
+                  'info_extras', 'info_lamina',
+                  'info_weather', 'info_what_to_bring',
                   'notes', 'map_embed_url',
                   # Aparência do mapa nativo (estilo + cores do modo ilustrado).
                   'map_style', 'map_land_color', 'map_water_color', 'map_highlight_color',
@@ -691,29 +732,22 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'info_included_template', 'info_included_template_linked',
                   'info_not_included_template', 'info_not_included_template_linked',
                   'info_optionals_template', 'info_optionals_template_linked',
-                  'info_tips_template', 'info_tips_template_linked',
                   'info_documents_template', 'info_documents_template_linked',
-                  'info_promo_rules_template', 'info_promo_rules_template_linked',
                   'info_insurance_template', 'info_insurance_template_linked',
-                  'info_values_template', 'info_values_template_linked',
                   'info_extras_template', 'info_extras_template_linked',
                   'info_lamina_template', 'info_lamina_template_linked',
-                  'info_required_docs_template', 'info_required_docs_template_linked',
                   'info_weather_template', 'info_weather_template_linked',
                   'info_what_to_bring_template', 'info_what_to_bring_template_linked',
-                  'flight_notes', 'flight_notes_template', 'flight_notes_template_linked',
+                  'flight_notes', 'flight_notes_template', 'flight_notes_template_linked', 'baggage',
                   'hotel_notes', 'hotel_notes_template', 'hotel_notes_template_linked',
                   'accommodation_notes', 'accommodation_notes_template', 'accommodation_notes_template_linked',
                   'terrestre_notes', 'terrestre_notes_template', 'terrestre_notes_template_linked',
                   'boat_notes', 'boat_notes_template', 'boat_notes_template_linked',
                   # novos:
-                  'itinerary_type', 'itinerary_type_name',
                   'maritime_company', 'maritime_company_name',
                   'cities', 'cities_data', 'countries', 'countries_data',
-                  'airports', 'airports_data', 'keywords', 'keywords_data',
+                  'airports', 'airports_data',
                   'inclusions', 'inclusions_data', 'inclusion_counts',
-                  'highlights', 'highlights_data',
-                  'itinerary_types', 'itinerary_types_data',
                   'special_dates', 'special_dates_data',
                   'days', 'images', 'map_points',
                   'status', 'is_published', 'has_unpublished_changes', 'published_at',
@@ -729,7 +763,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
         # apenas 'roteiros_edit' mandaria um roteiro pra lixeira via PATCH, furando a
         # permissão de exclusão (superusuário).
         #
-        # NOTA (relacionamentos obrigatórios): category/continent/itinerary_type NÃO são
+        # NOTA (relacionamentos obrigatórios): category/continent NÃO são
         # tornados obrigatórios de propósito — o fluxo de criação (ItineraryCreateModal
         # envia só name+datas) e roteiros já existentes com esses campos nulos quebrariam.
         # A obrigatoriedade é aplicada onde é seguro: nas child tables novas (day_number
@@ -819,7 +853,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
         # passageiros 1:1 (que o resto do sistema assume existir) formam uma unidade.
         # Uma falha no meio deixaria um roteiro pela metade, sem lista/acomodações.
         with transaction.atomic():
-            itinerary = super().create(validated_data)   # trata cities (M2M), itinerary_type, maritime_company
+            itinerary = super().create(validated_data)   # trata cities (M2M) e maritime_company
             self._sync_publish_from_visibility(itinerary, validated_data)
             self._save_accommodation_lines(itinerary, accommodation_lines)
             if days is not None:
@@ -832,8 +866,8 @@ class ItinerarySerializer(serializers.ModelSerializer):
     # M2M do roteiro que precisam entrar no log (o diff escalar não os pega).
     _M2M_AUDIT = {
         'countries': 'Países', 'cities': 'Cidades', 'continents': 'Continentes',
-        'airports': 'Aeroportos', 'keywords': 'Palavras-chave', 'inclusions': 'Inclusos',
-        'highlights': 'Destaques', 'itinerary_types': 'Tipos de roteiro', 'special_dates': 'Datas especiais',
+        'airports': 'Aeroportos', 'inclusions': 'Inclusos',
+        'special_dates': 'Datas especiais',
         'shared_agencies': 'Agências com acesso',
     }
 
@@ -907,7 +941,6 @@ class ItineraryListSerializer(serializers.ModelSerializer):
     continent_names       = serializers.SerializerMethodField()
     countries_data        = serializers.SerializerMethodField()
     # Aditivos (o frontend ignora campos extras) — úteis para novas colunas na listagem.
-    itinerary_type_name   = serializers.CharField(source='itinerary_type.name', read_only=True, default=None)
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
     cover                 = serializers.SerializerMethodField()   # miniatura da capa
     custo_real_done       = serializers.SerializerMethodField()   # financeiro (custo real) concluído
@@ -919,11 +952,11 @@ class ItineraryListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
                   'badge_text', 'badge_color',
                   'category_name', 'continent_name', 'continent_names', 'countries_data',
-                  'itinerary_type_name', 'maritime_company_name', 'cover', 'custo_real_done',
-                  'status', 'is_published', 'has_unpublished_changes', 'order', 'is_own_product', 'pinned_position',
+                  'maritime_company_name', 'cover', 'custo_real_done',
+                  'status', 'is_published', 'has_unpublished_changes', 'order', 'product_kind', 'product_origin', 'pinned_position',
                   'visibility', 'shared_agencies_count', 'shared_agencies_data',
                   'pub_name', 'pub_start_date', 'pub_end_date',
                   'created_at', 'updated_at',
@@ -1048,10 +1081,10 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
                   'currency', 'unit_value', 'exchange_rate', 'quantity', 'basis', 'occupancy', 'nights',
                   'rateio_rule', 'rateio_qty', 'flight_departure', 'terrestre_departure',
                   'accommodation_type', 'accommodation_type_name', 'accommodation_capacity',
-                  'is_fee', 'fee_capacities',
+                  'is_fee', 'fee_capacities', 'optional_id', 'optional_label',
                   'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
                   'flight_segment', 'flight_segment_name', 'flight_class', 'flight_class_name',
-                  'tax_kind', 'tax_value',
+                  'tax_kind', 'tax_value', 'tax_name',
                   'payment_method', 'due_date', 'payment_schedule',
                   'included_in_price', 'is_active', 'order', 'notes']
 

@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (ItineraryViewSet, ItineraryFieldTemplateViewSet,
                     ItineraryDepartureViewSet, ItineraryFlightViewSet, ItineraryHotelViewSet,
-                    ItineraryBoatViewSet, ItineraryTerrestreDepartureViewSet, ItineraryTerrestreLegViewSet,
+                    ItineraryBoatViewSet, ItineraryBusViewSet, ItineraryTerrestreDepartureViewSet, ItineraryTerrestreLegViewSet,
                     ItineraryDocumentViewSet, ItineraryDocumentFolderViewSet, GalleryImageViewSet,
                     document_callback, document_oo_download,
                     ItineraryCostItemViewSet, ItineraryCurrencyRateViewSet,
@@ -19,6 +19,7 @@ router.register('departures', ItineraryDepartureViewSet, basename='itinerary-dep
 router.register('flights', ItineraryFlightViewSet, basename='itinerary-flight')
 router.register('hotels', ItineraryHotelViewSet, basename='itinerary-hotel')
 router.register('boats', ItineraryBoatViewSet, basename='itinerary-boat')
+router.register('buses',                ItineraryBusViewSet,             basename='itinerary-bus')
 router.register('terrestre-departures', ItineraryTerrestreDepartureViewSet, basename='itinerary-terrestre-departure')
 router.register('terrestre-legs', ItineraryTerrestreLegViewSet, basename='itinerary-terrestre-leg')
 router.register('cost-items', ItineraryCostItemViewSet, basename='itinerary-cost-item')
