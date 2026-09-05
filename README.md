@@ -87,6 +87,14 @@ A documentação técnica completa está em **[docs/](docs/README.md)**:
 arquitetura, guia do desenvolvedor, sistema de permissões, o que cada página
 faz, cada app do backend e o relatório de auditoria de falhas.
 
+## Integração com o site (uneworld-lp)
+
+O site institucional é **estático** e só lê a Intranet durante o build —
+publicar conteúdo aqui dispara o rebuild dele via GitHub Actions. Detalhes
+completos em **[docs/ARQUITETURA.md](docs/ARQUITETURA.md#integração-com-o-site-uneworld-lp)**.
+
+![Integração Intranet ↔ uneworld-lp](docs/img/integracao-uneworld-lp.svg)
+
 ## Estrutura do repositório
 
 ```

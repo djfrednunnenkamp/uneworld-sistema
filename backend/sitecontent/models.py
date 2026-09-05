@@ -97,3 +97,47 @@ class HomeDestinationCard(models.Model):
 
     def __str__(self):
         return self.get_destino_slug_display()
+
+
+class SiteContent(models.Model):
+    """Textos do rodapé (aparece em TODA página do site) + das páginas
+    Especialidades e Trabalhe Conosco — singleton (sempre pk=1, ver `get()`).
+    Mesma regra da home: campo vazio usa o valor hardcoded atual no Astro, não
+    quebra nada até alguém editar pelo painel.
+
+    Não tem imagem aqui de propósito: os logos (header/footer/pagamento) já
+    são geridos em Configurações → Operadora → Logos — duplicar aqui criaria
+    duas fontes de verdade pra a mesma coisa."""
+
+    # ── Rodapé ───────────────────────────────────────────────────────────
+    footer_address = models.TextField('Endereço da matriz', blank=True, default='')
+    footer_email = models.EmailField('E-mail de contato', blank=True, default='')
+    footer_emergency_phone = models.CharField('Telefone do plantão (exibido)', max_length=40, blank=True, default='')
+    footer_emergency_phone_link = models.CharField('Telefone do plantão (link tel:)', max_length=40, blank=True, default='')
+    footer_emergency_schedule = models.CharField('Horário do plantão', max_length=200, blank=True, default='')
+    footer_emergency_note = models.TextField('Nota do plantão (fora do horário)', blank=True, default='')
+    footer_facebook_url = models.URLField('Link do Facebook', max_length=300, blank=True, default='')
+    footer_instagram_url = models.URLField('Link do Instagram', max_length=300, blank=True, default='')
+
+    # ── Especialidades ───────────────────────────────────────────────────
+    especialidades_title = models.CharField('Título da página', max_length=200, blank=True, default='')
+    especialidades_subtitle = models.CharField('Subtítulo da página', max_length=300, blank=True, default='')
+    especialidades_cta_label = models.CharField('Botão "ver todos" (texto)', max_length=60, blank=True, default='')
+
+    # ── Trabalhe Conosco (página + modal usam o mesmo texto) ────────────
+    trabalhe_title = models.CharField('Título', max_length=200, blank=True, default='')
+    trabalhe_subtitle = models.TextField('Subtítulo', blank=True, default='')
+
+    updated_at = models.DateTimeField('Atualizado em', auto_now=True)
+
+    class Meta:
+        verbose_name = 'Conteúdo do site (rodapé e páginas)'
+        verbose_name_plural = 'Conteúdo do site (rodapé e páginas)'
+
+    def __str__(self):
+        return 'Conteúdo do site'
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
