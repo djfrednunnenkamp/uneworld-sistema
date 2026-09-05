@@ -179,11 +179,20 @@ class AirlineMiniSerializer(serializers.ModelSerializer):
 
 class ItineraryDepartureSerializer(serializers.ModelSerializer):
     airport_data = AirportMiniSerializer(source='airport', read_only=True)
+    # Quantos voos a saída já tem. A tela precisa saber ANTES de deixar tirar o
+    # aeroporto: tirar uma saída leva os voos dela junto, e isso merece uma
+    # pergunta — mas só quando há o que perder. Vem anotado na listagem (uma
+    # consulta só); fora dela, conta na hora.
+    flights_count = serializers.SerializerMethodField()
 
     class Meta:
         model  = ItineraryDeparture
         fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order',
-                  'without_air_value', 'without_air_currency', 'without_air_note']
+                  'without_air_value', 'without_air_currency', 'without_air_note', 'flights_count']
+
+    def get_flights_count(self, obj):
+        n = getattr(obj, 'n_voos', None)
+        return n if n is not None else obj.flights.count()
 
 
 class TerrestreCompanyMiniSerializer(serializers.ModelSerializer):

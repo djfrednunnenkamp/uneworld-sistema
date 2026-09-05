@@ -223,7 +223,8 @@ class ItineraryDepartureViewSet(viewsets.ModelViewSet):
     get_permissions  = _roteiro_read_or_contract_permissions
 
     def get_queryset(self):
-        qs = ItineraryDeparture.objects.select_related('airport')
+        from django.db.models import Count
+        qs = ItineraryDeparture.objects.select_related('airport').annotate(n_voos=Count('flights'))
         if self.action == 'list':   # o filtro só vale na listagem; detalhe (get/put/delete) usa tudo
             itinerary = self.request.query_params.get('itinerary')
             qs = qs.filter(itinerary_id=itinerary) if itinerary else qs.none()
