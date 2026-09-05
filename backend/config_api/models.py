@@ -607,6 +607,17 @@ class ConfigShipCabin(models.Model):
     # Vínculo OPCIONAL com um roteiro (igual à acomodação): null = global; setado
     # = exclusivo do roteiro.
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
+    # DE QUAL CABINE DO VEÍCULO esta linha veio (só na cópia do roteiro).
+    #
+    # Sem isso, o único vínculo entre a linha do roteiro e a cabine do navio era
+    # o NOME — e nome muda. Renomear a cabine no catálogo deixava a linha do
+    # roteiro órfã com o nome velho, e a cópia seguinte criava outra com o nome
+    # novo: duas linhas para a mesma cabine no seletor de custo, e o valor
+    # lançado preso na velha. Com o vínculo, renomear é renomear: a MESMA linha
+    # muda de nome e o custo continua nela.
+    source_sector = models.ForeignKey('config_api.ConfigBoatSector', null=True, blank=True,
+                                      on_delete=models.SET_NULL, related_name='+',
+                                      verbose_name='Cabine do veículo de origem')
     class Meta:
         ordering = ['kind', 'category', 'name']
         # Nome único dentro de cada escopo: no modelo padrão e, por setor,
