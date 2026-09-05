@@ -1230,6 +1230,18 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             for b in list(orig.boats.all()):
                 b.pk = None; b.id = None; b._state.adding = True; b.itinerary = copy; b.save()
 
+            # Os "tipos DESTE roteiro" (acomodações, cabines dos navios e classes
+            # aéreas). São dados do roteiro, não do catálogo de Configurações — e
+            # a cópia sem eles nascia sem cabine nenhuma. Aí o custo de navio,
+            # que oferece as cabines do roteiro, não tinha o que oferecer: a
+            # lista caía no catálogo e mostrava cabine de navio que a cópia nem
+            # usa. O que o usuário ajustou no original vem junto com ele.
+            from config_api.models import ConfigAccommodation, ConfigShipCabin, ConfigFlightClass
+            for Modelo in (ConfigAccommodation, ConfigShipCabin, ConfigFlightClass):
+                for linha in list(Modelo.objects.filter(itinerary=orig)):
+                    linha.pk = None; linha.id = None; linha._state.adding = True
+                    linha.itinerary = copy; linha.save()
+
             # Documentos (copiar arquivo; dono = quem duplicou; edit_key zerado)
             for doc in list(orig.documents.all()):
                 fname, data = grab(doc.file)
