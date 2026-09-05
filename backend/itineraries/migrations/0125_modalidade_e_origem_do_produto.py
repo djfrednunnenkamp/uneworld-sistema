@@ -40,6 +40,12 @@ class Migration(migrations.Migration):
             field=models.CharField(choices=[('uneworld', 'Produto UneWorld'), ('parceiros', 'Parceiros')], default='uneworld', max_length=12, verbose_name='Origem do produto'),
         ),
         migrations.RunPython(copiar_origem, voltar_origem),
+        # PostgreSQL: ver a nota longa em config_api/0125_setor_do_navio.py. O
+        # RunPython acima escreve LINHAS desta tabela e o ALTER abaixo vem na
+        # mesma transacao — as checagens de FK ficam pendentes e o banco recusa
+        # com "pending trigger events". Isto esvazia a fila. Inofensivo quando
+        # nao ha nada pendente.
+        migrations.RunSQL('SET CONSTRAINTS ALL IMMEDIATE', reverse_sql=migrations.RunSQL.noop),
         migrations.RemoveField(
             model_name='itinerary',
             name='is_own_product',
