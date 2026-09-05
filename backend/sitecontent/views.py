@@ -82,7 +82,12 @@ def publish_site(request):
     devolve 501 — salvar continua funcionando, só o disparo automático que
     fica indisponível (dá pra publicar manualmente dando push/re-run no
     GitHub Actions do repositório enquanto isso)."""
-    if not has_any_perm(request.user, 'home_content_edit'):
+    # `roteiros_publish` entra junto com `home_content_edit`: quem publica
+    # roteiro precisa conseguir disparar o build, senão ativa o roteiro na
+    # intranet e ele nunca chega ao ar — o site é estático e só lê a intranet
+    # no build. Era o caso de 05/09: o roteiro 21 foi ativado e ficou fora do
+    # site até alguém rodar o workflow na mão.
+    if not has_any_perm(request.user, 'home_content_edit', 'roteiros_publish'):
         return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
 
     token = getattr(settings, 'GITHUB_TOKEN', '')
