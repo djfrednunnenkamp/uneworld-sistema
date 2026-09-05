@@ -533,11 +533,19 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
     `id` trafega (IntegerField) para o upsert preservar o dia e suas imagens."""
     id         = serializers.IntegerField(required=False)
     city_name  = serializers.CharField(source='city.name', read_only=True, default=None)
+    anchor     = serializers.SerializerMethodField()
     images     = ItineraryImageSerializer(many=True, read_only=True)   # imagens do dia; upload via action
+
+    def get_anchor(self, obj):
+        return f'dia-{obj.day_number}'
 
     class Meta:
         model  = ItineraryDay
-        fields = ['id', 'day_number', 'title', 'description', 'city', 'city_name', 'order', 'images']
+        # `anchor`: o endereço do dia dentro da página do roteiro. Sai pronto do
+        # servidor para o site não ter que inventar a regra (e para ela não
+        # divergir entre a página, o PDF e o compartilhamento).
+        fields = ['id', 'day_number', 'title', 'highlight', 'description', 'city', 'city_name',
+                  'order', 'anchor', 'images']
 
     def validate_day_number(self, v):
         if v is None or v < 1:
@@ -822,6 +830,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
             for i, d in enumerate(days):
                 obj = existing.get(d.get('id')) or ItineraryDay(itinerary=itinerary)
                 obj.title       = d.get('title', '')
+                obj.highlight   = d.get('highlight', '')
                 obj.description = d.get('description', '')
                 obj.city        = d.get('city', None)
                 obj.order       = d.get('order', i)
@@ -890,7 +899,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
                 for l in instance.accommodation_lines.all()
             ]
             snap['Roteiro dia-a-dia'] = [
-                [d.day_number, d.title, str(d.city_id or '')] for d in instance.days.all().order_by('order', 'id')
+                [d.day_number, d.title, d.highlight, str(d.city_id or '')] for d in instance.days.all().order_by('order', 'id')
             ]
         except Exception:
             pass
