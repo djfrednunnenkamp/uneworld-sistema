@@ -230,7 +230,14 @@ def compute(itinerary, pax=None):
             return False
         if i.ship_cabin_id:
             return train_on if getattr(i.ship_cabin, 'kind', 'navio') == 'trem' else ship_on
-        return ship_on if (i.category or '').strip() == 'Transporte marítimo' else True
+        # Sem cabine, quem diz de qual transporte é o custo é a CATEGORIA — o
+        # serviço de bordo do navio e o do trem existem sem cabine nenhuma.
+        cat = (i.category or '').strip()
+        if cat == 'Transporte marítimo':
+            return ship_on
+        if cat == 'Transporte ferroviário':
+            return train_on
+        return True
     items = [i for i in itinerary.cost_items.select_related('accommodation_type', 'ship_cabin').all()
              if i.is_active and i.included_in_price and not i.is_fee   # taxas (is_fee) não entram no net
              and _entra(i)]

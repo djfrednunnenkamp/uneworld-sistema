@@ -1298,15 +1298,16 @@ class ItineraryInventoryBlock(models.Model):
       `quantity` = nº de assentos bloqueados.
     - Rodoviário: `terrestre_company` (empresa do ônibus, opcional);
       `quantity` = nº de ASSENTOS do ônibus bloqueados.
-    - Navio: `ship_cabin` (cabine representante do grupo categoria+capacidade, ex.:
-      'Janela · Duplo'); `quantity` = nº de cabines.
+    - Navio e Trem: `ship_cabin` (cabine representante do grupo categoria+capacidade,
+      ex.: 'Janela · Duplo'); `quantity` = nº de cabines. São o mesmo bloqueio com
+      vocabulário diferente — o que separa é o veículo da cabine (`kind` dela).
 
     ATENÇÃO: 'terrestre' e 'rodoviario' são coisas diferentes. 'terrestre' é
     HOSPEDAGEM (quartos) de um roteiro rodoviário; 'rodoviario' é o ÔNIBUS
     (assentos). Só assento vira capacidade de venda — ver itineraries/capacity.py.
     """
     KIND_CHOICES = [('terrestre', 'Terrestre (quartos)'), ('rodoviario', 'Rodoviário (assentos)'),
-                    ('aereo', 'Aéreo'), ('navio', 'Navio')]
+                    ('aereo', 'Aéreo'), ('navio', 'Navio'), ('trem', 'Trem')]
 
     itinerary    = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='inventory_blocks')
     kind         = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES)

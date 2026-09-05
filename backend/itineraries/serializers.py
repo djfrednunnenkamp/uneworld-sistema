@@ -1110,6 +1110,10 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
     ship_cabin_capacity = serializers.IntegerField(source='ship_cabin.capacity', read_only=True, default=None)
+    # De qual VEÍCULO é a cabine: navio ou trem. É o que separa o custo de navio
+    # do de trem na tela e no cálculo — os dois usam o mesmo campo `ship_cabin`
+    # (ver "TREM é o NAVIO com outro vocabulário" no guia).
+    ship_cabin_kind = serializers.CharField(source='ship_cabin.kind', read_only=True, default=None)
     flight_segment_name = serializers.CharField(source='flight_segment.name', read_only=True, default=None)
     flight_class_name = serializers.CharField(source='flight_class.name', read_only=True, default=None)
 
@@ -1120,7 +1124,7 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
                   'rateio_rule', 'rateio_qty', 'flight_departure', 'terrestre_departure',
                   'accommodation_type', 'accommodation_type_name', 'accommodation_capacity',
                   'is_fee', 'fee_capacities', 'optional_id', 'optional_label',
-                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
+                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity', 'ship_cabin_kind',
                   'flight_segment', 'flight_segment_name', 'flight_class', 'flight_class_name',
                   'tax_kind', 'tax_value', 'tax_name',
                   'payment_method', 'due_date', 'payment_schedule',
@@ -1157,6 +1161,10 @@ class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
     ship_cabin_capacity = serializers.IntegerField(source='ship_cabin.capacity', read_only=True, default=None)
+    # De qual VEÍCULO é a cabine: navio ou trem. É o que separa o custo de navio
+    # do de trem na tela e no cálculo — os dois usam o mesmo campo `ship_cabin`
+    # (ver "TREM é o NAVIO com outro vocabulário" no guia).
+    ship_cabin_kind = serializers.CharField(source='ship_cabin.kind', read_only=True, default=None)
     airline_name = serializers.CharField(source='airline.name', read_only=True, default=None)
     flight_class_name = serializers.CharField(source='flight_class.name', read_only=True, default=None)
     terrestre_company_name = serializers.CharField(source='terrestre_company.name', read_only=True, default=None)
@@ -1167,7 +1175,7 @@ class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
                   'terrestre_company', 'terrestre_company_name',
                   'accommodations', 'accommodations_data',
                   'bus_map', 'bus_map_name',
-                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
+                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity', 'ship_cabin_kind',
                   'airline', 'airline_name', 'flight_class', 'flight_class_name',
                   'notes', 'order', 'is_active']
 
