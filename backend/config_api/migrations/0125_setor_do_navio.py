@@ -114,6 +114,25 @@ class Migration(migrations.Migration):
         migrations.RunPython(enxugar_modelo_padrao, nada),
         migrations.RunPython(apagar_cabines_por_navio, nada),
 
+        # ── PostgreSQL: descarrega os gatilhos pendentes antes do ALTER ──
+        # Os três RunPython acima mexem em LINHAS de `config_api_configshipcabin`
+        # (o último apaga as cabines por navio). No Postgres as checagens de chave
+        # estrangeira são DEFERRABLE INITIALLY DEFERRED: ficam pendentes até o fim
+        # da transação. Vem então o `RemoveField(boat)`, que é um ALTER TABLE na
+        # MESMA tabela, na MESMA transação — e o banco recusa:
+        #
+        #   cannot ALTER TABLE "config_api_configshipcabin"
+        #   because it has pending trigger events
+        #
+        # `SET CONSTRAINTS ALL IMMEDIATE` obriga essas checagens a acontecerem
+        # agora, esvaziando a fila. Depois disso o ALTER passa.
+        #
+        # Isto não apareceu em desenvolvimento porque o SQLite não tem gatilho
+        # adiantado, e no servidor de dev não há cabines cadastradas — o DELETE
+        # não mexia em linha nenhuma e não deixava nada pendente. Só a produção,
+        # com dados reais, tinha o que enfileirar. (05/09, API fora do ar 40 min.)
+        migrations.RunSQL('SET CONSTRAINTS ALL IMMEDIATE', reverse_sql=migrations.RunSQL.noop),
+
         # Só agora as colunas somem.
         migrations.RemoveConstraint(model_name='configshipcabin', name='uniq_navio_cabin'),
         migrations.RemoveConstraint(model_name='configshipcabin', name='uniq_global_cabin'),
