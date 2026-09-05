@@ -8,6 +8,7 @@ então ele é apagado. Invertida, a migração jogaria fora a única informaçã
 existia sobre quem opera cada roteiro.
 """
 from django.db import migrations, models
+from core.migracoes import operacao_descarregar_gatilhos
 
 
 def copiar_origem(apps, schema_editor):
@@ -45,7 +46,7 @@ class Migration(migrations.Migration):
         # mesma transacao — as checagens de FK ficam pendentes e o banco recusa
         # com "pending trigger events". Isto esvazia a fila. Inofensivo quando
         # nao ha nada pendente.
-        migrations.RunSQL('SET CONSTRAINTS ALL IMMEDIATE', reverse_sql=migrations.RunSQL.noop),
+        operacao_descarregar_gatilhos(),
         migrations.RemoveField(
             model_name='itinerary',
             name='is_own_product',

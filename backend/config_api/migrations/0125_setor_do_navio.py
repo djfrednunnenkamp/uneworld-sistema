@@ -23,6 +23,7 @@ não muda porque o modelo mudou.
 import config_api.models
 import core.storages
 from django.db import migrations, models
+from core.migracoes import operacao_descarregar_gatilhos
 import django.db.models.deletion
 
 
@@ -131,7 +132,7 @@ class Migration(migrations.Migration):
         # adiantado, e no servidor de dev não há cabines cadastradas — o DELETE
         # não mexia em linha nenhuma e não deixava nada pendente. Só a produção,
         # com dados reais, tinha o que enfileirar. (05/09, API fora do ar 40 min.)
-        migrations.RunSQL('SET CONSTRAINTS ALL IMMEDIATE', reverse_sql=migrations.RunSQL.noop),
+        operacao_descarregar_gatilhos(),
 
         # Só agora as colunas somem.
         migrations.RemoveConstraint(model_name='configshipcabin', name='uniq_navio_cabin'),
