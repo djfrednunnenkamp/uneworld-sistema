@@ -27,6 +27,12 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.RunPython(individual_vira_absorvido, voltar),
+        # PostgreSQL: ver a nota longa em config_api/0125_setor_do_navio.py. O
+        # RunPython acima escreve LINHAS desta tabela e o ALTER abaixo vem na
+        # mesma transacao — as checagens de FK ficam pendentes e o banco recusa
+        # com "pending trigger events". Isto esvazia a fila. Inofensivo quando
+        # nao ha nada pendente.
+        migrations.RunSQL('SET CONSTRAINTS ALL IMMEDIATE', reverse_sql=migrations.RunSQL.noop),
         migrations.AlterField(
             model_name='itinerarypricingconfig',
             name='free_mode',

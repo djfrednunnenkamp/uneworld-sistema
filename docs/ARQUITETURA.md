@@ -114,6 +114,34 @@ listas atualizam sozinhas quando outro usuário altera algo.
 internet: CBO, países, IBGE, aeroportos, etc.) em background, reportando
 progresso que a Central de Configurações exibe na barra lateral.
 
+## Integração com o site (uneworld-lp)
+
+O site institucional (`PersonalizeIT/uneworld-lp`, Astro) é **estático** e só lê
+a Intranet **durante o build** — o navegador do visitante nunca fala com a
+Intranet API.
+
+![Integração Intranet ↔ uneworld-lp](img/integracao-uneworld-lp.svg)
+
+Fluxo, ponta a ponta:
+
+1. A equipe edita conteúdo (Home, Rodapé, Contatos, Treinamentos, Roteiros) pelo
+   painel (`Intranet Web` → `Intranet API`, via sessão/cookie).
+2. Ao clicar em **"Salvar e Publicar"**, o front chama `POST
+   /api/sitecontent/publish/` (`sitecontent/views.py::publish_site`).
+3. O backend dispara um `workflow_dispatch` no GitHub Actions do repositório
+   `uneworld-lp` (`GITHUB_TOKEN`/`GITHUB_LP_REPO` no `.env` — sem eles o botão
+   fica indisponível, mas salvar continua funcionando normalmente).
+4. O workflow (`frontend-build-deploy.yml`) roda `npm run build`: o Astro faz
+   **login com uma conta de leitura** própria (`INTRANET_EMAIL`/
+   `INTRANET_PASSWORD`, secrets do repositório do site) e busca roteiros,
+   conteúdo da home/rodapé, contatos e treinamentos publicados, gerando as
+   páginas estáticas (`output: 'static'`).
+5. O workflow sincroniza `dist/` para o bucket S3 e invalida o cache do
+   CloudFront.
+
+Por isso: editar e salvar conteúdo na Intranet **não** muda nada no site no ar
+sozinho — é o passo 2 (publicar) que dispara a reconstrução real.
+
 ## Auditoria
 
 Toda ação relevante gera um `AuditLog` (quem, o quê, quando, de onde). O IP é

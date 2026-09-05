@@ -933,6 +933,13 @@ class ItineraryHotel(models.Model):
     address   = models.CharField('Endereço', max_length=400, blank=True)
     phone     = models.CharField('Telefone', max_length=40, blank=True)
     website   = models.CharField('Site', max_length=300, blank=True)
+    # CATEGORIA do hotel em estrelas. Fica no roteiro, e não só no catálogo
+    # (`config_api.ConfigHotel`), porque a mesma rede opera unidades de padrões
+    # diferentes e o que o site precisa dizer é a estrela DAQUELA estadia.
+    # Nulo = não informado; o site simplesmente não desenha estrela nenhuma.
+    stars     = models.PositiveSmallIntegerField(
+        'Estrelas', null=True, blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(5)])
     notes     = models.TextField('Observações', blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 

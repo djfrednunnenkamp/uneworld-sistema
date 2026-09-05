@@ -9,8 +9,8 @@ from rest_framework.response import Response
 
 from users_api.permissions import has_any_perm
 
-from .models import HomeContent, HomeDestinationCard
-from .serializers import HomeContentSerializer, HomeDestinationCardSerializer
+from .models import HomeContent, HomeDestinationCard, SiteContent
+from .serializers import HomeContentSerializer, HomeDestinationCardSerializer, SiteContentSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,25 @@ def home_destination_card(request, slug):
     ser.is_valid(raise_exception=True)
     ser.save()
     return Response(ser.data)
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def site_content(request):
+    """Rodapé (toda página) + Especialidades + Trabalhe Conosco. Mesma
+    permissão de `home_content` — é a mesma capacidade de "editar o site"
+    vista do painel, só que outro pedaço do conteúdo."""
+    if not has_any_perm(request.user, 'home_content_view', 'home_content_edit'):
+        return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+    obj = SiteContent.get()
+    if request.method == 'PATCH':
+        if not has_any_perm(request.user, 'home_content_edit'):
+            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+        ser = SiteContentSerializer(obj, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        obj = SiteContent.get()
+    return Response(SiteContentSerializer(obj).data)
 
 
 @api_view(['POST'])
