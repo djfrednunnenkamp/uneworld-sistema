@@ -511,24 +511,30 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     # Vale o nome do CATÁLOGO quando a cabine do navio tem correspondência: é o
     # que faz dois navios com nomes diferentes ("Balcão Juliet Inferior" e
     # "Varanda Inferior") caírem na mesma linha de preço do roteiro.
-    setores = []
+    setores = []      # [(nome que vale, nomes pelos quais ele já pode estar no roteiro)]
     for s in ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id).select_related('equivalent'):
         nome = s.equivalent.name if s.equivalent_id else s.name
-        if nome not in setores:
-            setores.append(nome)
+        # O OUTRO nome importa: a cabine copiada antes de existir a correspondência
+        # está no roteiro pelo nome do próprio veículo. Sem olhar os dois, correlacionar
+        # depois faria a MESMA cabine entrar de novo com o nome do catálogo — duas
+        # linhas para a mesma coisa, e as duas no seletor de custo.
+        apelidos = {nome, s.name}
+        if not any(nome == n for n, _ in setores):
+            setores.append((nome, apelidos))
     ocupacoes = list(ConfigAccommodation.objects.filter(itinerary_id=itinerary_boat.itinerary_id))
     if not ocupacoes:
         ocupacoes = list(ConfigAccommodation.objects.filter(itinerary__isnull=True))
     if not setores or not ocupacoes:
         return 0
-    jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id)
+    jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id, kind=itinerary_boat.kind)
     if jaTem.exists() and not forcar:
         return 0
     existentes = {((c.category or '').strip(), c.name) for c in jaTem}
     novas = [
         ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, kind=itinerary_boat.kind,
-                        category=setor, name=a.name, capacity=a.capacity, is_couple=a.is_couple)
-        for setor in setores for a in ocupacoes if (setor, a.name) not in existentes
+                        category=nome, name=a.name, capacity=a.capacity, is_couple=a.is_couple)
+        for nome, apelidos in setores for a in ocupacoes
+        if not any((apelido, a.name) in existentes for apelido in apelidos)
     ]
     ConfigShipCabin.objects.bulk_create(novas)
     return len(novas)

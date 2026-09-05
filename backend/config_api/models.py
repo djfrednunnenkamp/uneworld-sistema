@@ -615,7 +615,10 @@ class ConfigShipCabin(models.Model):
             models.UniqueConstraint(fields=['kind', 'category', 'name'],
                                     condition=models.Q(itinerary__isnull=True),
                                     name='uniq_global_cabin'),
-            models.UniqueConstraint(fields=['itinerary', 'category', 'name'], name='uniq_roteiro_cabin'),
+            # O VEÍCULO faz parte da identidade: "Primeira classe · Duplo" do trem
+            # e do navio são cabines diferentes no mesmo roteiro (o global, acima,
+            # já era por `kind` — aqui faltava).
+            models.UniqueConstraint(fields=['itinerary', 'kind', 'category', 'name'], name='uniq_roteiro_cabin'),
         ]
         verbose_name = 'Categoria de cabine'
         verbose_name_plural = 'Categorias de cabine'
