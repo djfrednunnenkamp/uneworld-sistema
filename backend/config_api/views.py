@@ -24,7 +24,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
-                     ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
+                     ConfigInclusion, ConfigSpecialDate, ConfigDayHighlight, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
@@ -1085,6 +1085,25 @@ class SpecialDateViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = ConfigSpecialDate.objects.all()
+        q = self.request.query_params.get('q', '').strip()
+        return qs.filter(name__icontains=q) if q else qs
+
+
+class DayHighlightSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigDayHighlight
+        fields = ['id', 'name']
+
+
+class DayHighlightViewSet(viewsets.ModelViewSet):
+    """Destaques do dia — cadastrados no ato, pelo próprio roteiro (igual às
+    datas especiais e às categorias de hotel). Quem monta roteiro precisa poder
+    criar o destaque na hora em que percebe que ele falta."""
+    serializer_class = DayHighlightSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = ConfigDayHighlight.objects.all()
         q = self.request.query_params.get('q', '').strip()
         return qs.filter(name__icontains=q) if q else qs
 

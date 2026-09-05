@@ -2,7 +2,7 @@ import re
 from django.db import transaction
 from rest_framework import serializers
 
-from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
+from config_api.models import ConfigDayHighlight, ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
 from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
@@ -533,7 +533,13 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
     `id` trafega (IntegerField) para o upsert preservar o dia e suas imagens."""
     id         = serializers.IntegerField(required=False)
     city_name  = serializers.CharField(source='city.name', read_only=True, default=None)
+    highlights      = serializers.PrimaryKeyRelatedField(
+        queryset=ConfigDayHighlight.objects.all(), many=True, required=False)
+    highlights_data = serializers.SerializerMethodField()
     anchor     = serializers.SerializerMethodField()
+
+    def get_highlights_data(self, obj):
+        return [{'id': h.id, 'name': h.name} for h in obj.highlights.all()]
     images     = ItineraryImageSerializer(many=True, read_only=True)   # imagens do dia; upload via action
 
     def get_anchor(self, obj):
@@ -544,8 +550,8 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
         # `anchor`: o endereço do dia dentro da página do roteiro. Sai pronto do
         # servidor para o site não ter que inventar a regra (e para ela não
         # divergir entre a página, o PDF e o compartilhamento).
-        fields = ['id', 'day_number', 'title', 'highlight', 'description', 'city', 'city_name',
-                  'order', 'anchor', 'images']
+        fields = ['id', 'day_number', 'title', 'highlights', 'highlights_data', 'description',
+                  'city', 'city_name', 'order', 'anchor', 'images']
 
     def validate_day_number(self, v):
         if v is None or v < 1:
@@ -830,12 +836,14 @@ class ItinerarySerializer(serializers.ModelSerializer):
             for i, d in enumerate(days):
                 obj = existing.get(d.get('id')) or ItineraryDay(itinerary=itinerary)
                 obj.title       = d.get('title', '')
-                obj.highlight   = d.get('highlight', '')
                 obj.description = d.get('description', '')
                 obj.city        = d.get('city', None)
                 obj.order       = d.get('order', i)
                 obj.day_number  = TEMP_DAY_BASE + i          # temporário e único
                 obj.save()
+                # M2M só depois de existir a linha (precisa de id).
+                if 'highlights' in d:
+                    obj.highlights.set(d.get('highlights') or [])
                 saved.append((obj, d['day_number']))
             for obj, real in saved:                          # aplica os números reais
                 obj.day_number = real
@@ -899,7 +907,8 @@ class ItinerarySerializer(serializers.ModelSerializer):
                 for l in instance.accommodation_lines.all()
             ]
             snap['Roteiro dia-a-dia'] = [
-                [d.day_number, d.title, d.highlight, str(d.city_id or '')] for d in instance.days.all().order_by('order', 'id')
+                [d.day_number, d.title, sorted(h.id for h in d.highlights.all()), str(d.city_id or '')]
+            for d in instance.days.all().order_by('order', 'id')
             ]
         except Exception:
             pass

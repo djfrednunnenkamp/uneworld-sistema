@@ -469,11 +469,15 @@ class ItineraryDay(models.Model):
     itinerary   = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='days')
     day_number  = models.PositiveIntegerField('Dia nº', validators=[MinValueValidator(1)])
     title       = models.CharField('Título', max_length=300, blank=True)
-    # O QUE ESTE DIA TEM DE ESPECIAL, em duas ou três palavras: "Dia do parque",
-    # "Show noturno", "Dia livre". É curto de propósito — vira uma pílula na
-    # página do roteiro, e a pessoa clica nela para pular direto para este dia.
-    # O texto longo continua na descrição; isto aqui é a isca.
-    highlight   = models.CharField('Destaque do dia', max_length=60, blank=True)
+    # O QUE ESTE DIA TEM DE ESPECIAL: "Dia do parque", "Show noturno", "Dia
+    # livre" — quantos couberem. São a isca da página do roteiro: viram pílulas
+    # que levam direto a este dia. O texto longo continua na descrição.
+    #
+    # Catálogo (ConfigDayHighlight) e não texto solto: na vitrine eles viram
+    # atalhos, e "Dia do parque" e "dia no parque" seriam dois atalhos para a
+    # mesma coisa.
+    highlights  = models.ManyToManyField('config_api.ConfigDayHighlight', blank=True,
+                                         related_name='days', verbose_name='Destaques do dia')
     description = models.TextField('Descrição', blank=True)
     city        = models.ForeignKey('config_api.ConfigCity', null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name='+', verbose_name='Cidade do dia')
