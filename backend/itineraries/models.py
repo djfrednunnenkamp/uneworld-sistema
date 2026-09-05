@@ -48,6 +48,10 @@ class Itinerary(models.Model):
         ('aereo',     'Aéreo'),
         ('terrestre', 'Terrestre'),
         ('maritimo',  'Marítimo'),
+        # Ferroviário = trem COM o aéreo (o front acende has_trem e has_voo
+        # juntos): é o formato real do produto — voa até a Europa e circula de
+        # trem. Não é um transporte terrestre rodoviário.
+        ('ferroviario', 'Ferroviário'),
     ]
 
     name        = models.CharField('Nome da viagem', max_length=300)
@@ -469,6 +473,15 @@ class ItineraryDay(models.Model):
     itinerary   = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='days')
     day_number  = models.PositiveIntegerField('Dia nº', validators=[MinValueValidator(1)])
     title       = models.CharField('Título', max_length=300, blank=True)
+    # O QUE ESTE DIA TEM DE ESPECIAL: "Dia do parque", "Show noturno", "Dia
+    # livre" — quantos couberem. São a isca da página do roteiro: viram pílulas
+    # que levam direto a este dia. O texto longo continua na descrição.
+    #
+    # Lista de TEXTOS do próprio dia, sem cadastro por trás: eles nascem da
+    # viagem que se está montando ("Dia do parque" só existe porque este roteiro
+    # passa num parque) e obrigar a cadastrar antes de escrever é atravancar
+    # quem está no meio do trabalho. Mesma escolha das atrações de um navio.
+    highlights  = models.JSONField('Destaques do dia', default=list, blank=True)
     description = models.TextField('Descrição', blank=True)
     city        = models.ForeignKey('config_api.ConfigCity', null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name='+', verbose_name='Cidade do dia')
@@ -956,7 +969,6 @@ class ItineraryBoat(models.Model):
     website   = models.CharField('Site', max_length=500, blank=True)
     check_in  = models.DateField('Check-in', null=True, blank=True)
     check_out = models.DateField('Check-out', null=True, blank=True)
-    notes     = models.TextField('Observações', blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
@@ -1293,15 +1305,16 @@ class ItineraryInventoryBlock(models.Model):
       `quantity` = nº de assentos bloqueados.
     - Rodoviário: `terrestre_company` (empresa do ônibus, opcional);
       `quantity` = nº de ASSENTOS do ônibus bloqueados.
-    - Navio: `ship_cabin` (cabine representante do grupo categoria+capacidade, ex.:
-      'Janela · Duplo'); `quantity` = nº de cabines.
+    - Navio e Trem: `ship_cabin` (cabine representante do grupo categoria+capacidade,
+      ex.: 'Janela · Duplo'); `quantity` = nº de cabines. São o mesmo bloqueio com
+      vocabulário diferente — o que separa é o veículo da cabine (`kind` dela).
 
     ATENÇÃO: 'terrestre' e 'rodoviario' são coisas diferentes. 'terrestre' é
     HOSPEDAGEM (quartos) de um roteiro rodoviário; 'rodoviario' é o ÔNIBUS
     (assentos). Só assento vira capacidade de venda — ver itineraries/capacity.py.
     """
     KIND_CHOICES = [('terrestre', 'Terrestre (quartos)'), ('rodoviario', 'Rodoviário (assentos)'),
-                    ('aereo', 'Aéreo'), ('navio', 'Navio')]
+                    ('aereo', 'Aéreo'), ('navio', 'Navio'), ('trem', 'Trem')]
 
     itinerary    = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='inventory_blocks')
     kind         = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES)

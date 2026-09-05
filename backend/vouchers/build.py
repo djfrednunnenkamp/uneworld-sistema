@@ -125,7 +125,7 @@ def roteiro_data(passenger_list, request=None):
                'check_in': _d(h.check_in), 'check_out': _d(h.check_out), 'notes': h.notes or ''}
               for h in itin.hotels.select_related('config_hotel').all()]
     boats = [{'name': b.name or getattr(b.config_boat, 'name', '') or '',
-              'check_in': _d(b.check_in), 'check_out': _d(b.check_out), 'notes': b.notes or ''}
+              'check_in': _d(b.check_in), 'check_out': _d(b.check_out)}
              for b in itin.boats.select_related('config_boat').all()]
 
     cities = []

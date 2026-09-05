@@ -223,7 +223,8 @@ class ItineraryDepartureViewSet(viewsets.ModelViewSet):
     get_permissions  = _roteiro_read_or_contract_permissions
 
     def get_queryset(self):
-        qs = ItineraryDeparture.objects.select_related('airport')
+        from django.db.models import Count
+        qs = ItineraryDeparture.objects.select_related('airport').annotate(n_voos=Count('flights'))
         if self.action == 'list':   # o filtro só vale na listagem; detalhe (get/put/delete) usa tudo
             itinerary = self.request.query_params.get('itinerary')
             qs = qs.filter(itinerary_id=itinerary) if itinerary else qs.none()
@@ -510,24 +511,35 @@ def copiar_cabines_do_navio(itinerary_boat, forcar=False):
     # Vale o nome do CATÁLOGO quando a cabine do navio tem correspondência: é o
     # que faz dois navios com nomes diferentes ("Balcão Juliet Inferior" e
     # "Varanda Inferior") caírem na mesma linha de preço do roteiro.
-    setores = []
+    setores = []      # [(setor, nome que vale, nomes pelos quais ele já pode estar no roteiro)]
     for s in ConfigBoatSector.objects.filter(boat_id=itinerary_boat.config_boat_id).select_related('equivalent'):
         nome = s.equivalent.name if s.equivalent_id else s.name
-        if nome not in setores:
-            setores.append(nome)
+        # O OUTRO nome importa: a cabine copiada antes de existir a correspondência
+        # está no roteiro pelo nome do próprio veículo. Sem olhar os dois, correlacionar
+        # depois faria a MESMA cabine entrar de novo com o nome do catálogo — duas
+        # linhas para a mesma coisa, e as duas no seletor de custo.
+        if not any(nome == n for _, n, _ in setores):
+            setores.append((s, nome, {nome, s.name}))
     ocupacoes = list(ConfigAccommodation.objects.filter(itinerary_id=itinerary_boat.itinerary_id))
     if not ocupacoes:
         ocupacoes = list(ConfigAccommodation.objects.filter(itinerary__isnull=True))
     if not setores or not ocupacoes:
         return 0
-    jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id)
+    jaTem = ConfigShipCabin.objects.filter(itinerary_id=itinerary_boat.itinerary_id, kind=itinerary_boat.kind)
     if jaTem.exists() and not forcar:
         return 0
     existentes = {((c.category or '').strip(), c.name) for c in jaTem}
+    # A linha que JÁ VEIO deste setor conta como existente seja qual for o nome
+    # que ela carregue: quem acerta o nome dela é a reconciliação, não uma cópia
+    # nova (era assim que renomear a cabine gerava uma segunda linha).
+    daquele_setor = {(c.source_sector_id, c.name) for c in jaTem if c.source_sector_id}
     novas = [
         ConfigShipCabin(itinerary_id=itinerary_boat.itinerary_id, kind=itinerary_boat.kind,
-                        category=setor, name=a.name, capacity=a.capacity, is_couple=a.is_couple)
-        for setor in setores for a in ocupacoes if (setor, a.name) not in existentes
+                        category=nome, name=a.name, capacity=a.capacity, is_couple=a.is_couple,
+                        source_sector=setor)
+        for setor, nome, apelidos in setores for a in ocupacoes
+        if (setor.id, a.name) not in daquele_setor
+        and not any((apelido, a.name) in existentes for apelido in apelidos)
     ]
     ConfigShipCabin.objects.bulk_create(novas)
     return len(novas)
@@ -547,11 +559,14 @@ def reconciliar_cabines_do_roteiro(itinerary_id, kind='navio'):
     """
     from config_api.models import ConfigBoatSector, ConfigShipCabin
     navios = ItineraryBoat.objects.filter(itinerary_id=itinerary_id, kind=kind).values_list('config_boat_id', flat=True)
-    mapa = {}
+    mapa = {}          # nome antigo no roteiro -> nome que vale (para linhas sem vínculo)
+    porSetor = {}      # setor de origem -> nome que vale
     for s in ConfigBoatSector.objects.filter(boat_id__in=[n for n in navios if n]).select_related('equivalent'):
-        if s.equivalent_id and s.equivalent.name.strip() != s.name.strip():
-            mapa[s.name.strip()] = s.equivalent.name.strip()
-    if not mapa:
+        vale = (s.equivalent.name if s.equivalent_id else s.name).strip()
+        porSetor[s.id] = vale
+        if vale != s.name.strip():
+            mapa[s.name.strip()] = vale
+    if not mapa and not porSetor:
         return 0, 0
 
     linhas = list(ConfigShipCabin.objects.filter(itinerary_id=itinerary_id, kind=kind))
@@ -559,8 +574,11 @@ def reconciliar_cabines_do_roteiro(itinerary_id, kind='navio'):
     renomeadas = fundidas = 0
     for c in linhas:
         atual = (c.category or '').strip()
-        novo = mapa.get(atual)
-        if not novo:
+        # Com vínculo, o nome certo é o do SETOR de origem — é isto que faz
+        # renomear a cabine renomear a linha que já tem custo, em vez de criar
+        # outra. Sem vínculo (linha antiga), continua valendo o nome.
+        novo = porSetor.get(c.source_sector_id) if c.source_sector_id else mapa.get(atual)
+        if not novo or novo == atual:
             continue
         chave = (novo, c.name.strip())
         fica = porChave.get(chave)
@@ -580,10 +598,16 @@ def reconciliar_cabines_do_roteiro(itinerary_id, kind='navio'):
 def _repontar_cabine(velha, nova):
     """Manda para `nova` tudo o que apontava para `velha` — custo, contrato,
     reserva, bloqueio. Percorre as relações do modelo em vez de listá-las à mão:
-    uma FK nova para cabine passa a ser cuidada aqui sem ninguém lembrar."""
+    uma FK nova para cabine passa a ser cuidada aqui sem ninguém lembrar.
+
+    `include_hidden=True` é o que faz isto funcionar: TODA FK para cabine no
+    sistema é declarada com `related_name='+'` (ninguém navega a partir da
+    cabine), e o Django esconde essas relações de `related_objects`. Sem o
+    include, a varredura não achava nenhuma — fundir apagava a cabine e o custo
+    que apontava para ela ficava sem cabine nenhuma, calado."""
     from config_api.models import ConfigShipCabin
-    for rel in ConfigShipCabin._meta.related_objects:
-        if not (rel.one_to_many or rel.one_to_one):
+    for rel in ConfigShipCabin._meta.get_fields(include_hidden=True):
+        if not (rel.is_relation and (rel.one_to_many or rel.one_to_one) and rel.auto_created and not rel.concrete):
             continue
         campo = rel.field.name
         rel.related_model.objects.filter(**{campo: velha}).update(**{campo: nova})
@@ -1229,6 +1253,18 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 h.pk = None; h.id = None; h._state.adding = True; h.itinerary = copy; h.save()
             for b in list(orig.boats.all()):
                 b.pk = None; b.id = None; b._state.adding = True; b.itinerary = copy; b.save()
+
+            # Os "tipos DESTE roteiro" (acomodações, cabines dos navios e classes
+            # aéreas). São dados do roteiro, não do catálogo de Configurações — e
+            # a cópia sem eles nascia sem cabine nenhuma. Aí o custo de navio,
+            # que oferece as cabines do roteiro, não tinha o que oferecer: a
+            # lista caía no catálogo e mostrava cabine de navio que a cópia nem
+            # usa. O que o usuário ajustou no original vem junto com ele.
+            from config_api.models import ConfigAccommodation, ConfigShipCabin, ConfigFlightClass
+            for Modelo in (ConfigAccommodation, ConfigShipCabin, ConfigFlightClass):
+                for linha in list(Modelo.objects.filter(itinerary=orig)):
+                    linha.pk = None; linha.id = None; linha._state.adding = True
+                    linha.itinerary = copy; linha.save()
 
             # Documentos (copiar arquivo; dono = quem duplicou; edit_key zerado)
             for doc in list(orig.documents.all()):
@@ -1940,13 +1976,29 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='map-points')
     def add_map_point(self, request, pk=None):
-        """POST /api/itineraries/{id}/map-points/ body: {latitude, longitude, title?, description?, color?}."""
+        """POST /api/itineraries/{id}/map-points/ body: {latitude, longitude, title?, description?, color?}.
+
+        Aceita também `city` (id do catálogo) NO LUGAR das coordenadas: é o
+        caminho de quem escolheu uma cidade nos destinos. Quem resolve onde a
+        cidade fica é o servidor — ele guarda a resposta no catálogo e não está
+        sujeito ao limite por navegador nem à CSP da máquina de quem clicou.
+        """
         from django.db.models import Max
         itinerary = self.get_object()
         try:
             lat, lng = self._parse_latlng(request.data)
         except (TypeError, ValueError):
-            return Response({'detail': 'Coordenadas inválidas.'}, status=status.HTTP_400_BAD_REQUEST)
+            cidade_id = request.data.get('city')
+            if not cidade_id:
+                return Response({'detail': 'Coordenadas inválidas.'}, status=status.HTTP_400_BAD_REQUEST)
+            from config_api.models import ConfigCity
+            from core.geocodificacao import coordenada_da_cidade
+            cidade = (ConfigCity.objects.select_related('state__country')
+                      .filter(pk=cidade_id).first())
+            lat, lng = coordenada_da_cidade(cidade)
+            if lat is None:
+                return Response({'detail': 'Não foi possível localizar esta cidade no mapa.'},
+                                status=status.HTTP_400_BAD_REQUEST)
         from core.sanitize import sanitize_html   # descrição é texto rico → anti-XSS
         nxt = (itinerary.map_points.aggregate(m=Max('order'))['m'] or 0) + 1
         pt = ItineraryMapPoint.objects.create(

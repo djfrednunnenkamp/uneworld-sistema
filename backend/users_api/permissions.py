@@ -96,6 +96,15 @@ PERMISSION_FIELDS = [
     'roteiros_docs_delete_own',
     'roteiros_images_from_gallery',
     'roteiros_laminas_edit',
+    # Botões de IA do roteiro (um por botão)
+    'roteiros_ia_roteiro',
+    'roteiros_ia_diaadia',
+    'roteiros_ia_info',
+    'roteiros_ia_voos',
+    'roteiros_ia_hoteis',
+    'roteiros_ia_veiculos',
+    'roteiros_ia_pontos',
+    'roteiros_ia_slides',
     # Contatos (departamentos + pessoas da página pública /contato)
     'contacts_view',
     'contacts_create',

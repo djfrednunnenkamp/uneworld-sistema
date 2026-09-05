@@ -411,6 +411,10 @@ REST_FRAMEWORK = {
         'password_reset': '5/hour',
         'invite': '10/hour',
         'webhook': '60/min',
+        # Porta pública do cliente (envio de documento). Ver DocumentRequest:
+        # o limite que protege de verdade é o de erros POR PEDIDO (5 queimam).
+        'doc_request': '20/min',
+        'doc_request_submit': '10/hour',
     },
 }
 
