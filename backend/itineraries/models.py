@@ -48,6 +48,10 @@ class Itinerary(models.Model):
         ('aereo',     'Aéreo'),
         ('terrestre', 'Terrestre'),
         ('maritimo',  'Marítimo'),
+        # Ferroviário = trem COM o aéreo (o front acende has_trem e has_voo
+        # juntos): é o formato real do produto — voa até a Europa e circula de
+        # trem. Não é um transporte terrestre rodoviário.
+        ('ferroviario', 'Ferroviário'),
     ]
 
     name        = models.CharField('Nome da viagem', max_length=300)
