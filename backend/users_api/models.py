@@ -211,6 +211,19 @@ class UserPermissions(models.Model):
     roteiros_images_from_gallery = models.BooleanField(default=False)  # pode puxar imagens da galeria pros roteiros
     # Permissão restrita: SÓ editar/enviar as imagens das LÂMINAS do roteiro (nada mais).
     roteiros_laminas_edit = models.BooleanField(default=False)
+    # ── Os botões de IA do roteiro, um a um ──────────────────────────────────
+    # Cada "Importar/Montar com IA" tem a sua chave: quem cuida do aéreo pode
+    # ganhar a IA dos VOOS sem ganhar a do roteiro inteiro. São permissões de
+    # FERRAMENTA — o que a importação grava passa pelas permissões de sempre
+    # (editar o roteiro, criar navio no catálogo…), que continuam mandando.
+    roteiros_ia_roteiro  = models.BooleanField(default=False)   # montar o roteiro inteiro
+    roteiros_ia_diaadia  = models.BooleanField(default=False)   # dia a dia
+    roteiros_ia_info     = models.BooleanField(default=False)   # informações do roteiro
+    roteiros_ia_voos     = models.BooleanField(default=False)   # voos
+    roteiros_ia_hoteis   = models.BooleanField(default=False)   # hotéis
+    roteiros_ia_veiculos = models.BooleanField(default=False)   # navios e trens (mesma tela)
+    roteiros_ia_pontos   = models.BooleanField(default=False)   # pontos do mapa
+    roteiros_ia_slides   = models.BooleanField(default=False)   # prompt dos slides
 
     # Contatos (departamentos + pessoas da página pública /contato do site).
     contacts_view   = models.BooleanField(default=False)
