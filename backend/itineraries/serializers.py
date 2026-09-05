@@ -327,11 +327,7 @@ class ItineraryBoatSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ItineraryBoat
         fields = ['id', 'kind', 'itinerary', 'config_boat', 'config_boat_data', 'config_boat_linked',
-                  'name', 'website', 'check_in', 'check_out', 'notes', 'order']
-
-    def validate_notes(self, v):
-        from core.sanitize import sanitize_html   # HTML rico → anti-XSS (A-12)
-        return sanitize_html(v)
+                  'name', 'website', 'check_in', 'check_out', 'order']
 
 
 class ItineraryFlightSerializer(serializers.ModelSerializer):

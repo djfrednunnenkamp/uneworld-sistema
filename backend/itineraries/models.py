@@ -962,7 +962,6 @@ class ItineraryBoat(models.Model):
     website   = models.CharField('Site', max_length=500, blank=True)
     check_in  = models.DateField('Check-in', null=True, blank=True)
     check_out = models.DateField('Check-out', null=True, blank=True)
-    notes     = models.TextField('Observações', blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
