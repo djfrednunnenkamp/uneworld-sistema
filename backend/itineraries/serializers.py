@@ -297,12 +297,17 @@ class ItineraryHotelSerializer(serializers.ModelSerializer):
 
 
 class ConfigBoatMiniSerializer(serializers.ModelSerializer):
-    """Dados do barco do catálogo exibidos junto do barco reservado."""
+    """Dados do barco do catálogo exibidos junto do barco reservado.
+
+    A FICHA vai junto (atrações, ano, capacidade, decks): o pop-up de editar o
+    navio dentro do roteiro mostra e grava esses campos. Sem eles aqui, a tela
+    abria com a ficha vazia e salvava por cima do que estava no cadastro."""
     media = serializers.SerializerMethodField()
 
     class Meta:
         model  = ConfigBoat
-        fields = ['id', 'website', 'description', 'media']
+        fields = ['id', 'name', 'website', 'description', 'media',
+                  'attractions', 'built_year', 'refurbished_year', 'capacity', 'decks']
 
     def get_media(self, obj):
         out = []
