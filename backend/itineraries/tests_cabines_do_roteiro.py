@@ -65,3 +65,31 @@ class CabinesDoRoteiroTest(TestCase):
             ['Executiva'])
         # e o original continua com as suas (a cópia não roubou nem moveu nada)
         self.assertEqual(ConfigShipCabin.objects.filter(itinerary=self.rot).count(), 1)
+
+
+class ListaInteiraTest(TestCase):
+    """A lista de cabines do roteiro vem INTEIRA — sem paginação escondendo o fim.
+
+    A ordenação de `ConfigShipCabin` começa pelo veículo ('navio' antes de
+    'trem'), e a paginação padrão da API é de 20. Num roteiro com navio e trem,
+    as 20 primeiras eram todas de navio: o custo de trem abria sem cabine
+    nenhuma para oferecer, e nada na tela dizia que faltava página.
+    """
+    def setUp(self):
+        u = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client = APIClient(); self.client.force_authenticate(u)
+        self.rot = Itinerary.objects.create(name='Navio e trem')
+        for i in range(24):
+            ConfigShipCabin.objects.create(itinerary=self.rot, kind='navio', category=f'Cabine {i:02d}', name='Duplo', capacity=2)
+        for i in range(3):
+            ConfigShipCabin.objects.create(itinerary=self.rot, kind='trem', category=f'Vagão {i}', name='Duplo', capacity=2)
+
+    def test_o_trem_nao_fica_atras_da_paginacao(self):
+        r = self.client.get('/api/config/ship-cabins/', {'itinerary': self.rot.id})
+        self.assertEqual(r.status_code, 200, r.data)
+        dados = r.json()
+        linhas = dados['results'] if isinstance(dados, dict) else dados
+        self.assertEqual(len(linhas), 27)
+        self.assertEqual(sum(1 for c in linhas if c['kind'] == 'trem'), 3)

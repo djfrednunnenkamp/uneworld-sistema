@@ -2248,6 +2248,11 @@ class AccommodationSerializer(serializers.ModelSerializer):
 
 class AccommodationViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     serializer_class = AccommodationSerializer
+    # Sem paginação, como os outros catálogos de Configurações: quem chama lê a
+    # lista INTEIRA (é ela que vira a lista de ocupações do custo, do bloqueio e
+    # do contrato). Paginado em 20, o corte era silencioso — a tela mostrava
+    # menos tipos do que existem e ninguém sabia por quê.
+    pagination_class = None
     get_permissions  = _settings_perm('settings_accommodations')
 
     def get_queryset(self):
@@ -2341,6 +2346,11 @@ class BoatSectorViewSet(viewsets.ModelViewSet):
 
 class ShipCabinViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
     serializer_class = ShipCabinSerializer
+    # Idem: a lista do roteiro é lida inteira. Um roteiro com dois veículos passa
+    # fácil de 20 linhas (cabine × ocupação), e a ordenação começa pelo `kind` —
+    # então o corte em 20 escondia JUSTAMENTE as cabines de trem, que vêm
+    # depois das de navio. Era isso que deixava o custo de trem sem cabine.
+    pagination_class = None
     get_permissions  = _settings_perm('settings_ship_cabins')
 
     def get_queryset(self):
