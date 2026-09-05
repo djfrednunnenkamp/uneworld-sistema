@@ -39,7 +39,6 @@ router.register('flight-segments',       views.FlightSegmentViewSet,      basena
 router.register('flight-classes',        views.FlightClassViewSet,        basename='flight-class')
 router.register('inclusions',            views.InclusionViewSet,          basename='inclusion')
 router.register('special-dates',         views.SpecialDateViewSet,        basename='special-date')
-router.register('day-highlights',        views.DayHighlightViewSet,       basename='day-highlight')
 router.register('continents',           views.ContinentViewSet,          basename='continent')
 router.register('hotel-categories',      views.HotelCategoryViewSet,      basename='hotel-category')
 router.register('hotels',                views.HotelViewSet,              basename='config-hotel')

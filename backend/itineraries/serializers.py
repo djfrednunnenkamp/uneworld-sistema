@@ -2,7 +2,7 @@ import re
 from django.db import transaction
 from rest_framework import serializers
 
-from config_api.models import ConfigDayHighlight, ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
+from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
 from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
@@ -533,13 +533,22 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
     `id` trafega (IntegerField) para o upsert preservar o dia e suas imagens."""
     id         = serializers.IntegerField(required=False)
     city_name  = serializers.CharField(source='city.name', read_only=True, default=None)
-    highlights      = serializers.PrimaryKeyRelatedField(
-        queryset=ConfigDayHighlight.objects.all(), many=True, required=False)
-    highlights_data = serializers.SerializerMethodField()
+    # Lista de textos do próprio dia (sem cadastro). Limpa aqui: sem espaços
+    # sobrando, sem repetido e sem vazio — é o que a vitrine vai desenhar.
+    highlights = serializers.ListField(
+        child=serializers.CharField(max_length=60, allow_blank=False),
+        required=False, allow_empty=True)
     anchor     = serializers.SerializerMethodField()
 
-    def get_highlights_data(self, obj):
-        return [{'id': h.id, 'name': h.name} for h in obj.highlights.all()]
+    def validate_highlights(self, valor):
+        vistos, saida = set(), []
+        for item in valor or []:
+            texto = ' '.join(str(item).split())[:60]
+            chave = texto.lower()
+            if texto and chave not in vistos:
+                vistos.add(chave)
+                saida.append(texto)
+        return saida[:20]
     images     = ItineraryImageSerializer(many=True, read_only=True)   # imagens do dia; upload via action
 
     def get_anchor(self, obj):
@@ -550,7 +559,7 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
         # `anchor`: o endereço do dia dentro da página do roteiro. Sai pronto do
         # servidor para o site não ter que inventar a regra (e para ela não
         # divergir entre a página, o PDF e o compartilhamento).
-        fields = ['id', 'day_number', 'title', 'highlights', 'highlights_data', 'description',
+        fields = ['id', 'day_number', 'title', 'highlights', 'description',
                   'city', 'city_name', 'order', 'anchor', 'images']
 
     def validate_day_number(self, v):
@@ -836,14 +845,12 @@ class ItinerarySerializer(serializers.ModelSerializer):
             for i, d in enumerate(days):
                 obj = existing.get(d.get('id')) or ItineraryDay(itinerary=itinerary)
                 obj.title       = d.get('title', '')
+                obj.highlights  = d.get('highlights', []) or []
                 obj.description = d.get('description', '')
                 obj.city        = d.get('city', None)
                 obj.order       = d.get('order', i)
                 obj.day_number  = TEMP_DAY_BASE + i          # temporário e único
                 obj.save()
-                # M2M só depois de existir a linha (precisa de id).
-                if 'highlights' in d:
-                    obj.highlights.set(d.get('highlights') or [])
                 saved.append((obj, d['day_number']))
             for obj, real in saved:                          # aplica os números reais
                 obj.day_number = real
@@ -907,7 +914,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
                 for l in instance.accommodation_lines.all()
             ]
             snap['Roteiro dia-a-dia'] = [
-                [d.day_number, d.title, sorted(h.id for h in d.highlights.all()), str(d.city_id or '')]
+                [d.day_number, d.title, list(d.highlights or []), str(d.city_id or '')]
             for d in instance.days.all().order_by('order', 'id')
             ]
         except Exception:

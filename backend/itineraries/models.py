@@ -473,11 +473,11 @@ class ItineraryDay(models.Model):
     # livre" — quantos couberem. São a isca da página do roteiro: viram pílulas
     # que levam direto a este dia. O texto longo continua na descrição.
     #
-    # Catálogo (ConfigDayHighlight) e não texto solto: na vitrine eles viram
-    # atalhos, e "Dia do parque" e "dia no parque" seriam dois atalhos para a
-    # mesma coisa.
-    highlights  = models.ManyToManyField('config_api.ConfigDayHighlight', blank=True,
-                                         related_name='days', verbose_name='Destaques do dia')
+    # Lista de TEXTOS do próprio dia, sem cadastro por trás: eles nascem da
+    # viagem que se está montando ("Dia do parque" só existe porque este roteiro
+    # passa num parque) e obrigar a cadastrar antes de escrever é atravancar
+    # quem está no meio do trabalho. Mesma escolha das atrações de um navio.
+    highlights  = models.JSONField('Destaques do dia', default=list, blank=True)
     description = models.TextField('Descrição', blank=True)
     city        = models.ForeignKey('config_api.ConfigCity', null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name='+', verbose_name='Cidade do dia')

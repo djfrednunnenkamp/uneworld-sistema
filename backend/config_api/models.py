@@ -1135,26 +1135,6 @@ class ConfigInclusion(models.Model):
         return self.name
 
 
-class ConfigDayHighlight(models.Model):
-    """Destaque de um dia do roteiro (ex.: "Dia do parque", "Show noturno",
-    "Dia livre").
-
-    É um CATÁLOGO, e não texto solto em cada dia, por dois motivos: na vitrine
-    esses destaques viram atalhos, e "Dia do parque" e "dia no parque" seriam
-    dois atalhos diferentes para a mesma coisa; e quem monta o vigésimo roteiro
-    da temporada escolhe de uma lista em vez de redigitar (e redigitar errado).
-    Cadastra-se no ato, pelo próprio roteiro — igual às datas especiais."""
-    name = models.CharField('Nome', max_length=60, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Destaque do dia'
-        verbose_name_plural = 'Destaques do dia'
-
-    def __str__(self):
-        return self.name
-
-
 class ConfigSpecialDate(models.Model):
     """Data especial de um pacote/roteiro (ex.: Réveillon, Carnaval, Natal,
     Semana Santa). Cadastrada em Configurações e escolhida nos roteiros."""
