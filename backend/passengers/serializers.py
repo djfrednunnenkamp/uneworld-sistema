@@ -2,7 +2,7 @@ from rest_framework import serializers
 from agencies.models import Agency
 from config_api.models import ConfigSpecialNeed
 from users_api.permissions import has_any_perm
-from .models import Passenger, PassengerDocument
+from .models import Passenger, PassengerDocument, DocumentRequest
 from .validators import validate_document_file
 
 
@@ -33,16 +33,78 @@ class SensitiveFieldsMixin:
         return data
 
 
+def juntar_faces(frente, verso):
+    """Empilha as duas faces num arquivo só (ver core.images).
+
+    Só vale para IMAGEM: um PDF já pode trazer as duas páginas, e recortar
+    página de PDF para colar numa imagem seria trocar um documento legível por
+    um retrato dele. Nesse caso o verso é ignorado — e a tela nem o oferece.
+    """
+    from django.core.files.uploadedfile import InMemoryUploadedFile
+    from core.images import juntar_frente_e_verso, CONTENT_TYPE
+    import io
+    frente.seek(0)
+    if frente.read(4) == b'%PDF':
+        frente.seek(0)
+        return frente
+    frente.seek(0)
+    dados = juntar_frente_e_verso(frente, verso)
+    buf = io.BytesIO(dados)
+    nome = 'documento-frente-e-verso.webp'
+    return InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
+
+
+def nome_do_documento(doc, rotulo_do_tipo_do_doc):
+    """Como o documento se chama na tela. Regra única — a lista de documentos do
+    passageiro e a listagem geral mostram o MESMO nome."""
+    if doc.label:
+        return doc.label
+    # Carteira profissional: mostra "OAB — Nº 12345" em vez do tipo genérico
+    if doc.doc_type == 'prof_card' and doc.doc_number:
+        return f"{doc.doc_number} — {doc.issued_by}" if doc.issued_by else doc.doc_number
+    if doc.issued_by:
+        return f"{rotulo_do_tipo_do_doc} — {doc.issued_by}"
+    return rotulo_do_tipo_do_doc
+
+
 class PassengerListSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
-    agency_names = serializers.SerializerMethodField()
+    agency_names    = serializers.SerializerMethodField()
+    docs_a_conferir = serializers.SerializerMethodField()
 
     class Meta:
         model  = Passenger
         fields = ['id', 'first_name', 'last_name', 'full_name', 'email',
                   'mobile', 'phone1', 'cpf', 'birth_date', 'diet_type',
                   'is_foreign', 'nationality', 'gender', 'is_verified',
-                  'city', 'state', 'status', 'agency_names',
+                  'city', 'state', 'status', 'agency_names', 'docs_a_conferir',
                   'is_deleted', 'deleted_at']
+
+    def get_docs_a_conferir(self, obj):
+        """O que o CLIENTE mandou e ninguém conferiu ainda.
+
+        Vai na listagem — e não só na ficha — porque conferir é trabalho de
+        rotina: quem abre Passageiros de manhã precisa ver de onde partir sem
+        entrar em cadastro por cadastro. Só id, nome e tipo: o suficiente para a
+        coluna, a lista ao passar o mouse e abrir a conferência dali mesmo.
+
+        Para quem não tem nada pendente (a maioria), sai uma lista vazia — o
+        peso na resposta é praticamente zero. O `to_attr` do viewset evita uma
+        consulta por passageiro; sem ele (uso avulso do serializer), cai no
+        filtro direto."""
+        docs = getattr(obj, 'docs_pendentes', None)
+        if docs is None:
+            docs = obj.documents.filter(review_status='pending')
+        rotulos = self.context.setdefault('_rotulos_de_tipo', {})
+        saida = []
+        for d in docs:
+            if d.doc_type not in rotulos:
+                rotulos[d.doc_type] = rotulo_do_tipo(d.doc_type)
+            saida.append({
+                'id': d.id,
+                'doc_type_label': rotulos[d.doc_type],
+                'display_name': nome_do_documento(d, rotulos[d.doc_type]),
+            })
+        return saida
 
     def get_agency_names(self, obj):
         names = []
@@ -185,6 +247,7 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
 
 
 class PassengerDocumentSerializer(serializers.ModelSerializer):
+    reviewed_by_name = serializers.SerializerMethodField()
     download_url  = serializers.SerializerMethodField()
     preview_url   = serializers.SerializerMethodField()
     doc_type_label = serializers.SerializerMethodField()
@@ -199,9 +262,17 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             'file',
             'original_name', 'file_size', 'mime_type', 'notes',
             'uploaded_at', 'download_url', 'preview_url',
+            # De onde veio e em que pé está a conferência (o que o cliente manda
+            # entra como 'pending' e não vale até alguém olhar).
+            'origin', 'review_status', 'review_note', 'reviewed_at', 'reviewed_by_name',
         ]
-        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at']
+        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at',
+                            'origin', 'review_status', 'reviewed_at', 'reviewed_by_name']
         extra_kwargs = {'file': {'write_only': True}}  # não expõe o caminho do arquivo na API
+
+    def get_reviewed_by_name(self, obj):
+        u = obj.reviewed_by
+        return (u.get_full_name() or u.username) if u else ''
 
     # Mapa de fallback para tipos hardcoded (caso CustomDocType ainda não esteja populado)
     _LABEL_FALLBACK = {
@@ -231,21 +302,21 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
         return None
 
     def get_display_name(self, obj):
-        if obj.label:
-            return obj.label
-        # Carteira profissional: mostra "OAB — Nº 12345" em vez do tipo genérico
-        if obj.doc_type == 'prof_card' and obj.doc_number:
-            return f"{obj.doc_number} — {obj.issued_by}" if obj.issued_by else obj.doc_number
-        base = self.get_doc_type_label(obj)
-        if obj.issued_by:
-            return f"{base} — {obj.issued_by}"
-        return base
+        return nome_do_documento(obj, self.get_doc_type_label(obj))
 
     def validate(self, attrs):
         request = self.context.get('request')
         if request and request.FILES.get('file'):
             f = request.FILES['file']
             original_name = f.name
+            verso = request.FILES.get('file_back')
+            if verso is not None:
+                # FRENTE E VERSO viram um arquivo só, aqui — antes de tudo o
+                # mais. Assim o resto do sistema (validação, conferência,
+                # download, PDF) continua lidando com UM documento, que é o que
+                # um RG sempre foi.
+                f = juntar_faces(f, verso)
+                original_name = f.name
             # Imagem volta convertida em WebP; PDF volta como veio. O arquivo
             # gravado é o processado — nunca os bytes originais do cliente.
             f = validate_document_file(f)
@@ -254,3 +325,65 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             attrs['file_size']     = f.size
             attrs['mime_type']     = f.content_type or ''
         return attrs
+
+
+class DocumentRequestSerializer(serializers.ModelSerializer):
+    """O pedido como a AGÊNCIA o vê. O token vai junto — é ele que vira o
+    endereço e o QR na tela de quem pediu."""
+    doc_labels      = serializers.SerializerMethodField()
+    faltando        = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+    situacao        = serializers.CharField(read_only=True)
+
+    class Meta:
+        model  = DocumentRequest
+        fields = ['id', 'passenger', 'doc_types', 'doc_labels', 'faltando', 'token',
+                  'requires_birth_date', 'created_by_name', 'created_at', 'expires_at',
+                  'opens', 'used_at', 'revoked_at', 'situacao']
+        read_only_fields = ['token', 'created_by_name', 'created_at', 'expires_at',
+                            'opens', 'used_at', 'revoked_at', 'situacao', 'doc_labels', 'faltando']
+
+    def get_doc_labels(self, obj):
+        return [rotulo_do_tipo(t) for t in (obj.doc_types or [])]
+
+    def get_faltando(self, obj):
+        return obj.faltando()
+
+    def get_created_by_name(self, obj):
+        u = obj.created_by
+        return (u.get_full_name() or u.username) if u else ''
+
+
+def rotulo_do_tipo(doc_type):
+    """O nome do tipo de documento como a pessoa o conhece.
+
+    A lista viva é `CustomDocType` (Configurações); os pares antigos do model
+    são a rede de segurança para quem ainda não semeou o cadastro."""
+    from config_api.models import CustomDocType
+    t = CustomDocType.objects.filter(key=doc_type).first()
+    if t:
+        return t.label
+    return dict(PassengerDocument.DOC_TYPE_CHOICES).get(doc_type, doc_type or 'Documento')
+
+
+def tem_verso(doc_type):
+    """O tipo é de frente E VERSO? (Configurações › Tipos de documento.)"""
+    from config_api.models import CustomDocType
+    return bool(CustomDocType.objects.filter(key=doc_type, two_sided=True).exists())
+
+
+def campos_obrigatorios_do_tipo(doc_type):
+    """Os campos que o tipo exige — a MESMA regra que a tela da agência aplica
+    (CustomDocField.required), agora também no servidor.
+
+    Ela vivia só no front, e isso bastava enquanto quem preenchia era a equipe.
+    Com a porta aberta ao cliente, o formulário que chega é o que ele quiser
+    mandar: sem esta lista, um passaporte entraria sem número e sem validade —
+    e ninguém descobre isso até o dia do embarque.
+
+    Só as chaves que o cadastro realmente guarda entram (o resto o sistema já
+    descarta ao gravar)."""
+    from config_api.models import CustomDocField
+    GRAVADAS = {'doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'}
+    return [f.key for f in CustomDocField.objects.filter(doc_type__key=doc_type, required=True)
+            if f.key in GRAVADAS]

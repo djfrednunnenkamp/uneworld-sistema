@@ -8,6 +8,7 @@ Sem risco de perder informação: 'individual' e 'absorbed' produziam exatamente
 mesmo resultado (nenhum — a gratuidade não entrava em conta nenhuma até aqui).
 """
 from django.db import migrations, models
+from core.migracoes import operacao_descarregar_gatilhos
 
 
 def individual_vira_absorvido(apps, schema_editor):
@@ -32,7 +33,7 @@ class Migration(migrations.Migration):
         # mesma transacao — as checagens de FK ficam pendentes e o banco recusa
         # com "pending trigger events". Isto esvazia a fila. Inofensivo quando
         # nao ha nada pendente.
-        migrations.RunSQL('SET CONSTRAINTS ALL IMMEDIATE', reverse_sql=migrations.RunSQL.noop),
+        operacao_descarregar_gatilhos(),
         migrations.AlterField(
             model_name='itinerarypricingconfig',
             name='free_mode',

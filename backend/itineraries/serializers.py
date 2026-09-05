@@ -148,7 +148,10 @@ class CityMiniSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = ConfigCity
-        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name']
+        # A coordenada vai junto: é ela que põe a cidade no mapa do roteiro sem
+        # depender do serviço de busca de lugares (ver DestinosTab).
+        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name',
+                  'latitude', 'longitude']
 
 
 class CountryMiniSerializer(serializers.ModelSerializer):
@@ -176,11 +179,20 @@ class AirlineMiniSerializer(serializers.ModelSerializer):
 
 class ItineraryDepartureSerializer(serializers.ModelSerializer):
     airport_data = AirportMiniSerializer(source='airport', read_only=True)
+    # Quantos voos a saída já tem. A tela precisa saber ANTES de deixar tirar o
+    # aeroporto: tirar uma saída leva os voos dela junto, e isso merece uma
+    # pergunta — mas só quando há o que perder. Vem anotado na listagem (uma
+    # consulta só); fora dela, conta na hora.
+    flights_count = serializers.SerializerMethodField()
 
     class Meta:
         model  = ItineraryDeparture
         fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order',
-                  'without_air_value', 'without_air_currency', 'without_air_note']
+                  'without_air_value', 'without_air_currency', 'without_air_note', 'flights_count']
+
+    def get_flights_count(self, obj):
+        n = getattr(obj, 'n_voos', None)
+        return n if n is not None else obj.flights.count()
 
 
 class TerrestreCompanyMiniSerializer(serializers.ModelSerializer):
@@ -294,12 +306,17 @@ class ItineraryHotelSerializer(serializers.ModelSerializer):
 
 
 class ConfigBoatMiniSerializer(serializers.ModelSerializer):
-    """Dados do barco do catálogo exibidos junto do barco reservado."""
+    """Dados do barco do catálogo exibidos junto do barco reservado.
+
+    A FICHA vai junto (atrações, ano, capacidade, decks): o pop-up de editar o
+    navio dentro do roteiro mostra e grava esses campos. Sem eles aqui, a tela
+    abria com a ficha vazia e salvava por cima do que estava no cadastro."""
     media = serializers.SerializerMethodField()
 
     class Meta:
         model  = ConfigBoat
-        fields = ['id', 'website', 'description', 'media']
+        fields = ['id', 'name', 'website', 'description', 'media',
+                  'attractions', 'built_year', 'refurbished_year', 'capacity', 'decks']
 
     def get_media(self, obj):
         out = []
@@ -319,11 +336,7 @@ class ItineraryBoatSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ItineraryBoat
         fields = ['id', 'kind', 'itinerary', 'config_boat', 'config_boat_data', 'config_boat_linked',
-                  'name', 'website', 'check_in', 'check_out', 'notes', 'order']
-
-    def validate_notes(self, v):
-        from core.sanitize import sanitize_html   # HTML rico → anti-XSS (A-12)
-        return sanitize_html(v)
+                  'name', 'website', 'check_in', 'check_out', 'order']
 
 
 class ItineraryFlightSerializer(serializers.ModelSerializer):
@@ -530,11 +543,34 @@ class ItineraryDaySerializer(serializers.ModelSerializer):
     `id` trafega (IntegerField) para o upsert preservar o dia e suas imagens."""
     id         = serializers.IntegerField(required=False)
     city_name  = serializers.CharField(source='city.name', read_only=True, default=None)
+    # Lista de textos do próprio dia (sem cadastro). Limpa aqui: sem espaços
+    # sobrando, sem repetido e sem vazio — é o que a vitrine vai desenhar.
+    highlights = serializers.ListField(
+        child=serializers.CharField(max_length=60, allow_blank=False),
+        required=False, allow_empty=True)
+    anchor     = serializers.SerializerMethodField()
+
+    def validate_highlights(self, valor):
+        vistos, saida = set(), []
+        for item in valor or []:
+            texto = ' '.join(str(item).split())[:60]
+            chave = texto.lower()
+            if texto and chave not in vistos:
+                vistos.add(chave)
+                saida.append(texto)
+        return saida[:20]
     images     = ItineraryImageSerializer(many=True, read_only=True)   # imagens do dia; upload via action
+
+    def get_anchor(self, obj):
+        return f'dia-{obj.day_number}'
 
     class Meta:
         model  = ItineraryDay
-        fields = ['id', 'day_number', 'title', 'description', 'city', 'city_name', 'order', 'images']
+        # `anchor`: o endereço do dia dentro da página do roteiro. Sai pronto do
+        # servidor para o site não ter que inventar a regra (e para ela não
+        # divergir entre a página, o PDF e o compartilhamento).
+        fields = ['id', 'day_number', 'title', 'highlights', 'description',
+                  'city', 'city_name', 'order', 'anchor', 'images']
 
     def validate_day_number(self, v):
         if v is None or v < 1:
@@ -819,6 +855,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
             for i, d in enumerate(days):
                 obj = existing.get(d.get('id')) or ItineraryDay(itinerary=itinerary)
                 obj.title       = d.get('title', '')
+                obj.highlights  = d.get('highlights', []) or []
                 obj.description = d.get('description', '')
                 obj.city        = d.get('city', None)
                 obj.order       = d.get('order', i)
@@ -887,7 +924,8 @@ class ItinerarySerializer(serializers.ModelSerializer):
                 for l in instance.accommodation_lines.all()
             ]
             snap['Roteiro dia-a-dia'] = [
-                [d.day_number, d.title, str(d.city_id or '')] for d in instance.days.all().order_by('order', 'id')
+                [d.day_number, d.title, list(d.highlights or []), str(d.city_id or '')]
+            for d in instance.days.all().order_by('order', 'id')
             ]
         except Exception:
             pass
@@ -1072,6 +1110,10 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
     ship_cabin_capacity = serializers.IntegerField(source='ship_cabin.capacity', read_only=True, default=None)
+    # De qual VEÍCULO é a cabine: navio ou trem. É o que separa o custo de navio
+    # do de trem na tela e no cálculo — os dois usam o mesmo campo `ship_cabin`
+    # (ver "TREM é o NAVIO com outro vocabulário" no guia).
+    ship_cabin_kind = serializers.CharField(source='ship_cabin.kind', read_only=True, default=None)
     flight_segment_name = serializers.CharField(source='flight_segment.name', read_only=True, default=None)
     flight_class_name = serializers.CharField(source='flight_class.name', read_only=True, default=None)
 
@@ -1082,7 +1124,7 @@ class ItineraryCostItemSerializer(serializers.ModelSerializer):
                   'rateio_rule', 'rateio_qty', 'flight_departure', 'terrestre_departure',
                   'accommodation_type', 'accommodation_type_name', 'accommodation_capacity',
                   'is_fee', 'fee_capacities', 'optional_id', 'optional_label',
-                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
+                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity', 'ship_cabin_kind',
                   'flight_segment', 'flight_segment_name', 'flight_class', 'flight_class_name',
                   'tax_kind', 'tax_value', 'tax_name',
                   'payment_method', 'due_date', 'payment_schedule',
@@ -1119,6 +1161,10 @@ class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
     ship_cabin_name = serializers.CharField(source='ship_cabin.name', read_only=True, default=None)
     ship_cabin_category = serializers.CharField(source='ship_cabin.category', read_only=True, default=None)
     ship_cabin_capacity = serializers.IntegerField(source='ship_cabin.capacity', read_only=True, default=None)
+    # De qual VEÍCULO é a cabine: navio ou trem. É o que separa o custo de navio
+    # do de trem na tela e no cálculo — os dois usam o mesmo campo `ship_cabin`
+    # (ver "TREM é o NAVIO com outro vocabulário" no guia).
+    ship_cabin_kind = serializers.CharField(source='ship_cabin.kind', read_only=True, default=None)
     airline_name = serializers.CharField(source='airline.name', read_only=True, default=None)
     flight_class_name = serializers.CharField(source='flight_class.name', read_only=True, default=None)
     terrestre_company_name = serializers.CharField(source='terrestre_company.name', read_only=True, default=None)
@@ -1129,7 +1175,7 @@ class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
                   'terrestre_company', 'terrestre_company_name',
                   'accommodations', 'accommodations_data',
                   'bus_map', 'bus_map_name',
-                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity',
+                  'ship_cabin', 'ship_cabin_name', 'ship_cabin_category', 'ship_cabin_capacity', 'ship_cabin_kind',
                   'airline', 'airline_name', 'flight_class', 'flight_class_name',
                   'notes', 'order', 'is_active']
 

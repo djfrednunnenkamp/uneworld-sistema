@@ -405,6 +405,11 @@ class CustomDocType(models.Model):
     color     = models.CharField('Cor', max_length=20, default='#475569')
     order     = models.PositiveIntegerField('Ordem', default=0)
     is_active = models.BooleanField('Ativo', default=True)
+    # FRENTE E VERSO: RG e CNH só valem com os dois lados; passaporte e
+    # comprovante de residência, não. Quem sabe disso é o tipo, e não quem está
+    # com o telefone na mão na hora de fotografar — por isso a marca vive aqui,
+    # em Configurações, e a tela de envio apenas obedece.
+    two_sided = models.BooleanField('Frente e verso', default=False)
 
     class Meta:
         ordering = ['order', 'label']
@@ -476,6 +481,13 @@ class ConfigCity(models.Model):
     # Apelidos PT normalizados (ex.: 'cidade do mexico' p/ 'Mexico City') — também
     # pesquisados, para achar cidades famosas pelo nome em português.
     aliases    = models.CharField(max_length=255, blank=True, default='', db_index=True)
+    # ONDE A CIDADE FICA. O catálogo nasceu sem coordenada, e o mapa do roteiro
+    # ia buscá-la fora (Nominatim) toda vez que alguém escolhia uma cidade — de
+    # graça, mas com limite por segundo e sujeito à CSP do servidor: passava no
+    # computador de quem desenvolve e falhava calado em produção. Guardada aqui,
+    # a segunda vez (e a de todo mundo) não depende de ninguém.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
 
     def save(self, *args, **kwargs):
         from .textsearch import normalize_text
@@ -595,6 +607,17 @@ class ConfigShipCabin(models.Model):
     # Vínculo OPCIONAL com um roteiro (igual à acomodação): null = global; setado
     # = exclusivo do roteiro.
     itinerary = models.ForeignKey('itineraries.Itinerary', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
+    # DE QUAL CABINE DO VEÍCULO esta linha veio (só na cópia do roteiro).
+    #
+    # Sem isso, o único vínculo entre a linha do roteiro e a cabine do navio era
+    # o NOME — e nome muda. Renomear a cabine no catálogo deixava a linha do
+    # roteiro órfã com o nome velho, e a cópia seguinte criava outra com o nome
+    # novo: duas linhas para a mesma cabine no seletor de custo, e o valor
+    # lançado preso na velha. Com o vínculo, renomear é renomear: a MESMA linha
+    # muda de nome e o custo continua nela.
+    source_sector = models.ForeignKey('config_api.ConfigBoatSector', null=True, blank=True,
+                                      on_delete=models.SET_NULL, related_name='+',
+                                      verbose_name='Cabine do veículo de origem')
     class Meta:
         ordering = ['kind', 'category', 'name']
         # Nome único dentro de cada escopo: no modelo padrão e, por setor,
@@ -603,7 +626,10 @@ class ConfigShipCabin(models.Model):
             models.UniqueConstraint(fields=['kind', 'category', 'name'],
                                     condition=models.Q(itinerary__isnull=True),
                                     name='uniq_global_cabin'),
-            models.UniqueConstraint(fields=['itinerary', 'category', 'name'], name='uniq_roteiro_cabin'),
+            # O VEÍCULO faz parte da identidade: "Primeira classe · Duplo" do trem
+            # e do navio são cabines diferentes no mesmo roteiro (o global, acima,
+            # já era por `kind` — aqui faltava).
+            models.UniqueConstraint(fields=['itinerary', 'kind', 'category', 'name'], name='uniq_roteiro_cabin'),
         ]
         verbose_name = 'Categoria de cabine'
         verbose_name_plural = 'Categorias de cabine'

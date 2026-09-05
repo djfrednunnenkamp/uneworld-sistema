@@ -71,6 +71,19 @@ CAMPOS_TEXTO = ['full_name', 'rg', 'gender', 'profession', 'nationality',
 SIM = {'sim', 's', 'yes', 'y', 'true', '1', 'x', 'estrangeiro'}
 
 
+def texto_do_html(html):
+    """A observação vira TEXTO no CSV.
+
+    O campo é escrito no editor do sistema e guarda HTML; uma planilha com
+    `<p>` e `&nbsp;` no meio não serve para ninguém. Mesma regra do front
+    (`utils/textoDoHtml.js`): tag vira espaço, entidade comum volta a ser
+    caractere, espaço sobrando some."""
+    import html as _html
+    import re
+    texto = re.sub(r'<[^>]*>', ' ', str(html or ''))
+    return re.sub(r'\s+', ' ', _html.unescape(texto)).strip()
+
+
 def _cortar(s, n):
     return (s or '')[:n]
 
@@ -343,6 +356,6 @@ def escrever_csv(passageiros):
             p.mobile,
             p.passport,
             p.passport_expiry.strftime('%d/%m/%Y') if p.passport_expiry else '',
-            (p.notes or '').replace('\n', ' '),
+            texto_do_html(p.notes),
         ])
     return buf.getvalue()

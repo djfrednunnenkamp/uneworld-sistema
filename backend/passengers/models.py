@@ -163,6 +163,22 @@ class PassengerDocument(models.Model):
     notes         = models.TextField('Notas', blank=True)
     uploaded_at   = models.DateTimeField('Enviado em', auto_now_add=True)
 
+    # ── De onde veio, e se já foi conferido ──────────────────────────────────
+    # O documento pode chegar por duas portas: a agência anexa (como sempre) ou
+    # o PRÓPRIO CLIENTE manda pelo link que recebeu. O que vem de fora não vale
+    # sozinho: chega como 'pending' e alguém da agência confere a foto e os
+    # dados antes. Foto ilegível e número digitado errado são o caso comum, e
+    # descobrir isso no balcão do aeroporto é tarde demais.
+    ORIGIN_CHOICES = [('agencia', 'Enviado pela agência'), ('cliente', 'Enviado pelo cliente')]
+    REVIEW_CHOICES = [('pending', 'Aguardando conferência'), ('approved', 'Conferido'), ('rejected', 'Recusado')]
+    origin        = models.CharField('Origem', max_length=10, choices=ORIGIN_CHOICES, default='agencia')
+    # Vazio = não passa por conferência (o caminho de sempre, da agência).
+    review_status = models.CharField('Conferência', max_length=10, choices=REVIEW_CHOICES, blank=True, default='')
+    reviewed_by   = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name='+', verbose_name='Conferido por')
+    reviewed_at   = models.DateTimeField('Conferido em', null=True, blank=True)
+    review_note   = models.CharField('Motivo da recusa', max_length=300, blank=True, default='')
+
     class Meta:
         verbose_name        = 'Documento'
         verbose_name_plural = 'Documentos'
@@ -171,3 +187,96 @@ class PassengerDocument(models.Model):
     def __str__(self):
         label = self.label or dict(self.DOC_TYPE_CHOICES).get(self.doc_type, self.doc_type)
         return f'{label} — {self.passenger}'
+
+
+class DocumentRequest(models.Model):
+    """PEDIDO DE DOCUMENTO AO CLIENTE — a porta que ele usa para mandar o
+    passaporte sem ter conta no sistema.
+
+    A agência precisa do documento e não o tem; em vez de pedir por WhatsApp e
+    receber uma foto tremida por e-mail, ela gera um endereço (ou um QR para o
+    próprio cliente ler com o celular) que abre uma página só de envio: a foto
+    enquadrada, os campos do documento e pronto. O que chega entra no cadastro
+    como `origin='cliente'` e `review_status='pending'` — ver PassengerDocument.
+
+    É a SEGUNDA porta do sistema aberta a quem não tem conta, e a primeira que
+    ESCREVE. Vale a mesma doutrina do link público do Drive (ver o guia), mais o
+    que só um endereço de escrita exige:
+
+    · **O token é a autorização** — `secrets.token_urlsafe(32)`, sem relação com
+      o id do passageiro nem com a hora.
+    · **Segundo fator:** a data de nascimento do cadastro. Link encaminhado no
+      WhatsApp, print de tela ou histórico do navegador não bastam para abrir.
+      Cadastro sem data cai no modo só-token (a tela avisa ao gerar).
+    · **Cinco erros QUEIMAM o pedido** (`failed_checks`), como o desafio de 2FA:
+      o limite duro é por pedido, não por IP — um escritório inteiro sai pelo
+      mesmo IP, e um atacante troca de IP.
+    · **Uso único e 48h.** Chegou o documento, o endereço fecha (`used_at`).
+      Foto ruim? A agência gera outro — é um clique, e um endereço que continua
+      aberto é um endereço que vaza.
+    · **Tudo o que nega, nega com 404**: expirado, usado, revogado, queimado ou
+      inexistente respondem igual. Um 403 confirmaria que aquele endereço
+      existiu.
+    · **Revogar não apaga a linha** (`revoked_at`): fica o histórico de que o
+      pedido existiu, quem o criou e quantas vezes foi aberto.
+    """
+    passenger  = models.ForeignKey(Passenger, on_delete=models.CASCADE, related_name='document_requests')
+    # VÁRIOS documentos no mesmo endereço: quem precisa do RG e do passaporte
+    # manda um link só, e o cliente resolve tudo numa sentada. Lista de chaves de
+    # tipo (`CustomDocType.key`), na ordem em que serão pedidos.
+    doc_types  = models.JSONField('Documentos pedidos', default=list)
+    token      = models.CharField('Token', max_length=64, unique=True, db_index=True)
+    # Falso quando o cadastro não tem data de nascimento: sem ela não há o que
+    # conferir, e exigir um dado que não existe travaria o cliente para sempre.
+    requires_birth_date = models.BooleanField('Pede data de nascimento', default=True)
+    created_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+', verbose_name='Criado por')
+    created_at = models.DateTimeField('Criado em', auto_now_add=True)
+    expires_at = models.DateTimeField('Expira em')
+    opens         = models.PositiveIntegerField('Aberturas', default=0)
+    failed_checks = models.PositiveIntegerField('Erros na conferência', default=0)
+    used_at    = models.DateTimeField('Documento recebido em', null=True, blank=True)
+    revoked_at = models.DateTimeField('Fechado em', null=True, blank=True)
+    documents  = models.ManyToManyField(PassengerDocument, blank=True, related_name='+',
+                                       verbose_name='Documentos recebidos')
+
+    ERROS_ATE_QUEIMAR = 5
+
+    class Meta:
+        ordering            = ['-created_at']
+        verbose_name        = 'Pedido de documento'
+        verbose_name_plural = 'Pedidos de documento'
+
+    def __str__(self):
+        return f'{", ".join(self.doc_types or [])} — {self.passenger}'
+
+    def faltando(self):
+        """Os tipos que ainda não chegaram. É o que a página do cliente pede em
+        seguida, e o que decide quando o endereço fecha: uso único quer dizer
+        'até completar o pedido', não 'até o primeiro arquivo'."""
+        recebidos = {d.doc_type for d in self.documents.all()}
+        return [t for t in (self.doc_types or []) if t not in recebidos]
+
+    @property
+    def queimado(self):
+        return self.failed_checks >= self.ERROS_ATE_QUEIMAR
+
+    @property
+    def aberto(self):
+        """Ainda dá para enviar por aqui? Uma pergunta só, para as três telas e
+        os três endpoints não divergirem no que consideram 'aberto'."""
+        from django.utils import timezone
+        return (self.revoked_at is None and self.used_at is None
+                and not self.queimado and self.expires_at > timezone.now())
+        # (used_at só é marcado quando o ÚLTIMO documento pedido chega — ver
+        #  `faltando`; até lá o endereço segue aberto para o cliente continuar.)
+
+    @property
+    def situacao(self):
+        """Para a tela da agência dizer o que houve, em uma palavra."""
+        if self.used_at:    return 'recebido'
+        if self.revoked_at: return 'fechado'
+        if self.queimado:   return 'queimado'
+        from django.utils import timezone
+        if self.expires_at <= timezone.now(): return 'expirado'
+        return 'aberto'
