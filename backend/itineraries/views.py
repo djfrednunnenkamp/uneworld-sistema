@@ -893,7 +893,11 @@ class ItineraryFieldTemplateViewSet(viewsets.ModelViewSet):
 
 def _payment_plan_snapshot(p):
     """Copia um Modelo de pagamento global (ConfigPaymentPlan) para o formato de
-    item usado em Itinerary.payment_plans (JSON). Decimais viram float p/ o JSON."""
+    item usado em Itinerary.payment_plans (JSON). Decimais viram float p/ o JSON.
+
+    O ARREDONDAMENTO não vem daqui: ele é do roteiro (Itinerary.down_payment_rounding/
+    installment_rounding, padrão em Configurações › Modelos de pagamento) e o
+    serializer do roteiro carimba o valor efetivo em cima de cada modelo."""
     def _f(v):
         return float(v) if v is not None else 0
     return {
@@ -908,11 +912,9 @@ def _payment_plan_snapshot(p):
         'down_payment_value': _f(p.down_payment_value),
         'down_payment_method': p.down_payment_method or '',
         'down_payment_methods': list(p.down_payment_methods or []),
-        'down_payment_rounding': _f(p.down_payment_rounding),
         'installments_count': p.installments_count,
         'payment_method': p.payment_method or '',
         'payment_methods': list(p.payment_methods or []),
-        'installment_rounding': _f(p.installment_rounding),
         'interest_tiers': p.interest_tiers or [],
         'first_due_days': p.first_due_days,
         'interval_days': p.interval_days,

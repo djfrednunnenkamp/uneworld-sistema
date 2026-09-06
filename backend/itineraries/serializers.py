@@ -715,6 +715,38 @@ class ItinerarySerializer(serializers.ModelSerializer):
                 attrs[f] = sanitize_html(attrs[f])
         return attrs
 
+    def to_representation(self, instance):
+        """Os modelos de pagamento saem com o arredondamento EFETIVO do roteiro.
+
+        O arredondamento deixou de ser de cada modelo e passou a ser do ROTEIRO
+        (`down_payment_rounding`/`installment_rounding`), herdando o padrão
+        global enquanto ninguém mexe. Quem consome o plano — o contrato, a
+        lâmina, a simulação da tela — continua lendo o passo de dentro dele, sem
+        precisar saber de nada disso; a projeção acontece aqui, na leitura, e não
+        gravada em cópia: assim o roteiro que ainda não mexeu ACOMPANHA o padrão
+        global, em vez de ficar preso ao valor do dia em que foi criado.
+        """
+        dados = super().to_representation(instance)
+        from config_api.models import PaymentSettings
+        padrao = None
+        entrada = instance.down_payment_rounding
+        parcelas = instance.installment_rounding
+        if entrada is None or parcelas is None:
+            padrao = PaymentSettings.get()
+        entrada = entrada if entrada is not None else padrao.down_payment_rounding
+        parcelas = parcelas if parcelas is not None else padrao.installment_rounding
+
+        def carimbar(plano):
+            if not isinstance(plano, dict):
+                return plano
+            return {**plano, 'down_payment_rounding': str(entrada), 'installment_rounding': str(parcelas)}
+
+        if isinstance(dados.get('payment_plans'), list):
+            dados['payment_plans'] = [carimbar(p) for p in dados['payment_plans']]
+        if isinstance(dados.get('payment_plan'), dict):
+            dados['payment_plan'] = carimbar(dados['payment_plan'])
+        return dados
+
     def get_transport_clauses_data(self, obj):
         # Os textos por trás das escolhas de `transport_clauses` — o contrato e o
         # PDF leem daqui, sem precisar saber que a identidade pode ser um id do
@@ -748,7 +780,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
                   'base_currency',
                   'accommodation_lines',
-                  'payment_plan', 'payment_plans',
+                  'payment_plan', 'payment_plans', 'down_payment_rounding', 'installment_rounding',
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',
                   # Aba "Informações do Roteiro" (textos ricos):
                   'info_general', 'info_included', 'info_not_included', 'info_optionals',
