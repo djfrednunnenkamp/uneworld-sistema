@@ -2128,13 +2128,28 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         # ── Cidade e país do ponto ──
-        city = ConfigCity.objects.filter(pk=request.data.get('city')).first() if request.data.get('city') else None
+        # `city`/`country` chegam como ID (ponto criado a partir do catálogo) ou
+        # como NOME (a importação com IA manda "Roma", "Itália" — ela lê texto,
+        # não conhece id nenhum). Filtrar por `pk='Roma'` estourava ValueError e
+        # a resposta era 500: o ponto ficava sem a foto automática, calado,
+        # porque quem chama engole o erro para não travar a importação.
+        def _cidade_ou_pais(modelo, valor, **extra):
+            texto = str(valor or '').strip()
+            if not texto:
+                return None
+            qs = modelo.objects.filter(**extra) if extra else modelo.objects.all()
+            if texto.isdigit():
+                return qs.filter(pk=int(texto)).first()
+            return qs.filter(name_ascii=normalize_text(texto)).first()
+
+        city = _cidade_ou_pais(ConfigCity, request.data.get('city'))
         nome = (request.data.get('name') or pt.title or '').strip()
         if city is None and nome:
-            # Sem id, tenta pelo nome (sem acento) — é o caso do ponto criado à mão.
-            city = (ConfigCity.objects.filter(name_ascii=normalize_text(nome))
-                    .select_related('state__country').first())
-        country = ConfigCountry.objects.filter(pk=request.data.get('country')).first() if request.data.get('country') else None
+            # Sem cidade, tenta pelo nome do ponto — é o caso do ponto criado à mão.
+            city = ConfigCity.objects.filter(name_ascii=normalize_text(nome)).first()
+        if city is not None:
+            city = ConfigCity.objects.select_related('state__country').filter(pk=city.pk).first()
+        country = _cidade_ou_pais(ConfigCountry, request.data.get('country'))
         if country is None and city is not None:
             country = getattr(getattr(city, 'state', None), 'country', None)
 

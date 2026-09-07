@@ -262,6 +262,29 @@ class MapPointsTest(APITestCase):
         self.assertEqual(pt.photos.first().source_id, muito.id)
         self.assertNotEqual(pt.photos.first().source_id, pouco.id)
 
+    def test_auto_photo_aceita_cidade_e_pais_pelo_NOME(self):
+        """A importação com IA manda "Roma", "Itália" — ela lê texto e não conhece
+        id nenhum. Filtrar por pk com um nome estourava ValueError, a resposta era
+        500 e o ponto ficava sem foto em silêncio (quem chama engole o erro para
+        não travar a importação)."""
+        cidade, pais = self._cidade(nome='Roma', pais_nome='Itália')
+        foto = self._img(city=cidade, caption='coliseu')
+        pt = ItineraryMapPoint.objects.create(itinerary=self.it, latitude=0, longitude=0, title='Coliseu')
+        r = self.client.post(self.url(f'{pt.id}/auto-photo/'),
+                             {'name': 'Coliseu', 'city': 'Roma', 'country': 'Itália'}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(pt.photos.first().source_id, foto.id)
+
+    def test_auto_photo_cai_no_pais_quando_a_cidade_nao_existe(self):
+        cidade, pais = self._cidade(nome='Roma', pais_nome='Itália')
+        doPais = self._img(country=pais, caption='itália')
+        pt = ItineraryMapPoint.objects.create(itinerary=self.it, latitude=0, longitude=0, title='Vila desconhecida')
+        r = self.client.post(self.url(f'{pt.id}/auto-photo/'),
+                             {'name': 'Vila desconhecida', 'city': 'Vila que não existe', 'country': 'Itália'},
+                             format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(pt.photos.first().source_id, doPais.id)
+
     def test_auto_photo_empate_fica_com_a_mais_recente(self):
         cidade, _ = self._cidade()
         antiga = self._img(city=cidade, caption='antiga')
