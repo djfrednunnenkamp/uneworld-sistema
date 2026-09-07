@@ -225,6 +225,18 @@ class UserPermissions(models.Model):
     roteiros_ia_pontos   = models.BooleanField(default=False)   # pontos do mapa
     roteiros_ia_slides   = models.BooleanField(default=False)   # prompt dos slides
 
+    # ── As ações EM LOTE da lista de roteiros, uma a uma ─────────────────────
+    # Mudar a visibilidade de dez roteiros de uma vez não é o mesmo poder que
+    # trocar a bagagem deles: são permissões separadas de propósito, e sem a
+    # chave o botão nem aparece na barra de seleção. O que cada gravação exige
+    # (editar o roteiro, publicar…) continua sendo conferido normalmente.
+    roteiros_lote_visibilidade  = models.BooleanField(default=False)   # visibilidade + agências
+    roteiros_lote_selo          = models.BooleanField(default=False)   # selo de destaque da capa
+    roteiros_lote_bagagem       = models.BooleanField(default=False)   # regra de bagagem
+    roteiros_lote_reservas      = models.BooleanField(default=False)   # percentuais de reserva
+    roteiros_lote_arredondamento = models.BooleanField(default=False)  # passo do arredondamento
+    roteiros_lote_pagamentos    = models.BooleanField(default=False)   # formas de pagamento
+
     # Contatos (departamentos + pessoas da página pública /contato do site).
     contacts_view   = models.BooleanField(default=False)
     contacts_create = models.BooleanField(default=False)

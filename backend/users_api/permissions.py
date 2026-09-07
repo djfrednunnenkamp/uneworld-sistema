@@ -105,6 +105,13 @@ PERMISSION_FIELDS = [
     'roteiros_ia_veiculos',
     'roteiros_ia_pontos',
     'roteiros_ia_slides',
+    # As ações em lote da lista de roteiros, uma permissão por botão.
+    'roteiros_lote_visibilidade',
+    'roteiros_lote_selo',
+    'roteiros_lote_bagagem',
+    'roteiros_lote_reservas',
+    'roteiros_lote_arredondamento',
+    'roteiros_lote_pagamentos',
     # Contatos (departamentos + pessoas da página pública /contato)
     'contacts_view',
     'contacts_create',
