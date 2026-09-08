@@ -271,14 +271,21 @@ class ItineraryTerrestreLegSerializer(serializers.ModelSerializer):
 class ConfigHotelMiniSerializer(serializers.ModelSerializer):
     """Dados do hotel do catálogo exibidos junto do hotel reservado."""
     categories = serializers.SerializerMethodField()
+    # Os NOMES são para mostrar; os IDS, para editar — a categoria do hotel é
+    # alterada pelo pop-up do roteiro e ele precisa saber qual está escolhida no
+    # cadastro, sem ter de adivinhar pelo nome.
+    category_ids = serializers.SerializerMethodField()
     media      = serializers.SerializerMethodField()
 
     class Meta:
         model  = ConfigHotel
-        fields = ['id', 'website', 'description', 'categories', 'media']
+        fields = ['id', 'website', 'description', 'categories', 'category_ids', 'media']
 
     def get_categories(self, obj):
         return [c.name for c in obj.categories.all()]
+
+    def get_category_ids(self, obj):
+        return [c.id for c in obj.categories.all()]
 
     def get_media(self, obj):
         out = []
