@@ -1976,7 +1976,13 @@ class CitySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigCity
-        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name', 'country', 'continent',
+        # `aliases` sai junto: é o nome em português da cidade que o catálogo
+        # guarda no nome internacional ("Rome" tem "roma", "Munich" tem
+        # "munique"). Quem casa a cidade do lado do navegador — a importação com
+        # IA — precisa dele para saber que "Viena" É "Vienna"; sem isso, a busca
+        # (que é por pedaço) devolvia vilarejos de nome parecido e a escolha
+        # ficava entre errar ou desistir.
+        fields = ['id', 'name', 'aliases', 'state_name', 'country_name', 'continent_name', 'country', 'continent',
                   'latitude', 'longitude']
 
 
