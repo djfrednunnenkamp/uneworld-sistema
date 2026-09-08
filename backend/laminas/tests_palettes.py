@@ -99,4 +99,7 @@ class ColorPaletteTest(APITestCase):
         self.assertTrue(fav.data['is_favorite'])
 
     def test_requires_auth(self):
-        self.assertEqual(self.client.get('/api/laminas/color-palettes/').status_code, 403)
+        # 401, e não 403: sem sessão o sistema inteiro responde "faça login de
+        # novo" (core/drf_exceptions.py). O 403 ficou só para permissão negada
+        # de verdade — é assim que o front sabe quando derrubar para o login.
+        self.assertEqual(self.client.get('/api/laminas/color-palettes/').status_code, 401)

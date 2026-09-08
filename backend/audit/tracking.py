@@ -181,6 +181,7 @@ TRACKED_MODELS = {
     'GatewayFee':               'Taxa de cartão',
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
+    'PaymentSettings':          'Arredondamento padrão dos pagamentos',
 }
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"
@@ -253,6 +254,10 @@ FIELD_LABELS = {
     'total_usd': 'Total (USD)', 'total_brl': 'Total (BRL)', 'exchange_rate': 'Câmbio',
     'a_vista_discount_usd': 'Desconto à vista (USD)', 'a_vista_discount_mode': 'Desconto à vista (tipo)',
     'received_down_payment_brl': 'Entrada recebida (BRL)', 'received_installments_brl': 'Parcelas recebidas (BRL)',
+    # Arredondamento: o padrão global (PaymentSettings) e o do roteiro que se
+    # desgruda dele (Itinerary.*_rounding) usam os mesmos nomes de campo.
+    'down_payment_rounding': 'Arredondamento da entrada (R$)',
+    'installment_rounding': 'Arredondamento das parcelas (R$)',
     'invoice_number': 'Nº da fatura', 'invoice_date': 'Data da fatura', 'observations': 'Observações',
     'package_name': 'Pacote', 'departure_airport': 'Aeroporto de embarque', 'review_note': 'Nota de revisão',
     'payment_type': 'Forma de pagamento', 'seller': 'Vendedor', 'clauses': 'Cláusulas',

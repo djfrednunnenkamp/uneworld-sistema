@@ -411,7 +411,9 @@ class UploadSignedOverrideTest(_APITestCase):
                               'override_unverified': 'true'}, format='multipart')
         self.assertEqual(r2.status_code, 200, r2.data)
         self.c.refresh_from_db()
-        self.assertEqual(self.c.stage, 'revisao')
+        # A assinatura passou a ser a ÚLTIMA etapa (as conferências vêm antes):
+        # o assinado físico cai na conferência do pagamento, não na revisão.
+        self.assertEqual(self.c.stage, 'conf_pagamento')
         self.assertEqual((self.c.signed_verification or {}).get('qr_status'), 'unverified')
         from contracts.review import build_review_data
         codes = [f['code'] for f in build_review_data(self.c)['flags']]
