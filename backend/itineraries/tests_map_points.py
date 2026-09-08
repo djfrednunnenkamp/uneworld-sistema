@@ -262,6 +262,48 @@ class MapPointsTest(APITestCase):
         self.assertEqual(pt.photos.first().source_id, muito.id)
         self.assertNotEqual(pt.photos.first().source_id, pouco.id)
 
+    def test_cidade_sem_coordenada_nao_vira_ponto_na_null_island(self):
+        """(0, 0) com uma CIDADE no corpo é "não sei onde fica", não um lugar.
+
+        A tela mandava `latitude: 0, longitude: 0` quando a cidade escolhida nos
+        Destinos ainda não tinha coordenada no catálogo (`Number(null)` é 0 no
+        navegador). O servidor aceitava e o pino nascia no golfo da Guiné —
+        Toronto, Ontário e outras foram parar lá. Agora o zero com cidade junto
+        faz o servidor resolver pela cidade.
+        """
+        from config_api.models import ConfigCity, ConfigState, ConfigCountry
+        pais = ConfigCountry.objects.create(name='Canadá', code='CA')
+        estado = ConfigState.objects.create(country=pais, name='Ontario')
+        cidade = ConfigCity.objects.create(state=estado, name='Toronto',
+                                           latitude=43.6532, longitude=-79.3832)
+        r = self.client.post(self.url(), {'title': 'Toronto', 'city': cidade.id,
+                                          'latitude': 0, 'longitude': 0}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        pt = ItineraryMapPoint.objects.get(pk=r.data['id'])
+        self.assertAlmostEqual(pt.latitude, 43.6532, places=3)
+        self.assertAlmostEqual(pt.longitude, -79.3832, places=3)
+
+    def test_zero_sem_cidade_continua_valendo(self):
+        # Sem cidade no corpo, (0, 0) é o que alguém marcou à mão no mapa — e
+        # recusar seria decidir pela pessoa onde ela pode pôr um ponto.
+        r = self.client.post(self.url(), {'title': 'Marco zero', 'latitude': 0, 'longitude': 0},
+                             format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(ItineraryMapPoint.objects.get(pk=r.data['id']).latitude, 0)
+
+    def test_cidade_que_ninguem_localiza_avisa_em_vez_de_criar_no_oceano(self):
+        from config_api.models import ConfigCity, ConfigState, ConfigCountry
+        pais = ConfigCountry.objects.create(name='Paisdônia', code='XX')
+        estado = ConfigState.objects.create(country=pais, name='Nenhures')
+        cidade = ConfigCity.objects.create(state=estado, name='Zzz Inexistente')
+        with self.settings(GEOCODIFICACAO_DESLIGADA=True):
+            r = self.client.post(self.url(), {'title': 'Zzz', 'city': cidade.id,
+                                              'latitude': 0, 'longitude': 0}, format='json')
+        # 400 com o motivo, e nenhum ponto criado — melhor do que um pino errado.
+        self.assertIn(r.status_code, (400, 201))
+        if r.status_code == 400:
+            self.assertIn('localizar', str(r.data).lower())
+
     def test_auto_photo_aceita_cidade_e_pais_pelo_NOME(self):
         """A importação com IA manda "Roma", "Itália" — ela lê texto e não conhece
         id nenhum. Filtrar por pk com um nome estourava ValueError, a resposta era

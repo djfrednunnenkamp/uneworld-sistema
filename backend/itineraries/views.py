@@ -1969,11 +1969,22 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     # A leitura aninhada (map_points) e o published_data vêm do serializer.
     @staticmethod
     def _parse_latlng(data):
-        """Valida latitude/longitude do corpo → (lat, lng) ou levanta ValueError."""
+        """Valida latitude/longitude do corpo → (lat, lng) ou levanta ValueError.
+
+        (0, 0) é a "Null Island", no golfo da Guiné: nenhum roteiro põe ponto
+        ali, e é justamente o que chega quando o campo veio vazio e alguém o
+        converteu para número pelo caminho (`Number(null)` é 0). Quando o corpo
+        traz uma CIDADE junto, o zero é recusado aqui para o servidor descobrir
+        onde a cidade fica — foi o que fez cidades sem coordenada no catálogo
+        (Toronto, Ontário) nascerem no meio do Atlântico. Sem cidade no corpo, o
+        zero passa: quem marcou o ponto à mão no mapa mandou o que quis.
+        """
         lat = float(data.get('latitude'))
         lng = float(data.get('longitude'))
         if not (-90 <= lat <= 90 and -180 <= lng <= 180):
             raise ValueError('range')
+        if lat == 0 and lng == 0 and data.get('city'):
+            raise ValueError('null island')
         return lat, lng
 
     @action(detail=True, methods=['post'], url_path='map-points')
