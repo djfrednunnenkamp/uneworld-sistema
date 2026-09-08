@@ -96,3 +96,69 @@ class FotoPublicadaTest(TestCase):
         self.assertEqual([b['name'] for b in foto['buses']], ['Executivo 42'])
         self.assertEqual(len(foto['terrestre_departures']), 1)
         self.assertEqual([l['service_number'] for l in foto['terrestre_legs']], ['1042'])
+
+
+"""Segunda guarda: campo NOVO na foto dos valores precisa entrar no diff do front.
+
+O diff que decide o selo mora no outro repositório (Uni_Front,
+`utils/alteracoesDoRoteiro.js`), então nenhum teste daqui consegue conferir se
+ele foi atualizado. O que este teste consegue fazer — e é o que importa — é
+AVISAR na hora: acrescentar um campo gravável num destes serializers quebra
+aqui, com a instrução de acrescentar também lá. Sem isso, o campo novo entra na
+foto, o front não o compara, e mexer nele passa a APAGAR o selo em vez de
+acendê-lo (foi assim com metade do item de custo e da configuração do cálculo).
+"""
+
+CAMPOS_NA_FOTO = {
+    'ItineraryPricingConfigSerializer': {
+        'base_pax', 'min_pax', 'max_pax', 'free_pax', 'free_mode', 'rounding_mode',
+        'rounding_value', 'margin_mode', 'margin_percent', 'final_fee_percent',
+        'min_margin_percent', 'notes', 'price_overrides', 'contract_accommodations',
+        'reserva_online_percent', 'pagamento_imediato_percent', 'reserva_operadora_percent',
+        'reservation_deadline_hours',
+        # `reservation_defaults` é só leitura (o resumo do que vale hoje) — o
+        # diff do front o mostra, mas ninguém grava nele.
+    },
+    'ItineraryCostItemSerializer': {
+        'itinerary', 'description', 'category', 'supplier', 'cost_type', 'currency',
+        'unit_value', 'exchange_rate', 'quantity', 'basis', 'occupancy', 'nights',
+        'rateio_rule', 'rateio_qty', 'flight_departure', 'terrestre_departure',
+        'accommodation_type', 'accommodation_capacity', 'is_fee', 'fee_capacities',
+        'optional_id', 'optional_label', 'ship_cabin', 'flight_segment', 'flight_class',
+        'tax_kind', 'tax_value', 'tax_name', 'payment_method', 'due_date',
+        'payment_schedule', 'included_in_price', 'is_active', 'order', 'notes',
+    },
+    'ItineraryInventoryBlockSerializer': {
+        'itinerary', 'kind', 'quantity', 'terrestre_company', 'accommodations', 'bus_map',
+        'ship_cabin', 'airline', 'flight_class', 'notes', 'order', 'is_active',
+    },
+    'ItineraryBusSerializer': {
+        'itinerary', 'bus_map', 'name', 'departure_city', 'return_city', 'notes', 'order',
+    },
+    'ItineraryBoatSerializer': {
+        'kind', 'itinerary', 'config_boat', 'config_boat_linked', 'name', 'website',
+        'check_in', 'check_out', 'order',
+    },
+    'ItineraryHotelSerializer': {
+        'itinerary', 'config_hotel', 'config_hotel_linked', 'stars', 'name', 'city',
+        'check_in', 'check_out', 'address', 'phone', 'website', 'notes', 'order',
+    },
+}
+
+
+class CampoNovoAvisaODiffTest(TestCase):
+    def test_campos_gravaveis_continuam_os_mesmos(self):
+        from itineraries import serializers as s
+        problemas = []
+        for nome, esperados in CAMPOS_NA_FOTO.items():
+            atuais = {n for n, f in getattr(s, nome)().fields.items() if not f.read_only}
+            novos, sumidos = sorted(atuais - esperados), sorted(esperados - atuais)
+            if novos:
+                problemas.append(f'{nome}: campo(s) novo(s) {novos}')
+            if sumidos:
+                problemas.append(f'{nome}: campo(s) que sumiram {sumidos}')
+        self.assertEqual(problemas, [],
+                         'A foto dos valores mudou. Acrescente o campo no diff do front '
+                         '(Uni_Front/src/utils/alteracoesDoRoteiro.js — COST_FIELDS, CFG_FIELDS, '
+                         'BUS_FIELDS, BOAT_FIELDS, HOTEL_FIELDS ou blockFieldDiffs) e atualize '
+                         'CAMPOS_NA_FOTO aqui: ' + '; '.join(problemas))
