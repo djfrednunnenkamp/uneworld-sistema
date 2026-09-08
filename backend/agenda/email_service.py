@@ -118,6 +118,15 @@ def _send(to, subject, html, email_type='other'):
     resend_ok  = bool(resend_key) and not resend_key.startswith('re_sua_chave')
     smtp_ok    = bool(getattr(settings, 'EMAIL_HOST', ''))
 
+    # TESTE NUNCA SAI DO PRÉDIO — a mesma trava do outro serviço de e-mail
+    # (users_api/email_service.py): o runner do Django não intercepta o Resend,
+    # que é chamado por HTTP, então rodar a suíte mandava e-mail de verdade.
+    if getattr(settings, 'TESTING', False):
+        logger.debug('E-mail NÃO enviado (suíte de testes): %s → %s', subject, masked)
+        EmailLog.objects.create(to=to_str, subject=f'[TESTE, não enviado] {subject}'[:255],
+                                email_type=email_type, html_body=html_preview, success=True)
+        return True
+
     if resend_ok:
         return _send_via_resend(to_list, to_str, subject, html, html_preview, email_type, masked)
     if smtp_ok:

@@ -41,6 +41,20 @@ def _send(to: str, subject: str, html: str, email_type: str = 'other') -> bool:
     resend_ok  = bool(resend_key) and not resend_key.startswith('re_sua_chave')
     smtp_ok    = bool(getattr(settings, 'EMAIL_HOST', ''))
 
+    # TESTE NUNCA SAI DO PRÉDIO. O runner do Django troca o backend de e-mail
+    # DELE por um de memória, mas o Resend é chamado por HTTP e passava direto:
+    # rodar a suíte com a chave de produção no .env mandava convite de verdade
+    # para os endereços dos testes — e alguns existem (operacional02@ é o e-mail
+    # de um cargo real, usado no teste do "e-mail que pertence à vaga"). Aqui o
+    # envio é simulado e registrado, como quando não há chave nenhuma.
+    if getattr(settings, 'TESTING', False):
+        logger.debug('E-mail NÃO enviado (suíte de testes): %s → %s', subject, masked)
+        # O assunto diz que foi simulado: o campo `status` só aceita os estados
+        # do envio de verdade (10 caracteres, lista fechada).
+        EmailLog.objects.create(to=to, subject=f'[TESTE, não enviado] {subject}'[:255],
+                                email_type=email_type, html_body=html_preview, success=True)
+        return True
+
     if resend_ok:
         return _send_via_resend(to, subject, html, html_preview, email_type, masked)
     if smtp_ok:

@@ -83,9 +83,22 @@ def _format_graphql_errors(errors):
 
 
 def _graphql(query, variables, upload=None, token=None):
-    """Executa uma operação GraphQL. Quando há arquivo, usa o protocolo
-    graphql-multipart-request (operations + map + arquivo). `token` permite
-    autenticar como OUTRA conta (ex.: assinar automaticamente pelo CEO)."""
+    """Toda conversa com a Autentique passa por aqui — inclusive criar documento,
+    que dispara e-mail/WhatsApp para os signatários e consome cota do plano.
+
+    Quando há arquivo, usa o protocolo graphql-multipart-request (operations +
+    map + arquivo). `token` permite autenticar como OUTRA conta (ex.: assinar
+    automaticamente pelo CEO).
+
+    Na suíte de testes isso NÃO pode acontecer: o token do `.env` é o de
+    verdade, e o runner do Django não intercepta chamada HTTP (foi assim que os
+    testes mandaram convite de e-mail real por meses). Aqui a chamada falha alto,
+    para o teste que dependia dela aparecer em vez de cobrar do serviço."""
+    if getattr(settings, 'TESTING', False):
+        raise AutentiqueError(
+            'Chamada à Autentique bloqueada na suíte de testes. '
+            'Simule o serviço (unittest.mock.patch) em vez de falar com a API de verdade.')
+
     headers = {'Authorization': f'Bearer {token or _token()}'}
     try:
         if upload is not None:
