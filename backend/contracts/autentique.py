@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 from django.conf import settings
+from core.testing import em_teste
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ def _graphql(query, variables, upload=None, token=None):
     verdade, e o runner do Django não intercepta chamada HTTP (foi assim que os
     testes mandaram convite de e-mail real por meses). Aqui a chamada falha alto,
     para o teste que dependia dela aparecer em vez de cobrar do serviço."""
-    if getattr(settings, 'TESTING', False):
+    if em_teste():
         raise AutentiqueError(
             'Chamada à Autentique bloqueada na suíte de testes. '
             'Simule o serviço (unittest.mock.patch) em vez de falar com a API de verdade.')

@@ -5,6 +5,7 @@ import re
 
 import resend
 from django.conf import settings
+from core.testing import em_teste
 
 from agenda._logo import LOGO_CID, LOGO_B64_CONTENT, get_logo_src
 from core.logutils import mask_email
@@ -47,7 +48,7 @@ def _send(to: str, subject: str, html: str, email_type: str = 'other') -> bool:
     # para os endereços dos testes — e alguns existem (operacional02@ é o e-mail
     # de um cargo real, usado no teste do "e-mail que pertence à vaga"). Aqui o
     # envio é simulado e registrado, como quando não há chave nenhuma.
-    if getattr(settings, 'TESTING', False):
+    if em_teste():
         logger.debug('E-mail NÃO enviado (suíte de testes): %s → %s', subject, masked)
         # O assunto diz que foi simulado: o campo `status` só aceita os estados
         # do envio de verdade (10 caracteres, lista fechada).
@@ -66,6 +67,10 @@ def _send(to: str, subject: str, html: str, email_type: str = 'other') -> bool:
 
 
 def _send_via_resend(to, subject, html, html_preview, email_type, masked):
+    # Trava de segurança no PRÓPRIO ponto de saída: quem chamar esta função
+    # direto (um teste, um script) não escapa da regra de cima.
+    if em_teste():
+        raise RuntimeError('Envio de e-mail bloqueado: a suíte de testes não fala com o serviço de verdade.')
     from agenda.models import EmailLog
     resend.api_key = settings.RESEND_API_KEY
     _, use_cid = get_logo_src()
@@ -96,6 +101,10 @@ def _send_via_resend(to, subject, html, html_preview, email_type, masked):
 def _send_via_smtp(to, subject, html, html_preview, email_type, masked):
     """Fallback SMTP (Django). Sem rastreamento por webhook (EmailLog sem resend_id).
     Se o logo usa CID, anexa a imagem inline (multipart/related)."""
+    # Trava de segurança no PRÓPRIO ponto de saída: quem chamar esta função
+    # direto (um teste, um script) não escapa da regra de cima.
+    if em_teste():
+        raise RuntimeError('Envio de e-mail bloqueado: a suíte de testes não fala com o serviço de verdade.')
     import base64
     from email.mime.image import MIMEImage
     from django.core.mail import EmailMultiAlternatives

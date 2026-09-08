@@ -22,8 +22,16 @@ from users_api.models import UserPermissions
 
 
 class EnvioBloqueadoNoTesteTest(TestCase):
-    def test_a_bandeira_de_teste_esta_ligada_aqui(self):
-        self.assertTrue(settings.TESTING, 'settings.TESTING tem que ser True rodando a suíte')
+    def test_o_sistema_sabe_que_esta_em_teste_mesmo_lancado_de_outro_jeito(self):
+        """`settings.TESTING` olha o `argv` e serve para o caso comum; a resposta
+        que vale é a de `em_teste()`, que olha o AMBIENTE (o banco de teste e o
+        outbox montado pelo runner). Foi por confiar só no argv que a primeira
+        versão desta trava deixou 49 e-mails saírem numa execução lançada por um
+        script."""
+        from core.testing import em_teste
+        self.assertTrue(em_teste())
+        with patch.object(settings, 'TESTING', False):
+            self.assertTrue(em_teste(), 'sem o argv, o ambiente ainda tem que denunciar o teste')
 
     def test_nenhum_e_mail_sai_pelo_resend_durante_os_testes(self):
         with patch('users_api.email_service._send_via_resend') as resend, \
@@ -78,3 +86,46 @@ class ServicoExternoBloqueadoTest(TestCase):
         self.assertTrue(ok)
         resend.assert_not_called()
         smtp.assert_not_called()
+
+
+class SandboxFilhoTambemSabeTest(TestCase):
+    """O sandbox dos scripts de câmbio nasce em outro PROCESSO (`spawn`): lá não
+    existe o ambiente de teste do Django, e a trava do processo pai não alcança.
+    Um script que buscasse cotação sairia para a internet de dentro da suíte."""
+
+    def test_o_carimbo_de_teste_vale_no_processo_filho(self):
+        import os
+        from core.testing import em_teste, VARIAVEL_DE_TESTE
+        from django.conf import settings as cfg
+        from django.core import mail
+
+        # Simula o filho: sem argv de teste, sem outbox, sem banco de teste e sem
+        # o carimbo (que outro teste desta suíte pode ter deixado no ambiente).
+        outbox = getattr(mail, 'outbox', None)
+        carimbo = os.environ.pop(VARIAVEL_DE_TESTE, None)
+        try:
+            if outbox is not None:
+                del mail.outbox
+            with patch.object(cfg, 'TESTING', False), \
+                 patch('django.db.connection.settings_dict', {'NAME': '/var/lib/db.sqlite3'}):
+                self.assertFalse(em_teste(), 'sem nenhum sinal, o filho não teria como saber')
+                os.environ[VARIAVEL_DE_TESTE] = '1'
+                try:
+                    self.assertTrue(em_teste(), 'com o carimbo, o filho sabe que está em teste')
+                finally:
+                    os.environ.pop(VARIAVEL_DE_TESTE, None)
+        finally:
+            if outbox is not None:
+                mail.outbox = outbox
+            if carimbo is not None:
+                os.environ[VARIAVEL_DE_TESTE] = carimbo
+
+    def test_o_sandbox_carimba_o_ambiente_antes_de_criar_o_filho(self):
+        import os
+        from core.testing import VARIAVEL_DE_TESTE
+        from config_api.exchange_runner import run_script
+        os.environ.pop(VARIAVEL_DE_TESTE, None)
+        ok, payload, _ = run_script('result = 5.55')
+        self.assertTrue(ok, payload)
+        self.assertEqual(os.environ.get(VARIAVEL_DE_TESTE), '1',
+                         'o sandbox tem que carimbar o ambiente antes de abrir o processo filho')
