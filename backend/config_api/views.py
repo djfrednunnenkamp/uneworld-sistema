@@ -26,7 +26,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
-                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, AIConnector,
+                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, PaymentSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
 from users_api.permissions import RequirePermission
@@ -1623,9 +1623,9 @@ class PaymentPlanSerializer(serializers.ModelSerializer):
         model = ConfigPaymentPlan
         fields = ['id', 'name', 'a_vista', 'a_vista_discount_mode', 'a_vista_discount_value',
                   'has_down_payment', 'down_payment_mode', 'down_payment_value',
-                  'down_payment_method', 'down_payment_methods', 'down_payment_rounding',
+                  'down_payment_method', 'down_payment_methods',
                   'installments_count', 'payment_method', 'payment_methods',
-                  'installment_rounding', 'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite']
+                  'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite']
 
     def validate_payment_methods(self, v):
         return self._formas(v)
@@ -1976,7 +1976,13 @@ class CitySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigCity
-        fields = ['id', 'name', 'state_name', 'country_name', 'continent_name', 'country', 'continent',
+        # `aliases` sai junto: é o nome em português da cidade que o catálogo
+        # guarda no nome internacional ("Rome" tem "roma", "Munich" tem
+        # "munique"). Quem casa a cidade do lado do navegador — a importação com
+        # IA — precisa dele para saber que "Viena" É "Vienna"; sem isso, a busca
+        # (que é por pedaço) devolvia vilarejos de nome parecido e a escolha
+        # ficava entre errar ou desistir.
+        fields = ['id', 'name', 'aliases', 'state_name', 'country_name', 'continent_name', 'country', 'continent',
                   'latitude', 'longitude']
 
 
@@ -2818,6 +2824,31 @@ def system_settings(request):
                                          'text_font_family', 'text_font_size', 'text_align',
                                          'text_line_height', 'text_color', 'text_highlight')}
     return Response(data)
+
+
+# ── Configurações de pagamento (arredondamento padrão dos roteiros) ─────────
+
+class PaymentSettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = PaymentSettings
+        fields = ['down_payment_rounding', 'installment_rounding']
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def payment_settings(request):
+    """O arredondamento PADRÃO dos roteiros. Todo mundo lê (o roteiro precisa
+    dele para mostrar o que está herdando); só a operadora muda."""
+    u = request.user
+    obj = PaymentSettings.get()
+    if request.method == 'PATCH':
+        if not bool(u and (u.is_staff or u.is_superuser)):
+            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+        ser = PaymentSettingsSerializer(obj, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        return Response(ser.data)
+    return Response(PaymentSettingsSerializer(obj).data)
 
 
 # ── Configurações de reserva (percentuais) ──────────────────────────────────
