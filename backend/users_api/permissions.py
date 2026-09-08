@@ -192,6 +192,11 @@ PERMISSION_FIELDS = [
     'users_view_logs',
     'users_storage_view',
     'users_storage_limit',
+    # Arquivos de outra pessoa (o Drive dela, aberto pelo painel de Usuários)
+    'users_files_view',
+    'users_files_share',
+    'users_files_delete',
+    'users_files_bulk_delete',
     'log_page_views',
     # Configurações — acesso global
     'settings_view',
@@ -276,6 +281,7 @@ STAFF_PERMISSION_FIELDS = [
     # Usuários
     'users_view', 'users_edit', 'users_block', 'users_delete', 'users_manage_permissions', 'users_set_password',
     'users_storage_view', 'users_storage_limit',
+    'users_files_view', 'users_files_share', 'users_files_delete', 'users_files_bulk_delete',
     # Configurações
     'settings_view', 'settings_csv_import', 'settings_csv_export',
     'settings_professions', 'settings_languages', 'settings_countries',

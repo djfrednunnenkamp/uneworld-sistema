@@ -327,6 +327,18 @@ class UserPermissions(models.Model):
     users_storage_view       = models.BooleanField(default=False)   # ver o uso de armazenamento (Meus Documentos) de um usuário
     users_storage_limit      = models.BooleanField(default=False)   # definir/limpar o limite de armazenamento de um usuário
 
+    # ── Arquivos de OUTRA pessoa (Meus Documentos de um usuário) ──────────────
+    # Entrar no Drive de alguém é ler documento privado: contrato, foto de
+    # passaporte, o que a pessoa guardou achando que só ela veria. Por isso não
+    # basta administrar usuários — é permissão PRÓPRIA, desligada por padrão, e
+    # cada abertura fica no log. As três abaixo são degraus separados: ver não é
+    # compartilhar, compartilhar não é excluir, e excluir UM não é varrer a
+    # pasta inteira de uma vez.
+    users_files_view         = models.BooleanField(default=False)   # abrir e baixar os arquivos de um usuário
+    users_files_share        = models.BooleanField(default=False)   # compartilhar os arquivos de um usuário com outras pessoas
+    users_files_delete       = models.BooleanField(default=False)   # excluir um arquivo de um usuário (vai p/ a lixeira dele)
+    users_files_bulk_delete  = models.BooleanField(default=False)   # excluir VÁRIOS de uma vez (seleção em massa)
+
     # Limite de armazenamento do Drive (Meus Documentos), em bytes. null = ilimitado.
     storage_limit_bytes      = models.PositiveBigIntegerField('Limite de armazenamento (bytes)', null=True, blank=True)
 
