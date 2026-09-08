@@ -332,6 +332,12 @@ def serialize_value(value):
         return value.isoformat()
     if isinstance(value, bool):
         return 'Sim' if value else 'Não'
+    # LISTA (campo JSON com vários valores, ex.: os estados de um cargo por
+    # região). Quem lê o log quer "RS, SC" — não "['RS', 'SC']", que é como o
+    # Python escreve para o Python. Vazia vira travessão, que é como as telas
+    # dizem "nada".
+    if isinstance(value, (list, tuple)):
+        return ', '.join(str(v) for v in value) if value else '—'
     return str(value)
 
 

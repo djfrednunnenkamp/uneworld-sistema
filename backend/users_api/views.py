@@ -65,6 +65,27 @@ def _data_de_aniversario(valor):
         return None, 'Data de aniversário inválida. Use o formato AAAA-MM-DD.'
 
 
+def _estados_do_cargo(job_role_id, valor):
+    """OS ESTADOS DESTA PESSOA — e quando eles valem.
+
+    Estado só faz sentido em cargo POR REGIÃO (ConfigJobRole.por_regiao): o
+    promotor é promotor DO RS E DE SC; o CEO é CEO e ponto. Por isso a lista é
+    calculada a partir do cargo FINAL, e não simplesmente aceita: trocar de
+    "Promotor" para "Gerência" apaga os estados sozinho, em vez de deixar para
+    trás uma informação que a tela não mostra mais e ninguém lembra de limpar.
+
+    `core.estados.limpar_estados` cuida do resto: ignora o que não é sigla, tira
+    repetidos e devolve sempre na mesma ordem.
+    """
+    from config_api.models import ConfigJobRole
+    from core.estados import limpar_estados
+    if not job_role_id:
+        return []
+    if not ConfigJobRole.objects.filter(id=job_role_id, por_regiao=True).exists():
+        return []
+    return limpar_estados(valor)
+
+
 def _valid_job_role_id(v):
     """Normaliza o cargo recebido: só aceita um id de ConfigJobRole existente; senão
     None (limpa o cargo). Import local para evitar ciclo config_api ↔ users_api."""
@@ -197,7 +218,8 @@ CAMPOS_DA_LISTA = (
     'permissions__phone', 'permissions__cpf', 'permissions__birth_date',
     'permissions__former_email', 'permissions__avatar',
     'permissions__is_seller', 'permissions__is_promoter',
-    'permissions__job_role__name', 'permissions__profile_id', 'permissions__profile__name',
+    'permissions__job_role__name', 'permissions__job_role_states',
+    'permissions__profile_id', 'permissions__profile__name',
     'permissions__is_deleted', 'permissions__deleted_at', 'permissions__updated_at',
 )
 
@@ -290,6 +312,9 @@ def linhas_da_listagem(users, seletor=False):
             'is_seller':     bool(r['permissions__is_seller']),
             'is_promoter':   bool(r['permissions__is_promoter']),
             'job_role_name': r['permissions__job_role__name'],
+            # A coluna "Cargo" mostra "Promotor · RS, SC": sem os estados, dois
+            # promotores de regiões diferentes ficam idênticos na lista.
+            'job_role_states': list(r['permissions__job_role_states'] or []),
             # A senha só é lida para responder "esta conta já tem senha?" — o
             # hash não entra na resposta.
             'has_account':   is_password_usable(r['password'] or ''),
@@ -353,6 +378,10 @@ def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
         'seller_commission_percent': perms.seller_commission_percent,
         'job_role':      perms.job_role_id,
         'job_role_name': perms.job_role.name if perms.job_role_id else None,
+        # Os estados da pessoa quando o cargo é por região (['RS', 'SC']), e a
+        # marca do cargo — é ela que faz a tela pedir (ou não) os estados.
+        'job_role_states': list(perms.job_role_states or []),
+        'job_role_por_regiao': bool(perms.job_role.por_regiao) if perms.job_role_id else False,
         'show_on_site':  perms.show_on_site,
         'avatar_url':   perms.avatar.url if perms.avatar else None,
         'avatar_original_url': perms.avatar_original.url if perms.avatar_original else None,
@@ -832,7 +861,8 @@ def user_create(request):
     perms_cpf.save(update_fields=['cpf'])
 
     if ('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data
-            or 'seller_commission_percent' in data or 'job_role' in data or 'show_on_site' in data):
+            or 'seller_commission_percent' in data or 'job_role' in data
+            or 'job_role_states' in data or 'show_on_site' in data):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
@@ -850,6 +880,10 @@ def user_create(request):
             fields.append('seller_commission_percent')
         if 'job_role' in data:
             perms.job_role_id = _valid_job_role_id(data.get('job_role')); fields.append('job_role')
+        if 'job_role' in data or 'job_role_states' in data:
+            bruto = data.get('job_role_states', perms.job_role_states)
+            perms.job_role_states = _estados_do_cargo(perms.job_role_id, bruto)
+            fields.append('job_role_states')
         if 'show_on_site' in data:
             perms.show_on_site = bool(data.get('show_on_site')); fields.append('show_on_site')
         perms.save(update_fields=fields)
@@ -1011,6 +1045,7 @@ def user_update(request, pk):
     else:
         get_user_permissions(user).save()
     if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
+            or 'job_role_states' in data
             or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
             or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
@@ -1033,6 +1068,10 @@ def user_update(request, pk):
             fields.append('seller_commission_percent')
         if 'job_role' in data:
             perms.job_role_id = _valid_job_role_id(data.get('job_role')); fields.append('job_role')
+        if 'job_role' in data or 'job_role_states' in data:
+            bruto = data.get('job_role_states', perms.job_role_states)
+            perms.job_role_states = _estados_do_cargo(perms.job_role_id, bruto)
+            fields.append('job_role_states')
         if 'show_on_site' in data:
             perms.show_on_site = bool(data.get('show_on_site')); fields.append('show_on_site')
         if 'lock_photo' in data:

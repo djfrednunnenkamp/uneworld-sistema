@@ -41,6 +41,12 @@ class ConfigJobRole(models.Model):
     """Cargo/função da pessoa na operadora (ex.: CEO, Gerência, Vendas). Cadastrado
     nas Configurações e escolhido no perfil de cada usuário."""
     name = models.CharField('Nome', max_length=100, unique=True)
+    # Alguns cargos são POR REGIÃO: o promotor não é "promotor" e pronto, ele é
+    # promotor DO RIO GRANDE DO SUL E DE SANTA CATARINA. Marcado aqui, o cadastro
+    # do usuário passa a pedir os estados daquela pessoa (UserPermissions.
+    # job_role_states). A maioria dos cargos não é assim — por isso é uma marca
+    # no cargo, e não um campo que aparece para todo mundo.
+    por_regiao = models.BooleanField('Por região (escolher estados no usuário)', default=False)
 
     class Meta:
         ordering = ['name']

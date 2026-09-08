@@ -63,6 +63,12 @@ class UserPermissions(models.Model):
     # Cargo/função na operadora (CEO, Gerência, Vendas…) — catálogo em Configurações › Cargos.
     job_role = models.ForeignKey('config_api.ConfigJobRole', on_delete=models.SET_NULL,
                                  null=True, blank=True, related_name='users', verbose_name='Cargo')
+    # Os ESTADOS desta pessoa, quando o cargo dela é por região (ConfigJobRole.
+    # por_regiao). Lista de siglas — ['RS', 'SC'] —, sempre na ordem oficial
+    # (core/estados.py). Vazia para os cargos que não são por região, e limpa
+    # sozinha quando o cargo muda para um que não é.
+    job_role_states = models.JSONField('Estados do cargo', default=list, blank=True)
+
     # Exibir esta pessoa na página pública "equipe" do site (flag; o resto vem depois).
     show_on_site = models.BooleanField('Mostrar no site', default=False)
     # Foto de perfil. Sempre revalidada e re-encodada como JPEG no upload (seguro).
