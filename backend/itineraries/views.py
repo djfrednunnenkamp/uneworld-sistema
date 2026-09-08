@@ -893,7 +893,11 @@ class ItineraryFieldTemplateViewSet(viewsets.ModelViewSet):
 
 def _payment_plan_snapshot(p):
     """Copia um Modelo de pagamento global (ConfigPaymentPlan) para o formato de
-    item usado em Itinerary.payment_plans (JSON). Decimais viram float p/ o JSON."""
+    item usado em Itinerary.payment_plans (JSON). Decimais viram float p/ o JSON.
+
+    O ARREDONDAMENTO não vem daqui: ele é do roteiro (Itinerary.down_payment_rounding/
+    installment_rounding, padrão em Configurações › Modelos de pagamento) e o
+    serializer do roteiro carimba o valor efetivo em cima de cada modelo."""
     def _f(v):
         return float(v) if v is not None else 0
     return {
@@ -908,11 +912,9 @@ def _payment_plan_snapshot(p):
         'down_payment_value': _f(p.down_payment_value),
         'down_payment_method': p.down_payment_method or '',
         'down_payment_methods': list(p.down_payment_methods or []),
-        'down_payment_rounding': _f(p.down_payment_rounding),
         'installments_count': p.installments_count,
         'payment_method': p.payment_method or '',
         'payment_methods': list(p.payment_methods or []),
-        'installment_rounding': _f(p.installment_rounding),
         'interest_tiers': p.interest_tiers or [],
         'first_due_days': p.first_due_days,
         'interval_days': p.interval_days,
@@ -1967,11 +1969,22 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     # A leitura aninhada (map_points) e o published_data vêm do serializer.
     @staticmethod
     def _parse_latlng(data):
-        """Valida latitude/longitude do corpo → (lat, lng) ou levanta ValueError."""
+        """Valida latitude/longitude do corpo → (lat, lng) ou levanta ValueError.
+
+        (0, 0) é a "Null Island", no golfo da Guiné: nenhum roteiro põe ponto
+        ali, e é justamente o que chega quando o campo veio vazio e alguém o
+        converteu para número pelo caminho (`Number(null)` é 0). Quando o corpo
+        traz uma CIDADE junto, o zero é recusado aqui para o servidor descobrir
+        onde a cidade fica — foi o que fez cidades sem coordenada no catálogo
+        (Toronto, Ontário) nascerem no meio do Atlântico. Sem cidade no corpo, o
+        zero passa: quem marcou o ponto à mão no mapa mandou o que quis.
+        """
         lat = float(data.get('latitude'))
         lng = float(data.get('longitude'))
         if not (-90 <= lat <= 90 and -180 <= lng <= 180):
             raise ValueError('range')
+        if lat == 0 and lng == 0 and data.get('city'):
+            raise ValueError('null island')
         return lat, lng
 
     @action(detail=True, methods=['post'], url_path='map-points')
@@ -2126,13 +2139,28 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         # ── Cidade e país do ponto ──
-        city = ConfigCity.objects.filter(pk=request.data.get('city')).first() if request.data.get('city') else None
+        # `city`/`country` chegam como ID (ponto criado a partir do catálogo) ou
+        # como NOME (a importação com IA manda "Roma", "Itália" — ela lê texto,
+        # não conhece id nenhum). Filtrar por `pk='Roma'` estourava ValueError e
+        # a resposta era 500: o ponto ficava sem a foto automática, calado,
+        # porque quem chama engole o erro para não travar a importação.
+        def _cidade_ou_pais(modelo, valor, **extra):
+            texto = str(valor or '').strip()
+            if not texto:
+                return None
+            qs = modelo.objects.filter(**extra) if extra else modelo.objects.all()
+            if texto.isdigit():
+                return qs.filter(pk=int(texto)).first()
+            return qs.filter(name_ascii=normalize_text(texto)).first()
+
+        city = _cidade_ou_pais(ConfigCity, request.data.get('city'))
         nome = (request.data.get('name') or pt.title or '').strip()
         if city is None and nome:
-            # Sem id, tenta pelo nome (sem acento) — é o caso do ponto criado à mão.
-            city = (ConfigCity.objects.filter(name_ascii=normalize_text(nome))
-                    .select_related('state__country').first())
-        country = ConfigCountry.objects.filter(pk=request.data.get('country')).first() if request.data.get('country') else None
+            # Sem cidade, tenta pelo nome do ponto — é o caso do ponto criado à mão.
+            city = ConfigCity.objects.filter(name_ascii=normalize_text(nome)).first()
+        if city is not None:
+            city = ConfigCity.objects.select_related('state__country').filter(pk=city.pk).first()
+        country = _cidade_ou_pais(ConfigCountry, request.data.get('country'))
         if country is None and city is not None:
             country = getattr(getattr(city, 'state', None), 'country', None)
 

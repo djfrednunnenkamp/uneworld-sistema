@@ -169,7 +169,7 @@ class ConfigPaymentPlan(models.Model):
     DOWN_PAYMENT_MODE_CHOICES = [('percent', '% do total'), ('valor', 'Valor em R$')]
     name                 = models.CharField('Nome', max_length=120)
     # À vista: pagamento único do total (ignora entrada/parcelas). O passo de
-    # arredondamento do valor à vista reaproveita installment_rounding.
+    # arredondamento do valor à vista é o das parcelas, agora vindo do roteiro.
     a_vista              = models.BooleanField('À vista', default=False)
     # Desconto aplicado quando o pagamento é à vista (interpretado por a_vista_discount_mode:
     # 'percent' → % do total; 'valor' → R$). 0 = sem desconto.
@@ -189,13 +189,15 @@ class ConfigPaymentPlan(models.Model):
     # continua lendo, sem saber que agora há uma lista.
     down_payment_method  = models.CharField('Forma de pagamento da entrada', max_length=100, blank=True)
     down_payment_methods = models.JSONField('Formas aceitas na entrada', default=list, blank=True)
-    # Passo de arredondamento (em R$) aplicado ao valor da entrada quando o modelo
-    # vira contrato. Ex.: 0.01 = centavos (2 casas), 1 = real inteiro, 10, 100…
+    # HERANÇA: o arredondamento saiu do modelo e virou do ROTEIRO (aba Pagamentos),
+    # com padrão em PaymentSettings. As duas colunas continuam aqui só para não
+    # apagar o passo de quem já usava; nada lê mais elas (a API não as expõe, e o
+    # serializer do roteiro carimba o valor efetivo em cima de cada modelo).
     down_payment_rounding = models.DecimalField('Arredondamento da entrada (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
     installments_count   = models.PositiveSmallIntegerField('Nº de parcelas', default=0)
     payment_method       = models.CharField('Forma de pagamento', max_length=100, blank=True)
     payment_methods      = models.JSONField('Formas aceitas nas parcelas', default=list, blank=True)
-    # Passo de arredondamento (em R$) aplicado ao valor de CADA parcela.
+    # Idem: herança, ninguém lê. Ver o comentário em down_payment_rounding.
     installment_rounding = models.DecimalField('Arredondamento das parcelas (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
     # Juros por FAIXA de nº de parcelas. Lista de {up_to, rate}: aplica `rate`% ao
     # valor financiado (parcelas) quando o nº de parcelas ≤ up_to (up_to nulo = "acima").
@@ -1012,6 +1014,39 @@ class SystemSettings(models.Model):
 
     def __str__(self):
         return 'Configurações do sistema'
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+class PaymentSettings(models.Model):
+    """Singleton do ARREDONDAMENTO padrão dos roteiros.
+
+    O arredondamento morava em cada modelo de pagamento (Configurações › Modelos
+    de pagamento): quem montava um roteiro herdava o passo de cada modelo, e
+    mudar o jeito de arredondar exigia abrir modelo por modelo. Ele é uma decisão
+    do ROTEIRO — "neste pacote as parcelas fecham em R$ 5" —, não do modelo.
+
+    Aqui fica o PADRÃO; cada roteiro herda daqui enquanto não mexer, e passa a
+    ter o seu no instante em que alguém mexe (Itinerary.*_rounding). Mudar o
+    padrão depois não mexe em roteiro que já tem o dele — a mesma regra dos
+    percentuais de reserva.
+
+    O arredondamento é de UM LADO só: ou a entrada, ou as parcelas. O outro
+    absorve a diferença, para o total contratado não mudar (utils/parcelamento).
+    """
+    # Passo em R$ (0.01 = centavos, ou seja, "sem arredondar").
+    down_payment_rounding = models.DecimalField('Arredondamento da entrada (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
+    installment_rounding  = models.DecimalField('Arredondamento das parcelas (R$)', max_digits=8, decimal_places=2, default=Decimal('0.01'))
+
+    class Meta:
+        verbose_name = 'Configurações de pagamento'
+        verbose_name_plural = 'Configurações de pagamento'
+
+    def __str__(self):
+        return 'Configurações de pagamento'
 
     @classmethod
     def get(cls):

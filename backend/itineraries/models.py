@@ -156,6 +156,15 @@ class Itinerary(models.Model):
     # com o contrato (que hoje lê um só). Cada item pode ser exclusivo do roteiro
     # ou ter vindo (cópia) de um Modelo global das Configurações.
     payment_plans  = models.JSONField('Modelos de pagamento do roteiro', default=list, blank=True)
+    # ARREDONDAMENTO deste roteiro (aba Pagamentos). null = herda o padrão de
+    # Configurações › Modelos de pagamento; com valor, o roteiro tem o SEU e
+    # mudar o padrão depois não mexe aqui — o mesmo vínculo do desconto à vista,
+    # que fica logo abaixo. Ele morava em cada modelo de pagamento: além de
+    # exigir abrir modelo por modelo para mudar, dois modelos do mesmo roteiro
+    # podiam discordar entre si. É de UM LADO só: ou a entrada, ou as parcelas —
+    # o outro absorve a diferença para o total contratado não mudar.
+    down_payment_rounding = models.DecimalField('Arredondamento da entrada (R$)', max_digits=8, decimal_places=2, null=True, blank=True)
+    installment_rounding  = models.DecimalField('Arredondamento das parcelas (R$)', max_digits=8, decimal_places=2, null=True, blank=True)
 
     # Override das Opções de pagamento à vista SÓ para este roteiro. a_vista_discount_value
     # NULL = não configurado → usa o padrão do sistema (SystemSettings). Preenchido = usa este.
