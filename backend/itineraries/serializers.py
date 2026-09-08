@@ -2,6 +2,8 @@ import re
 from django.db import transaction
 from rest_framework import serializers
 
+from core.serializers import DatasVaziasSaoNulas   # data vazia = sem data (regra única)
+
 from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
 from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
@@ -256,7 +258,7 @@ class ItineraryTerrestreDepartureSerializer(serializers.ModelSerializer):
         fields = ['id', 'itinerary', 'city', 'city_data', 'expected_pax', 'order']
 
 
-class ItineraryTerrestreLegSerializer(serializers.ModelSerializer):
+class ItineraryTerrestreLegSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     company_data     = TerrestreCompanyMiniSerializer(source='company', read_only=True)
     origin_data      = CityMiniSerializer(source='origin', read_only=True)
     destination_data = CityMiniSerializer(source='destination', read_only=True)
@@ -299,7 +301,7 @@ class ConfigHotelMiniSerializer(serializers.ModelSerializer):
         return out
 
 
-class ItineraryHotelSerializer(serializers.ModelSerializer):
+class ItineraryHotelSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     config_hotel_data = ConfigHotelMiniSerializer(source='config_hotel', read_only=True)
 
     class Meta:
@@ -337,7 +339,7 @@ class ConfigBoatMiniSerializer(serializers.ModelSerializer):
         return out
 
 
-class ItineraryBoatSerializer(serializers.ModelSerializer):
+class ItineraryBoatSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     config_boat_data = ConfigBoatMiniSerializer(source='config_boat', read_only=True)
 
     class Meta:
@@ -346,7 +348,7 @@ class ItineraryBoatSerializer(serializers.ModelSerializer):
                   'name', 'website', 'check_in', 'check_out', 'order']
 
 
-class ItineraryFlightSerializer(serializers.ModelSerializer):
+class ItineraryFlightSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     airline_data     = AirlineMiniSerializer(source='airline', read_only=True)
     origin_data      = AirportMiniSerializer(source='origin', read_only=True)
     destination_data = AirportMiniSerializer(source='destination', read_only=True)
@@ -376,7 +378,7 @@ class ContinentMiniSerializer(serializers.ModelSerializer):
         fields = ['id', 'name']
 
 
-class ItineraryImageSerializer(serializers.ModelSerializer):
+class ItineraryImageSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     """Imagem/vídeo da galeria do roteiro OU de um dia. O arquivo (image) é
     OBRIGATÓRIO. Usada na leitura aninhada e na action de upload (multipart).
     Geo: `city`/`country` graváveis; `*_data` e continente são leitura derivada."""
@@ -504,7 +506,7 @@ class ItineraryImageSerializer(serializers.ModelSerializer):
         return obj.error_message if obj.status == 'failed' else ''
 
 
-class VideoExportSerializer(serializers.ModelSerializer):
+class VideoExportSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     """Estado de UMA exportação avançada (progresso + link quando pronto)."""
     summary        = serializers.SerializerMethodField()
     download_url   = serializers.SerializerMethodField()
@@ -630,7 +632,7 @@ class ItineraryMapPointSerializer(serializers.ModelSerializer):
                   'color', 'icon', 'leg_style', 'leg_color', 'leg_icon', 'leg_label', 'order']
 
 
-class ItinerarySerializer(serializers.ModelSerializer):
+class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     category_name  = serializers.CharField(source='category.name', read_only=True, default=None)
     continent_name = serializers.CharField(source='continent.name', read_only=True, default=None)
     accommodation_lines = ItineraryAccommodationLineSerializer(many=True, required=False)
@@ -1008,7 +1010,7 @@ class ItinerarySerializer(serializers.ModelSerializer):
         return instance
 
 
-class ItineraryListSerializer(serializers.ModelSerializer):
+class ItineraryListSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     category_name         = serializers.CharField(source='category.name', read_only=True, default=None)
     continent_name        = serializers.CharField(source='continent.name', read_only=True, default=None)
     # Continentes/países do roteiro para os filtros da lista. Reúne o FK legado
@@ -1135,13 +1137,13 @@ class ItineraryPricingConfigSerializer(serializers.ModelSerializer):
         }
 
 
-class ItineraryCurrencyRateSerializer(serializers.ModelSerializer):
+class ItineraryCurrencyRateSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     class Meta:
         model = ItineraryCurrencyRate
         fields = ['id', 'itinerary', 'currency', 'rate', 'rate_date', 'source', 'locked', 'notes']
 
 
-class ItineraryCostItemSerializer(serializers.ModelSerializer):
+class ItineraryCostItemSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     # ATENÇÃO: item de custo NÃO tem bus_map — quem aponta para o mapa de ônibus
     # é o BLOQUEIO (ItineraryInventoryBlock, mais abaixo). Declarar o campo aqui
     # derruba TODO endpoint de custo com ImproperlyConfigured.
@@ -1222,7 +1224,7 @@ class ItineraryInventoryBlockSerializer(serializers.ModelSerializer):
         return [{'id': a.id, 'name': a.name, 'capacity': a.capacity} for a in obj.accommodations.all()]
 
 
-class ItineraryCostPaymentSerializer(serializers.ModelSerializer):
+class ItineraryCostPaymentSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     """Pagamento real de um item de custo (aba Valores › Custo real)."""
     class Meta:
         model = ItineraryCostPayment
