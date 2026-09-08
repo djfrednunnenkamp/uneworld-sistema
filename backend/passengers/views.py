@@ -552,7 +552,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
     def get_permissions(self):
         if self.action in ('preview', 'download'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('partial_update', 'destroy', 'conferir'):
+        if self.action in ('partial_update', 'destroy', 'conferir', 'girar'):
             return [RequirePermission('passengers_edit')()]
         if self.action == 'retrieve':
             # Ver UM documento é ver a ficha dele — a mesma porta da lista de
@@ -629,6 +629,72 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         log_event('update', model_name='PassengerDocument', model_label='Documento',
                   object_id=doc.id, object_repr=str(doc),
                   changes=mudancas, user=request.user)
+        return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def girar(self, request, pk=None):
+        """Endireita o documento: gira 90/180/270 e espelha.
+
+        Documento fotografado com celular chega deitado, de cabeça para baixo ou
+        espelhado (a câmera frontal inverte). Antes o único conserto era pedir a
+        foto de novo a um cliente que já tinha mandado a dele.
+
+        A correção é gravada NO ARQUIVO — quem abrir o documento depois vê a
+        versão certa, sem depender de um ângulo guardado à parte. O arquivo
+        antigo é apagado: guardar as duas versões seria guardar PII em dobro,
+        e a versão torta não serve para nada.
+        """
+        from core.rotacao import girar_arquivo, RotacaoInvalida
+        try:
+            doc = self.get_queryset().get(pk=pk)
+        except PassengerDocument.DoesNotExist:
+            raise Http404
+        graus = request.data.get('graus', 0)
+        espelho = (request.data.get('espelho') or '').strip()
+        try:
+            graus = int(graus or 0)
+        except (TypeError, ValueError):
+            return Response({'error': 'Giro inválido.'}, status=400)
+        if not graus and not espelho:
+            return Response({'error': 'Nada a fazer: informe o giro ou o espelho.'}, status=400)
+        try:
+            caminho = doc.file.path
+        except ValueError:
+            raise Http404
+        if not os.path.isfile(caminho):
+            raise Http404
+        with open(caminho, 'rb') as fh:
+            bruto = fh.read()
+        try:
+            novo = girar_arquivo(bruto, graus=graus, espelho=espelho)
+        except RotacaoInvalida as e:
+            return Response({'error': str(e)}, status=400)
+
+        from django.core.files.base import ContentFile
+        nome_antigo = doc.file.name
+        # Nome NOVO: o arquivo é servido por uma URL fixa (…/preview/), então
+        # sobrescrever no mesmo caminho deixaria caches (navegador, proxy, o
+        # cache de blobs do front) servindo a versão torta por tempo indefinido.
+        base = os.path.basename(nome_antigo)
+        doc.file.save(base, ContentFile(novo), save=False)
+        doc.file_size = len(novo)
+        doc.save(update_fields=['file', 'file_size'])
+        # O arquivo torto sai de cena (o `file` do modelo é ignorado no diff do
+        # log, então o evento é registrado à mão, com o que foi feito).
+        try:
+            antigo_caminho = os.path.join(os.path.dirname(caminho), os.path.basename(nome_antigo))
+            if os.path.isfile(antigo_caminho) and doc.file.name != nome_antigo:
+                os.remove(antigo_caminho)
+        except OSError:
+            pass
+        feito = ', '.join(filter(None, [
+            f'girado {graus}°' if graus else '',
+            f'espelhado na {espelho}' if espelho else '',
+        ]))
+        log_event('update', model_name='PassengerDocument', model_label='Documento',
+                  object_id=doc.id, object_repr=str(doc),
+                  changes={'Imagem': {'antes': 'como estava', 'depois': feito}},
+                  user=request.user)
         return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
 
     def destroy(self, request, pk=None):
