@@ -108,13 +108,10 @@ TRACKED_MODELS = {
     'ConfigFlightClass':    'Classe de voo',
     'ConfigListCategory':   'Categoria de lista',
     'ConfigItineraryCategory': 'Categoria de roteiro',
-    'ConfigItineraryType':  'Tipo de roteiro',
     'ConfigMaritimeCompany':'Companhia marítima',
     'ConfigTerrestreCompany':'Empresa terrestre',
     'ConfigCurrency':       'Moeda',
-    'ConfigKeyword':        'Palavra-chave',
     'ConfigInclusion':      'Item incluso',
-    'ConfigHighlight':      'Destaque',
     'ConfigSpecialDate':    'Data especial',
     'ConfigContinent':      'Continente',
     'ConfigPaymentMethod':  'Forma de pagamento',
@@ -182,6 +179,25 @@ TRACKED_MODELS = {
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
     'PaymentSettings':          'Arredondamento padrão dos pagamentos',
+    # ── Faltavam: linhas do negócio que ninguém via mudar ──────────────────
+    'ContactDepartment':        'Departamento (contatos)',
+    'ContactPerson':            'Contato',
+    'ContractInstallmentPayment': 'Recebimento de parcela',
+    'ContractOptional':         'Opcional do contrato',
+    'ItineraryBus':             'Ônibus do roteiro',
+    'ItineraryMapPoint':        'Ponto do mapa',
+    'ItineraryPricingConfig':   'Configuração do cálculo',
+    'ItineraryDocument':        'Documento do roteiro',
+    'ItineraryDocumentFolder':  'Pasta de documentos do roteiro',
+    'UserColorPalette':         'Paleta de cores',
+    'DocumentRequest':          'Pedido de documento ao passageiro',
+    'Reservation':              'Reserva',
+    'ReservationRoom':          'Quarto/cabine da reserva',
+    'SiteContent':              'Conteúdo do site',
+    'HomeContent':              'Página inicial do site',
+    'HomeDestinationCard':      'Card de destino (site)',
+    'Training':                 'Treinamento',
+    'VoucherList':              'Voucher da lista',
 }
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"
@@ -256,6 +272,12 @@ FIELD_LABELS = {
     'received_down_payment_brl': 'Entrada recebida (BRL)', 'received_installments_brl': 'Parcelas recebidas (BRL)',
     # Arredondamento: o padrão global (PaymentSettings) e o do roteiro que se
     # desgruda dele (Itinerary.*_rounding) usam os mesmos nomes de campo.
+    # Campos que existem em quase todo modelo e não têm verbose_name próprio —
+    # sem isto o log mostrava a coluna crua ("is_deleted", "pinned_position").
+    'is_deleted': 'Na lixeira', 'deleted_at': 'Apagado em', 'status': 'Situação',
+    'visibility': 'Visibilidade', 'linked': 'Vinculado', 'pinned_position': 'Posição fixada',
+    'is_active': 'Ativo', 'created_by': 'Criado por', 'owner': 'Dono', 'user': 'Usuário',
+    'is_published': 'Publicado',
     'down_payment_rounding': 'Arredondamento da entrada (R$)',
     'installment_rounding': 'Arredondamento das parcelas (R$)',
     'invoice_number': 'Nº da fatura', 'invoice_date': 'Data da fatura', 'observations': 'Observações',
@@ -276,7 +298,12 @@ FIELD_LABELS = {
     'info_not_included': 'O que não está incluso', 'info_optionals': 'Opcionais',
     'info_documents': 'Documentos necessários',
     'info_insurance': 'Seguro',
-    'info_extras': 'Extras',
+    'info_extras': 'Extras', 'info_lamina': 'Texto da lâmina',
+    'info_weather': 'Clima previsto', 'info_what_to_bring': 'O que levar',
+    'flight_notes': 'Observações dos voos', 'hotel_notes': 'Observações dos hotéis',
+    'accommodation_notes': 'Observações dos valores', 'terrestre_notes': 'Observações do terrestre',
+    'boat_notes': 'Observações do navio/trem', 'notes': 'Observações',
+    'subtitle': 'Subtítulo', 'nights_override': 'Noites (manual)',
     # Roteiro — hotéis / barcos / voos / imagens / documentos
     'check_in': 'Check-in', 'check_out': 'Check-out', 'address': 'Endereço', 'phone': 'Telefone',
     'config_hotel': 'Hotel (catálogo)', 'config_hotel_linked': 'Vínculo com catálogo',
@@ -289,12 +316,11 @@ FIELD_LABELS = {
     'flight_departure': 'Partida (aéreo)', 'terrestre_departure': 'Partida (terrestre)',
 }
 
-# Templates de campo do roteiro (vínculo vivo) — rótulos gerados p/ os 10 campos.
-for _k, _lbl in {'general': 'Informações gerais', 'included': 'Inclusos', 'not_included': 'Não inclusos',
-                 'optionals': 'Opcionais', 'tips': 'Dicas', 'documents': 'Documentos',
-                 'promo_rules': 'Regras da promoção', 'insurance': 'Seguro', 'values': 'Valores', 'extras': 'Extras'}.items():
-    FIELD_LABELS[f'info_{_k}_template'] = f'Template · {_lbl}'
-    FIELD_LABELS[f'info_{_k}_template_linked'] = f'Vínculo do template · {_lbl}'
+# Os campos de MODELO DE TEXTO do roteiro (`..._template` e `..._template_linked`)
+# ganham rótulo por REGRA, em `rotulo_do_campo` — a lista escrita à mão aqui tinha
+# envelhecido: nomeava campos que não existem mais ('tips', 'promo_rules') e não
+# conhecia os que nasceram depois (lâmina, clima, o que levar, e as observações de
+# cada aba), que apareciam no log como "info_weather_template_linked".
 
 
 def serialize_value(value):
@@ -323,17 +349,51 @@ def instance_has_file(instance):
     return False
 
 
+def rotulo_do_campo(model, nome):
+    """Como o campo se chama NO LOG.
+
+    A lista `FIELD_LABELS` manda (é ela que unifica nomes iguais entre modelos
+    diferentes). Faltando ali, vale o `verbose_name` que o próprio model já
+    declara — e quase todo campo do sistema declara, em português. Antes o log
+    caía direto no nome da COLUNA: quem lia o histórico de um recebimento via
+    "value_brl: 200 → 250" em vez de "Valor (BRL)". Sem fonte nenhuma, sobra o
+    nome cru, que ainda é melhor que esconder a mudança."""
+    if nome in FIELD_LABELS:
+        return FIELD_LABELS[nome]
+    # Modelo de texto: o rótulo sai do campo que ele preenche.
+    for sufixo, prefixo in (('_template_linked', 'Vínculo do modelo'), ('_template', 'Modelo de texto')):
+        if nome.endswith(sufixo):
+            return f'{prefixo} · {rotulo_do_campo(model, nome[: -len(sufixo)])}'
+    try:
+        f = model._meta.get_field(nome)
+        vn = str(getattr(f, 'verbose_name', '') or '')
+        if vn and vn != nome.replace('_', ' '):
+            return vn[:1].upper() + vn[1:]
+    except Exception:
+        pass
+    return nome
+
+
 def obj_to_dict(instance):
     result = {}
+    model = type(instance)
     for field in instance._meta.get_fields():
         if not hasattr(field, 'column'):
+            continue
+        # LISTAS (M2M) ficam de fora: o valor aqui é o gerenciador da relação, e
+        # o log escrevia a representação dele — "config_api.ConfigCity.None" — no
+        # lugar das cidades. Ler a lista de verdade custaria uma consulta por
+        # relação em TODA gravação de todo modelo rastreado; quem precisa
+        # registrar a lista faz isso de propósito, como o serializer do roteiro
+        # (que compara países, cidades, inclusos e agências no diff dele).
+        if getattr(field, 'many_to_many', False):
             continue
         name = field.name
         if name in SKIP_FIELDS:
             continue
         try:
             value = getattr(instance, name)
-            result[FIELD_LABELS.get(name, name)] = serialize_value(value)
+            result[rotulo_do_campo(model, name)] = serialize_value(value)
         except Exception:
             pass
     return result
@@ -383,7 +443,7 @@ def log_field_propagation(instances, new_values, *, model_name, model_label, act
         for field, new in new_values.items():
             old = getattr(inst, field, None)
             if old != new:
-                changes[FIELD_LABELS.get(field, field)] = {
+                changes[rotulo_do_campo(type(inst), field)] = {
                     'antes': serialize_value(old), 'depois': serialize_value(new)}
         if changes:
             log_event(action, model_name=model_name, model_label=model_label,
@@ -516,14 +576,14 @@ def log_save(sender, instance, created, **kwargs):
         # Soft-delete (lixeira) e restauração passam por save(), não por
         # delete() — sem isso, apareceriam no log como "Atualizado" em vez
         # de "Apagado"/"Restaurado", que é o que reflete a ação real.
-        if 'is_deleted' in changes:
+        if rotulo_do_campo(sender, 'is_deleted') in changes:
             # changes já vem serializado ('Sim'/'Não'), por isso lemos o valor
             # bruto direto da instância em vez do dict de changes.
             action = 'delete' if instance.is_deleted else 'restore'
         # Transições de etapa do contrato ganham ação própria no log, para deixar
         # explícito quando ele foi ENVIADO para assinatura e quando foi ASSINADO/
         # recebido — vale para física, digital e o retorno da Autentique (webhook).
-        elif sender.__name__ == 'Contract' and FIELD_LABELS['stage'] in changes:
+        elif sender.__name__ == 'Contract' and rotulo_do_campo(sender, 'stage') in changes:
             # 'revisao' só é alcançado ao concluir a assinatura (digital/física) → 'sign'.
             action = {'enviado': 'send', 'assinado': 'sign', 'revisao': 'sign', 'em_edicao': 'reopen',
                       'a_faturar': 'approve', 'faturado': 'invoice'}.get(instance.stage, 'update')

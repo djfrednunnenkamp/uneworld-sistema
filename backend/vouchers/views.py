@@ -459,9 +459,11 @@ class VoucherViewSet(viewsets.ViewSet):
         old_blocks = voucher.blocks
         new_blocks = None if raw is None else _sanitize_blocks(raw)
         voucher.blocks = new_blocks
+        # O signal também rastreia VoucherList, mas o diff dele sairia como o JSON
+        # inteiro dos blocos — ilegível. Aqui o log é o RESUMO (ordem, nomes,
+        # blocos que entraram e saíram), então o do signal é suprimido.
+        voucher._skip_audit_signal = True
         voucher.save(update_fields=['blocks', 'updated_at'])
-        # VoucherList não é rastreado por signal — loga a edição do conteúdo (ordem,
-        # nomes, blocos adicionados/removidos) com o antes/depois, p/ aparecer no log.
         if old_blocks != new_blocks:
             from audit.tracking import log_event
             log_event('update', model_name='VoucherList', model_label='Voucher',
