@@ -644,13 +644,16 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         antigo é apagado: guardar as duas versões seria guardar PII em dobro,
         e a versão torta não serve para nada.
         """
-        from core.rotacao import girar_arquivo, RotacaoInvalida
+        from core.rotacao import girar_arquivo, girar_pedaco, achar_divisao, RotacaoInvalida
         try:
             doc = self.get_queryset().get(pk=pk)
         except PassengerDocument.DoesNotExist:
             raise Http404
         graus = request.data.get('graus', 0)
         espelho = (request.data.get('espelho') or '').strip()
+        # Documento de dois lados: a frente pode ter saído deitada e o verso
+        # não. Sem escolher o lado, girar consertaria um e quebraria o outro.
+        lado = (request.data.get('lado') or '').strip()
         try:
             graus = int(graus or 0)
         except (TypeError, ValueError):
@@ -665,8 +668,17 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             raise Http404
         with open(caminho, 'rb') as fh:
             bruto = fh.read()
+        nova_divisao = doc.divisao_y
         try:
-            novo = girar_arquivo(bruto, graus=graus, espelho=espelho)
+            if lado:
+                # A marca da emenda só existe nos documentos guardados depois
+                # dela; nos antigos, a faixa branca deixada ao empilhar é
+                # procurada na imagem.
+                divisao = doc.divisao_y or achar_divisao(bruto)
+                novo, nova_divisao = girar_pedaco(bruto, divisao=divisao, lado=lado,
+                                                  graus=graus, espelho=espelho)
+            else:
+                novo = girar_arquivo(bruto, graus=graus, espelho=espelho)
         except RotacaoInvalida as e:
             return Response({'error': str(e)}, status=400)
 
@@ -678,7 +690,8 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         base = os.path.basename(nome_antigo)
         doc.file.save(base, ContentFile(novo), save=False)
         doc.file_size = len(novo)
-        doc.save(update_fields=['file', 'file_size'])
+        doc.divisao_y = nova_divisao
+        doc.save(update_fields=['file', 'file_size', 'divisao_y'])
         # O arquivo torto sai de cena (o `file` do modelo é ignorado no diff do
         # log, então o evento é registrado à mão, com o que foi feito).
         try:
@@ -690,6 +703,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         feito = ', '.join(filter(None, [
             f'girado {graus}°' if graus else '',
             f'espelhado na {espelho}' if espelho else '',
+            f'({lado})' if lado else '',
         ]))
         log_event('update', model_name='PassengerDocument', model_label='Documento',
                   object_id=doc.id, object_repr=str(doc),

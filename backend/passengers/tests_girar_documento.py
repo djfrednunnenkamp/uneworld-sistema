@@ -167,3 +167,82 @@ class GirarPelaApiTest(APITestCase):
         cliente.force_authenticate(de_fora)
         r = cliente.post(f'/api/passengers/documents/{self.doc.id}/girar/', {'graus': 90}, format='json')
         self.assertIn(r.status_code, (403, 404))
+
+
+class GirarUmLadoSoTest(APITestCase):
+    """Documento de dois lados: a frente sai deitada e o verso não.
+
+    Girar a imagem inteira consertava um lado e quebrava o outro — que é o que
+    acontecia com todo RG e toda CNH enviados pelo cliente, porque as duas faces
+    são fotografadas em momentos diferentes.
+    """
+
+    def setUp(self):
+        from django.core.files.base import ContentFile
+        from core.images import juntar_frente_e_verso
+        self.op = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
+        self.op.is_superuser = self.op.is_staff = True
+        self.op.save()
+        UserPermissions.objects.get_or_create(user=self.op)
+        self.client = APIClient()
+        self.client.force_authenticate(self.op)
+        self.pax = Passenger.objects.create(first_name='Ana', last_name='Souza')
+        dados, divisao = juntar_frente_e_verso(
+            SimpleUploadedFile('f.jpg', _jpeg(400, 120, 'red'), content_type='image/jpeg'),
+            SimpleUploadedFile('v.jpg', _jpeg(400, 120, 'blue'), content_type='image/jpeg'),
+            com_divisao=True)
+        self.doc = PassengerDocument.objects.create(
+            passenger=self.pax, doc_type='rg', original_name='rg.webp', mime_type='image/webp',
+            divisao_y=divisao, file=ContentFile(dados, name='rg.webp'))
+
+    def _imagem(self):
+        self.doc.refresh_from_db()
+        with self.doc.file.open('rb') as fh:
+            return Image.open(io.BytesIO(fh.read()))
+
+    def test_a_marca_da_emenda_e_guardada_no_documento(self):
+        self.assertTrue(self.doc.divisao_y, 'sem a marca não dá para girar um lado só')
+        self.assertLess(self.doc.divisao_y, self._imagem().height)
+
+    def test_girar_so_a_frente_deixa_o_verso_como_estava(self):
+        altura_antes = self._imagem().height
+        divisao_antes = self.doc.divisao_y
+        r = self.client.post(f'/api/passengers/documents/{self.doc.id}/girar/',
+                             {'graus': 90, 'lado': 'frente'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.doc.refresh_from_db()
+        depois = self._imagem()
+        self.assertGreater(depois.height, altura_antes, 'a frente girada ficou em pé — a imagem cresce')
+        self.assertNotEqual(self.doc.divisao_y, divisao_antes, 'a emenda mudou de lugar e precisa ser regravada')
+        # O VERSO continua com a mesma altura de antes (o que sobrou depois da emenda).
+        altura_verso = depois.height - self.doc.divisao_y
+        self.assertAlmostEqual(altura_verso, altura_antes - divisao_antes, delta=12)
+
+    def test_espelhar_so_o_verso(self):
+        r = self.client.post(f'/api/passengers/documents/{self.doc.id}/girar/',
+                             {'espelho': 'vertical', 'lado': 'verso'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.doc.refresh_from_db()
+        self.assertTrue(self.doc.divisao_y)
+
+    def test_documento_antigo_sem_marca_ainda_gira_um_lado(self):
+        """A emenda é uma faixa branca deixada de propósito — nos documentos
+        guardados antes da marca, ela é procurada na imagem."""
+        PassengerDocument.objects.filter(pk=self.doc.pk).update(divisao_y=None)
+        r = self.client.post(f'/api/passengers/documents/{self.doc.id}/girar/',
+                             {'graus': 180, 'lado': 'frente'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+
+    def test_lado_em_documento_de_um_lado_so_explica_o_problema(self):
+        doc = PassengerDocument.objects.create(
+            passenger=self.pax, doc_type='passport', original_name='p.jpg', mime_type='image/jpeg',
+            file=SimpleUploadedFile('p.jpg', _jpeg(400, 400), content_type='image/jpeg'))
+        r = self.client.post(f'/api/passengers/documents/{doc.id}/girar/',
+                             {'graus': 90, 'lado': 'frente'}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('frente', r.data['error'].lower())
+
+    def test_lado_invalido_e_recusado(self):
+        r = self.client.post(f'/api/passengers/documents/{self.doc.id}/girar/',
+                             {'graus': 90, 'lado': 'de-lado'}, format='json')
+        self.assertEqual(r.status_code, 400)
