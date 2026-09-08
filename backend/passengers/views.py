@@ -922,13 +922,25 @@ def _sem_cache(resposta):
 def doc_request_info(request, token):
     """O que a página do cliente precisa saber ANTES de ele se identificar.
 
-    Nada sobre o sistema, nada sobre a pessoa: só QUE documento está sendo
-    pedido e se há segundo fator. Nem o nome do passageiro sai daqui — quem
-    abriu ainda não provou ser ele, e o nome já seria informação demais."""
+    Nada sobre o sistema e nada sobre a viagem: só QUE documento está sendo
+    pedido, DE QUEM, e se há segundo fator.
+
+    O nome não saía daqui — a ideia era que quem abriu ainda não provou ser ele.
+    Na prática isso deixava a pessoa no escuro justamente onde ela precisa se
+    reconhecer: a agência manda um link para cada integrante da família, todos
+    iguais, e quem recebe quatro deles não tem como saber qual é o seu (nem de
+    quem é a data de nascimento que a tela está pedindo). O nome passa a
+    aparecer, e o que ele revela a quem tem o endereço é justamente o que essa
+    pessoa já teria de saber para passar do segundo fator. O que continua
+    protegido é o resto: documentos, campos e a viagem só depois da data."""
     pedido = _pedido_aberto(token)
     DocumentRequest.objects.filter(pk=pedido.pk).update(opens=F('opens') + 1)
     faltando = pedido.faltando()
+    passageiro = pedido.passenger
     return _sem_cache(Response({
+        # De quem é este pedido — é o que a página escreve grande no alto, para a
+        # pessoa saber que o link é dela antes de digitar a data de nascimento.
+        'passenger_name': (passageiro.full_name or passageiro.first_name or '').strip(),
         # O que ainda falta, na ordem em que a agência pediu — é essa lista que
         # a página percorre, um documento por vez.
         'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'two_sided': tem_verso(t)} for t in faltando],
