@@ -23,13 +23,36 @@ class ItineraryFieldTemplateSerializer(serializers.ModelSerializer):
 
 class ItineraryAccommodationLineSerializer(serializers.ModelSerializer):
     accommodation_type_name = serializers.CharField(source='accommodation_type.name', read_only=True, default=None)
+    ship_cabin_image = serializers.SerializerMethodField()
 
     class Meta:
         model  = ItineraryAccommodationLine
         fields = ['id', 'accommodation_type', 'accommodation_type_name',
-                  'ship_cabin', 'accommodation_label', 'capacity',
+                  'ship_cabin', 'ship_cabin_image', 'accommodation_label', 'capacity',
                   'value_per_person', 'taxes', 'order',
                   'flight_departure', 'terrestre_departure']
+
+    def get_ship_cabin_image(self, obj):
+        """A FOTO da cabine desta linha de preço, para o site mostrar ao lado do
+        nome na tabela de valores (pedido do cliente em 08/09).
+
+        A foto não é da cabine: é do SETOR do navio (`ConfigBoatSector.image`) —
+        as três categorias do "Balcão Juliet Superior" mostram todas a mesma. O
+        caminho é `ship_cabin` (a cópia do roteiro) → `source_sector` (de qual
+        cabine do navio ela veio) → `image`.
+
+        Nulo é o caso comum e esperado: linha de hotel (sem cabine), cabine sem
+        vínculo com o setor, ou setor que ainda não recebeu foto.
+        """
+        cabine = obj.ship_cabin
+        setor = getattr(cabine, 'source_sector', None) if cabine else None
+        arquivo = getattr(setor, 'image', None)
+        if not arquivo:
+            return None
+        try:
+            return arquivo.url
+        except (ValueError, AttributeError):
+            return None
 
     # ── Validação de valores monetários (não podem ser negativos) ──
     def validate_value_per_person(self, v):
