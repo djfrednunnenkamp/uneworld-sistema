@@ -1,23 +1,23 @@
-"""A categoria do roteiro vem de Configurações › CATEGORIAS DE ROTEIRO.
+"""A categoria vem de um cadastro SÓ: Configurações › Categorias do Roteiro.
 
-Ela vinha de `ConfigListCategory` — o cadastro "Categoria de Acomodações", que é
-das listas de passageiros. A tela "Categorias de Roteiro" existia, dava para
-cadastrar nela, e nada lia o que era cadastrado: quem criava a categoria não a
-via aparecer no roteiro, nem ao criar nem ao editar. Dois cadastros parecidos,
-um alimentando a tela errada — de olho, não se vê.
+Eram dois. O roteiro lia `ConfigListCategory` — o cadastro que a tela chamava de
+"Categoria de Acomodações" e que alimentava a categoria da LISTA de passageiros
+—, enquanto a tela "Categorias de Roteiro" existia, deixava cadastrar e não era
+lida por nada: quem criava a categoria não a via aparecer no roteiro. Os dois
+classificavam a mesma coisa (a viagem), e a lista, que nasce do roteiro, já
+herdava a categoria dele.
 
 O que estes testes cobram:
-  - a chave do roteiro aponta para o cadastro de ROTEIRO;
-  - o que a tela mostra (a lista da API de configuração) é o mesmo cadastro de
-    onde a categoria salva sai;
-  - a migração levou junto as categorias que já estavam em uso — trocar o
-    destino da chave sem levar os nomes faria cada roteiro aparecer com a
-    categoria de outro.
+  - a chave do roteiro aponta para o cadastro que sobrou;
+  - o cadastro juntado não existe mais — nem a tabela, nem a rota;
+  - as migrações sabem ir e voltar: trocar o destino da chave sem levar os nomes
+    faria cada roteiro aparecer com a categoria de outro.
 """
+from django.apps import apps
 from django.test import TestCase
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 
-from config_api.models import ConfigItineraryCategory, ConfigListCategory
+from config_api.models import ConfigItineraryCategory
 from itineraries.models import Itinerary
 from itineraries.serializers import ItinerarySerializer
 
@@ -36,15 +36,18 @@ class CategoriaDoRoteiroTest(TestCase):
         self.assertEqual(ItinerarySerializer(r).data['category_name'], 'Grupos Internacionais')
         self.assertIn(cat, ConfigItineraryCategory.objects.all())
 
-    def test_a_categoria_das_listas_nao_serve_para_o_roteiro(self):
-        """Os dois cadastros são parecidos e ficam lado a lado nas Configurações:
-        se um dia alguém trocar de volta, este teste cai."""
-        das_listas = ConfigListCategory.objects.create(name='Categoria de acomodação')
-        campo = Itinerary._meta.get_field('category')
-        self.assertIsNot(campo.related_model, type(das_listas))
+    def test_o_cadastro_juntado_nao_existe_mais(self):
+        """Duas telas para a mesma ideia divergem no primeiro cadastro novo, e
+        ninguém sabe em qual escrever. A tabela e a rota saíram junto."""
+        tabelas = {m.__name__ for m in apps.get_models()}
+        self.assertNotIn('ConfigListCategory', tabelas)
+        with self.assertRaises(NoReverseMatch):
+            reverse('listcategory-list')
 
     def test_apagar_a_categoria_nao_leva_o_roteiro_junto(self):
-        cat = ConfigItineraryCategory.objects.create(name='Nacional')
+        # Nome inventado de propósito: a junção trouxe os padrões antigos
+        # ("Internacional", "Nacional") para este cadastro.
+        cat = ConfigItineraryCategory.objects.create(name='Categoria de teste')
         r = Itinerary.objects.create(name='Serra Gaúcha', category=cat)
         cat.delete()
         r.refresh_from_db()
@@ -59,6 +62,11 @@ class MigracaoLevouAsCategoriasTest(TestCase):
     def test_a_migracao_sabe_ir_e_voltar(self):
         from importlib import import_module
         mod = import_module('itineraries.migrations.0147_categoria_do_roteiro_vem_do_cadastro_certo')
+        juncao = import_module('config_api.migrations.0140_categoria_unica_do_roteiro')
+        self.assertTrue(hasattr(juncao, 'juntar_os_dois_cadastros'),
+                        'os nomes do cadastro antigo têm de subir para o que ficou, '
+                        'senão quem usava aquelas categorias fica sem elas na lista')
+        self.assertTrue(hasattr(juncao, 'separar_de_novo'))
         self.assertTrue(hasattr(mod, 'levar_as_categorias'),
                         'sem levar os nomes junto, cada roteiro passa a mostrar a categoria de outro')
         self.assertTrue(hasattr(mod, 'devolver_as_categorias'),

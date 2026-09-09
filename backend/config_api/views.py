@@ -18,7 +18,7 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, ConfigCountry, ConfigState,
                      ConfigCity, ConfigVaccine, ConfigGender, ConfigProfCard,
                      CustomDocType, CustomDocField, CustomDocFieldOption,
-                     ConfigAccommodation, ConfigShipCabin, ConfigListCategory, Airport, Airline,
+                     ConfigAccommodation, ConfigShipCabin, Airport, Airline,
                      BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryCategory, ConfigContinent,
@@ -1877,19 +1877,6 @@ class ExchangeRateViewSet(viewsets.ModelViewSet):
                 obj.default_update_time = None
             obj.save(update_fields=['default_update_time', 'updated_at'])
         return Response({'default_update_time': obj.default_update_time})
-
-
-class ListCategorySerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigListCategory
-        fields = ['id', 'name']
-
-
-class ListCategoryViewSet(viewsets.ModelViewSet):
-    queryset = ConfigListCategory.objects.all()
-    serializer_class = ListCategorySerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_list_categories')
 
 
 class VaccineSerializer(serializers.ModelSerializer):

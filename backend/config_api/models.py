@@ -646,18 +646,6 @@ class ConfigShipCabin(models.Model):
         return f'{self.category} - {self.name}' if self.category else self.name
 
 
-class ConfigListCategory(models.Model):
-    name = models.CharField('Nome', max_length=100, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Categoria de lista'
-        verbose_name_plural = 'Categorias de lista'
-
-    def __str__(self):
-        return self.name
-
-
 class Airline(models.Model):
     name        = models.CharField('Nome', max_length=200, db_index=True)
     iata_code   = models.CharField('Código IATA', max_length=10, blank=True, db_index=True)
@@ -1086,12 +1074,19 @@ class ReservationSettings(models.Model):
 
 
 class ConfigItineraryCategory(models.Model):
-    """Categoria de roteiro (ex: Grupos Internacionais, Grupos Nacionais)."""
+    """Categoria do roteiro (ex: Grupos Internacionais, Grupos Nacionais).
+
+    Cadastro ÚNICO: era dividido em dois — este e `ConfigListCategory`, que a
+    tela chamava de "Categoria de Acomodações" e alimentava a categoria da lista
+    de passageiros. Os dois classificavam a mesma coisa (a viagem), com nomes
+    diferentes e conteúdos que divergiam; a lista, aliás, nasce do roteiro e já
+    herdava a categoria dele. A migração `config_api/0121` juntou os nomes aqui.
+    """
     name = models.CharField('Nome', max_length=200, unique=True)
 
     class Meta:
         ordering = ['name']
-        verbose_name = 'Categoria de Roteiro'
+        verbose_name = 'Categoria do Roteiro'
 
     def __str__(self):
         return self.name
