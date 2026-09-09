@@ -95,6 +95,42 @@ class RecarregarFotoDoPontoTest(APITestCase):
         self.assertEqual(solto.photos.count(), 0)
         self.assertEqual(self.pt.photos.first().id, tinha)
 
+    def test_a_foto_subida_NESTE_roteiro_serve(self):
+        """O caso que trouxe o defeito: a pessoa tira a foto do destino, sobe na
+        galeria DO ROTEIRO e manda recarregar. A busca excluía as imagens do
+        próprio roteiro e respondia "não tenho foto" com a foto ali do lado."""
+        self._galeria(city=self.cidade, itinerary=self.it, kind='cover')
+        r = self._pedir()
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self.pt.photos.count(), 1)
+
+    def test_ponto_sem_cidade_usa_o_PAIS_DO_ROTEIRO(self):
+        """Ponto marcado clicando no mapa não tem cidade nem título que case com
+        o catálogo — a maioria dos pontos é assim. Sem esta âncora, a resposta
+        era sempre "a galeria não tem foto para este lugar", mesmo com o destino
+        inteiro fotografado."""
+        from config_api.models import ConfigCountry
+        pais = ConfigCountry.objects.get(name='México')
+        self.it.countries.add(pais)
+        self._galeria(country=pais, caption='foto do México')
+        solto = ItineraryMapPoint.objects.create(itinerary=self.it, latitude=20.9, longitude=-100.8, title='')
+        r = self.client.post(f'/api/itineraries/{self.it.id}/map-points/{solto.id}/auto-photo/',
+                             {'name': ''}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(solto.photos.count(), 1)
+
+    def test_o_pais_do_roteiro_e_a_ULTIMA_ancora(self):
+        """Tendo foto da cidade do ponto, é ela que entra — o país do roteiro não
+        pode atropelar a escolha certa."""
+        from config_api.models import ConfigCountry
+        outro_pais = ConfigCountry.objects.create(name='Chile', code='CL')
+        self.it.countries.add(outro_pais)
+        daqui = self._galeria(city=self.cidade, caption='da cidade')
+        self._galeria(country=outro_pais, caption='do país do roteiro')
+        r = self._pedir()
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(self.pt.photos.first().source_id, daqui.id)
+
     def test_ponto_sem_foto_ganha_uma_mesmo_com_substituir(self):
         self._galeria(city=self.cidade)
         r = self._pedir(substituir=True)

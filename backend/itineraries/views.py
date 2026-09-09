@@ -2187,7 +2187,12 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
           1) fotos DA CIDADE do ponto;
           2) entre elas, a MAIS USADA (quantos roteiros já usaram aquela foto);
           3) empate, a usada mais RECENTEMENTE;
-          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem.
+          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem;
+          5) e o país pode vir do ROTEIRO. Ponto marcado clicando no mapa não tem
+             cidade nem título que case com o catálogo — a maioria dos pontos é
+             assim —, e sem este passo a busca não tinha por onde começar: a
+             resposta era sempre "a galeria não tem foto para este lugar", mesmo
+             com o destino inteiro fotografado.
         Não mexe se o ponto já tiver foto — a não ser com `substituir: true`, que
         é o "recarregar fotos": depois de subir fotos novas na galeria, o ponto
         troca a que tem pela melhor de agora. Mesmo assim, SÓ troca quando existe
@@ -2235,6 +2240,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         country = _cidade_ou_pais(ConfigCountry, request.data.get('country'))
         if country is None and city is not None:
             country = getattr(getattr(city, 'state', None), 'country', None)
+        # Sem cidade e sem país, os PAÍSES DO ROTEIRO (aba Destinos). É a última
+        # âncora, e a única que existe para o ponto marcado no clique.
+        paises_do_roteiro = [] if country is not None else list(itinerary.countries.all())
 
         def melhor(qs):
             """A mais usada; empate, a mais recente. `usos` = cópias + o próprio
@@ -2247,13 +2255,18 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 return (usos, im.created_at or im.id)
             return max(candidatas, key=chave)
 
+        # Foto de PONTO ou de DIA é de outro lugar da tela, não da galeria — essas
+        # ficam de fora. As deste MESMO roteiro entram: subir a foto do destino no
+        # roteiro e mandar recarregar é justamente o que se faz depois de tirar a
+        # foto boa, e excluí-las respondia "não tenho foto" com a foto ali do lado.
         base = (ItineraryImage.objects
                 .filter(map_point__isnull=True, day__isnull=True)
-                .exclude(itinerary_id=itinerary.id)      # já é deste roteiro: não é "da galeria"
                 .select_related('city', 'country'))
         escolhida = melhor(base.filter(city=city)) if city else None
         if escolhida is None and country is not None:
             escolhida = melhor(base.filter(country=country))
+        if escolhida is None and paises_do_roteiro:
+            escolhida = melhor(base.filter(country__in=paises_do_roteiro))
         if escolhida is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
 
