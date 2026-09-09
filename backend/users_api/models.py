@@ -63,6 +63,12 @@ class UserPermissions(models.Model):
     # Cargo/função na operadora (CEO, Gerência, Vendas…) — catálogo em Configurações › Cargos.
     job_role = models.ForeignKey('config_api.ConfigJobRole', on_delete=models.SET_NULL,
                                  null=True, blank=True, related_name='users', verbose_name='Cargo')
+    # Os ESTADOS desta pessoa, quando o cargo dela é por região (ConfigJobRole.
+    # por_regiao). Lista de siglas — ['RS', 'SC'] —, sempre na ordem oficial
+    # (core/estados.py). Vazia para os cargos que não são por região, e limpa
+    # sozinha quando o cargo muda para um que não é.
+    job_role_states = models.JSONField('Estados do cargo', default=list, blank=True)
+
     # Exibir esta pessoa na página pública "equipe" do site (flag; o resto vem depois).
     show_on_site = models.BooleanField('Mostrar no site', default=False)
     # Foto de perfil. Sempre revalidada e re-encodada como JPEG no upload (seguro).
@@ -326,6 +332,18 @@ class UserPermissions(models.Model):
     users_view_logs          = models.BooleanField(default=False)
     users_storage_view       = models.BooleanField(default=False)   # ver o uso de armazenamento (Meus Documentos) de um usuário
     users_storage_limit      = models.BooleanField(default=False)   # definir/limpar o limite de armazenamento de um usuário
+
+    # ── Arquivos de OUTRA pessoa (Meus Documentos de um usuário) ──────────────
+    # Entrar no Drive de alguém é ler documento privado: contrato, foto de
+    # passaporte, o que a pessoa guardou achando que só ela veria. Por isso não
+    # basta administrar usuários — é permissão PRÓPRIA, desligada por padrão, e
+    # cada abertura fica no log. As três abaixo são degraus separados: ver não é
+    # compartilhar, compartilhar não é excluir, e excluir UM não é varrer a
+    # pasta inteira de uma vez.
+    users_files_view         = models.BooleanField(default=False)   # abrir e baixar os arquivos de um usuário
+    users_files_share        = models.BooleanField(default=False)   # compartilhar os arquivos de um usuário com outras pessoas
+    users_files_delete       = models.BooleanField(default=False)   # excluir um arquivo de um usuário (vai p/ a lixeira dele)
+    users_files_bulk_delete  = models.BooleanField(default=False)   # excluir VÁRIOS de uma vez (seleção em massa)
 
     # Limite de armazenamento do Drive (Meus Documentos), em bytes. null = ilimitado.
     storage_limit_bytes      = models.PositiveBigIntegerField('Limite de armazenamento (bytes)', null=True, blank=True)

@@ -52,6 +52,14 @@ def buscar_lugar(texto):
     no mapa."""
     if not (texto or '').strip():
         return None
+    # A suíte de testes não fala com serviço de fora: além de deixar o resultado
+    # nas mãos da internet, o Nominatim limita quem o consulta em massa — e é o
+    # mesmo endereço para todo mundo aqui. Quem precisa de coordenada no teste
+    # troca esta função por uma de mentira (`patch`), como já fazem os testes do
+    # ponto do mapa.
+    from core.testing import em_teste
+    if em_teste():
+        return None
     try:
         r = requests.get(ORIGEM, params={'format': 'jsonv2', 'limit': 1, 'q': texto},
                          headers={'User-Agent': AGENTE, 'Accept': 'application/json'},

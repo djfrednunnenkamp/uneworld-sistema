@@ -55,11 +55,16 @@ class TripsRBACTest(APITestCase):
 
     # ── Escrita liberada com a permissão certa ───────────────────────────────
     def test_list_editor_can_manage_list_catalogs(self):
-        """O popup de edição de lista cria fornecedores/roteiros — quem tem
-        lists_edit precisa conseguir (fluxo do ListModal)."""
+        """O popup de edição de lista cria FORNECEDOR — quem tem lists_edit
+        precisa conseguir (fluxo do ListModal).
+
+        Roteiro não: ele deixou de ser um catálogo digitado aqui e passou a ser
+        o roteiro de verdade (`itineraries.Itinerary`, a página Roteiros), que a
+        lista só ESCOLHE. Por isso a rota é somente leitura — escrever nela
+        criaria um roteiro fantasma, sem preço, sem dia a dia e sem dono."""
         self.client.force_authenticate(self.editor)
         self.assertEqual(self.client.post('/api/trips/suppliers/', {'name': 'Forn'}, format='json').status_code, 201)
-        self.assertEqual(self.client.post('/api/trips/roteiros/', {'name': 'Rot'}, format='json').status_code, 201)
+        self.assertEqual(self.client.post('/api/trips/roteiros/', {'name': 'Rot'}, format='json').status_code, 405)
 
     def test_settings_perm_can_crud_crew_role(self):
         self.client.force_authenticate(self.crewadm)

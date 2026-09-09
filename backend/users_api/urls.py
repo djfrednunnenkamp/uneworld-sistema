@@ -1,6 +1,7 @@
 from django.urls import path
 from . import views
 from . import views_2fa
+from drive import arquivos_de_usuario
 
 urlpatterns = [
     path('login/',                views.login_view,      name='login'),
@@ -34,6 +35,12 @@ urlpatterns = [
     path('<int:pk>/2fa/reset/',   views_2fa.twofa_admin_reset, name='2fa-admin-reset'),
     path('<int:pk>/avatar/',       views.user_avatar,      name='user-avatar'),
     path('<int:pk>/storage/',      views.user_storage,     name='user-storage'),
+    # Arquivos DE UM USUÁRIO (o Drive dele, aberto pelo painel). Cada rota cobra
+    # a sua permissão — ver, compartilhar, excluir — em drive/arquivos_de_usuario.py.
+    path('<int:pk>/files/',        arquivos_de_usuario.arquivos_do_usuario,  name='user-files'),
+    path('<int:pk>/files/excluir/', arquivos_de_usuario.excluir_arquivos,    name='user-files-delete'),
+    path('<int:pk>/files/<int:node_id>/compartilhar/',
+         arquivos_de_usuario.compartilhar_arquivo, name='user-files-share'),
     path('<int:pk>/unlink-agencies/', views.user_unlink_agencies, name='user-unlink-agencies'),
     path('<int:pk>/delete/',       views.user_delete,      name='user-delete'),
     path('<int:pk>/restore/',      views.user_restore,     name='user-restore'),

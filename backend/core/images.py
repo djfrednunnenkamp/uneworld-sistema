@@ -314,7 +314,7 @@ class ProcessedImage:
         return base + OUTPUT_EXT
 
 
-def juntar_frente_e_verso(frente, verso) -> bytes:
+def juntar_frente_e_verso(frente, verso, *, com_divisao=False):
     """As duas faces de um documento viram UMA imagem, uma sobre a outra.
 
     Um RG é um documento só, com dois lados. Guardado como dois arquivos, ele
@@ -328,6 +328,11 @@ def juntar_frente_e_verso(frente, verso) -> bytes:
 
     Devolve os BYTES em WebP — o mesmo formato de saída de todo o resto, já sem
     EXIF nem GPS (ver `process_image`).
+
+    Com `com_divisao=True`, devolve `(bytes, y)` — a linha onde a frente
+    termina. É o que permite ENDIREITAR UM LADO SÓ depois: a foto da frente sai
+    deitada e a de trás não, e girar a imagem inteira consertaria uma quebrando
+    a outra. Sem essa marca, o único jeito seria adivinhar onde é a emenda.
     """
     imgs = []
     for arquivo in (frente, verso):
@@ -344,12 +349,19 @@ def juntar_frente_e_verso(frente, verso) -> bytes:
         de_baixo = de_baixo.resize((largura, altura), Image.LANCZOS)
 
     SEPARADOR = 6
-    juntas = Image.new('RGB', (largura, de_cima.height + SEPARADOR + de_baixo.height), (255, 255, 255))
+    altura_total = de_cima.height + SEPARADOR + de_baixo.height
+    juntas = Image.new('RGB', (largura, altura_total), (255, 255, 255))
     juntas.paste(de_cima, (0, 0))
     juntas.paste(de_baixo, (0, de_cima.height + SEPARADOR))
     # O empilhamento pode passar do lado máximo — normaliza de novo antes de sair.
     juntas = normalize_image(juntas, max_dim=PRESETS['photo'])
-    return convert_to_webp(juntas)
+    saida = convert_to_webp(juntas)
+    if not com_divisao:
+        return saida
+    # A marca acompanha o redimensionamento: guardar a linha em pixels da imagem
+    # ANTES de normalizar apontaria para o lugar errado na imagem que foi salva.
+    fator = juntas.height / altura_total if altura_total else 1
+    return saida, int(round((de_cima.height + SEPARADOR / 2) * fator))
 
 
 def process_image(file, *, preset='photo', max_dim=None, quality=None,

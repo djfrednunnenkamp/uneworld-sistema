@@ -157,8 +157,9 @@ def _pricing_snapshot(itinerary):
     from .serializers import (ItineraryPricingConfigSerializer, ItineraryCostItemSerializer,
                               ItineraryInventoryBlockSerializer, ItineraryHotelSerializer,
                               ItineraryBoatSerializer, ItineraryDepartureSerializer,
-                              ItineraryFlightSerializer)
-    from .models import ItineraryFlight
+                              ItineraryFlightSerializer, ItineraryBusSerializer,
+                              ItineraryTerrestreDepartureSerializer, ItineraryTerrestreLegSerializer)
+    from .models import ItineraryFlight, ItineraryTerrestreLeg
     from .pricing import _dep_label
     cfg = getattr(itinerary, 'pricing', None)
     config = ItineraryPricingConfigSerializer(cfg).data if cfg is not None else {}
@@ -185,6 +186,25 @@ def _pricing_snapshot(itinerary):
             .select_related('airline', 'origin', 'destination').order_by('departure_id', 'order', 'id'), many=True).data
     except Exception:
         departures, flights = [], []
+    # RODOVIÁRIO (aba Terrestre): o ônibus, as cidades de partida e os trechos.
+    # Ficou de fora quando a foto foi criada, e o efeito não era "não aparece na
+    # lista de alterações": o FRONT é quem decide o selo comparando as duas fotos,
+    # então trocar o ônibus acendia "pendente" no servidor e o diff — que não via
+    # rodoviário nenhum — APAGAVA o selo logo em seguida. A viagem inteira de
+    # ônibus podia mudar e o roteiro continuava dizendo "publicado".
+    try:
+        bus = getattr(itinerary, 'bus', None)
+        buses = [ItineraryBusSerializer(bus).data] if bus is not None else []
+    except Exception:
+        buses = []
+    try:
+        terrestre_departures = ItineraryTerrestreDepartureSerializer(
+            itinerary.terrestre_departures.select_related('city').order_by('id'), many=True).data
+        terrestre_legs = ItineraryTerrestreLegSerializer(
+            ItineraryTerrestreLeg.objects.filter(departure__itinerary=itinerary)
+            .select_related('company', 'origin', 'destination').order_by('departure_id', 'order', 'id'), many=True).data
+    except Exception:
+        terrestre_departures, terrestre_legs = [], []
     # Tipos personalizados por roteiro (aba/pop-up Acomodações): acomodações, cabines
     # e classes de voo com FK itinerary = este roteiro.
     try:
@@ -202,11 +222,22 @@ def _pricing_snapshot(itinerary):
     except Exception:
         accommodations, ship_cabins, flight_classes = [], [], []
         accommodations_global, ship_cabins_global, flight_classes_global = [], [], []
+    # Câmbio TRAVADO do roteiro: é ele que converte cada custo em moeda estrangeira
+    # (pricing.py::_rates). Mudar uma cotação muda todo preço calculado — logo, é
+    # mudança a publicar como qualquer outra.
+    try:
+        from .serializers import ItineraryCurrencyRateSerializer
+        currency_rates = ItineraryCurrencyRateSerializer(
+            itinerary.currency_rates.order_by('id'), many=True).data
+    except Exception:
+        currency_rates = []
     dep_labels = {d.id: _dep_label(d) for d in itinerary.departures.all()}
     overrides = (config.get('price_overrides') or {}) if isinstance(config, dict) else {}
     override_labels = {k: _combo_label(k, dep_labels) for k in overrides}
     return {'config': config, 'cost_items': list(items), 'inventory_blocks': list(blocks),
             'hotels': list(hotels), 'boats': list(boats),
+            'buses': list(buses), 'currency_rates': list(currency_rates),
+            'terrestre_departures': list(terrestre_departures), 'terrestre_legs': list(terrestre_legs),
             'departures': list(departures), 'flights': list(flights),
             'accommodations': list(accommodations), 'ship_cabins': list(ship_cabins),
             'flight_classes': list(flight_classes),

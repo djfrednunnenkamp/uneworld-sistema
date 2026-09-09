@@ -552,7 +552,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
     def get_permissions(self):
         if self.action in ('preview', 'download'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('partial_update', 'destroy', 'conferir'):
+        if self.action in ('partial_update', 'destroy', 'conferir', 'girar'):
             return [RequirePermission('passengers_edit')()]
         if self.action == 'retrieve':
             # Ver UM documento é ver a ficha dele — a mesma porta da lista de
@@ -629,6 +629,86 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         log_event('update', model_name='PassengerDocument', model_label='Documento',
                   object_id=doc.id, object_repr=str(doc),
                   changes=mudancas, user=request.user)
+        return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def girar(self, request, pk=None):
+        """Endireita o documento: gira 90/180/270 e espelha.
+
+        Documento fotografado com celular chega deitado, de cabeça para baixo ou
+        espelhado (a câmera frontal inverte). Antes o único conserto era pedir a
+        foto de novo a um cliente que já tinha mandado a dele.
+
+        A correção é gravada NO ARQUIVO — quem abrir o documento depois vê a
+        versão certa, sem depender de um ângulo guardado à parte. O arquivo
+        antigo é apagado: guardar as duas versões seria guardar PII em dobro,
+        e a versão torta não serve para nada.
+        """
+        from core.rotacao import girar_arquivo, girar_pedaco, achar_divisao, RotacaoInvalida
+        try:
+            doc = self.get_queryset().get(pk=pk)
+        except PassengerDocument.DoesNotExist:
+            raise Http404
+        graus = request.data.get('graus', 0)
+        espelho = (request.data.get('espelho') or '').strip()
+        # Documento de dois lados: a frente pode ter saído deitada e o verso
+        # não. Sem escolher o lado, girar consertaria um e quebraria o outro.
+        lado = (request.data.get('lado') or '').strip()
+        try:
+            graus = int(graus or 0)
+        except (TypeError, ValueError):
+            return Response({'error': 'Giro inválido.'}, status=400)
+        if not graus and not espelho:
+            return Response({'error': 'Nada a fazer: informe o giro ou o espelho.'}, status=400)
+        try:
+            caminho = doc.file.path
+        except ValueError:
+            raise Http404
+        if not os.path.isfile(caminho):
+            raise Http404
+        with open(caminho, 'rb') as fh:
+            bruto = fh.read()
+        nova_divisao = doc.divisao_y
+        try:
+            if lado:
+                # A marca da emenda só existe nos documentos guardados depois
+                # dela; nos antigos, a faixa branca deixada ao empilhar é
+                # procurada na imagem.
+                divisao = doc.divisao_y or achar_divisao(bruto)
+                novo, nova_divisao = girar_pedaco(bruto, divisao=divisao, lado=lado,
+                                                  graus=graus, espelho=espelho)
+            else:
+                novo = girar_arquivo(bruto, graus=graus, espelho=espelho)
+        except RotacaoInvalida as e:
+            return Response({'error': str(e)}, status=400)
+
+        from django.core.files.base import ContentFile
+        nome_antigo = doc.file.name
+        # Nome NOVO: o arquivo é servido por uma URL fixa (…/preview/), então
+        # sobrescrever no mesmo caminho deixaria caches (navegador, proxy, o
+        # cache de blobs do front) servindo a versão torta por tempo indefinido.
+        base = os.path.basename(nome_antigo)
+        doc.file.save(base, ContentFile(novo), save=False)
+        doc.file_size = len(novo)
+        doc.divisao_y = nova_divisao
+        doc.save(update_fields=['file', 'file_size', 'divisao_y'])
+        # O arquivo torto sai de cena (o `file` do modelo é ignorado no diff do
+        # log, então o evento é registrado à mão, com o que foi feito).
+        try:
+            antigo_caminho = os.path.join(os.path.dirname(caminho), os.path.basename(nome_antigo))
+            if os.path.isfile(antigo_caminho) and doc.file.name != nome_antigo:
+                os.remove(antigo_caminho)
+        except OSError:
+            pass
+        feito = ', '.join(filter(None, [
+            f'girado {graus}°' if graus else '',
+            f'espelhado na {espelho}' if espelho else '',
+            f'({lado})' if lado else '',
+        ]))
+        log_event('update', model_name='PassengerDocument', model_label='Documento',
+                  object_id=doc.id, object_repr=str(doc),
+                  changes={'Imagem': {'antes': 'como estava', 'depois': feito}},
+                  user=request.user)
         return Response(PassengerDocumentSerializer(doc, context={'request': request}).data)
 
     def destroy(self, request, pk=None):
@@ -922,13 +1002,25 @@ def _sem_cache(resposta):
 def doc_request_info(request, token):
     """O que a página do cliente precisa saber ANTES de ele se identificar.
 
-    Nada sobre o sistema, nada sobre a pessoa: só QUE documento está sendo
-    pedido e se há segundo fator. Nem o nome do passageiro sai daqui — quem
-    abriu ainda não provou ser ele, e o nome já seria informação demais."""
+    Nada sobre o sistema e nada sobre a viagem: só QUE documento está sendo
+    pedido, DE QUEM, e se há segundo fator.
+
+    O nome não saía daqui — a ideia era que quem abriu ainda não provou ser ele.
+    Na prática isso deixava a pessoa no escuro justamente onde ela precisa se
+    reconhecer: a agência manda um link para cada integrante da família, todos
+    iguais, e quem recebe quatro deles não tem como saber qual é o seu (nem de
+    quem é a data de nascimento que a tela está pedindo). O nome passa a
+    aparecer, e o que ele revela a quem tem o endereço é justamente o que essa
+    pessoa já teria de saber para passar do segundo fator. O que continua
+    protegido é o resto: documentos, campos e a viagem só depois da data."""
     pedido = _pedido_aberto(token)
     DocumentRequest.objects.filter(pk=pedido.pk).update(opens=F('opens') + 1)
     faltando = pedido.faltando()
+    passageiro = pedido.passenger
     return _sem_cache(Response({
+        # De quem é este pedido — é o que a página escreve grande no alto, para a
+        # pessoa saber que o link é dela antes de digitar a data de nascimento.
+        'passenger_name': (passageiro.full_name or passageiro.first_name or '').strip(),
         # O que ainda falta, na ordem em que a agência pediu — é essa lista que
         # a página percorre, um documento por vez.
         'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'two_sided': tem_verso(t)} for t in faltando],

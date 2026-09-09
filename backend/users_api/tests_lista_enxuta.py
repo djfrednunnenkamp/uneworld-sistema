@@ -158,7 +158,8 @@ class ListaSoComOQueATelaDesenhaTest(APITestCase):
     DA_TELA = {
         'id', 'username', 'email', 'first_name', 'last_name', 'full_name', 'phone',
         'cpf', 'birth_date', 'former_email', 'avatar_url', 'is_agency_user', 'agency_ids',
-        'agencies', 'is_seller', 'is_promoter', 'job_role_name', 'is_staff', 'is_superuser',
+        'agencies', 'is_seller', 'is_promoter', 'job_role_name', 'job_role_states',
+        'is_staff', 'is_superuser',
         'is_active', 'has_account', 'date_joined', 'last_login', 'updated_at', 'perms_on',
         'profile_id', 'profile_name', 'is_deleted', 'deleted_at',
     }
@@ -166,6 +167,7 @@ class ListaSoComOQueATelaDesenhaTest(APITestCase):
     DO_CADASTRO = {
         'avatar_original_url', 'avatar_crop', 'lock_photo', 'lock_profile',
         'storage_limit_bytes', 'require_two_factor', 'show_on_site', 'job_role',
+        'job_role_por_regiao',
         'seller_commission_percent', 'two_factor_enabled', 'needs_terms_acceptance',
         'permissions',
     }

@@ -33,7 +33,7 @@ class SensitiveFieldsMixin:
         return data
 
 
-def juntar_faces(frente, verso):
+def juntar_faces(frente, verso, guardar_divisao=None):
     """Empilha as duas faces num arquivo só (ver core.images).
 
     Só vale para IMAGEM: um PDF já pode trazer as duas páginas, e recortar
@@ -48,7 +48,9 @@ def juntar_faces(frente, verso):
         frente.seek(0)
         return frente
     frente.seek(0)
-    dados = juntar_frente_e_verso(frente, verso)
+    dados, divisao = juntar_frente_e_verso(frente, verso, com_divisao=True)
+    if guardar_divisao is not None:
+        guardar_divisao(divisao)
     buf = io.BytesIO(dados)
     nome = 'documento-frente-e-verso.webp'
     return InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
@@ -252,6 +254,9 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
     preview_url   = serializers.SerializerMethodField()
     doc_type_label = serializers.SerializerMethodField()
     display_name   = serializers.SerializerMethodField()
+    # A tela precisa saber se dá para endireitar UM LADO só: o documento tem a
+    # marca da emenda (guardado com as duas faces) ou é de um tipo que tem verso.
+    dois_lados     = serializers.SerializerMethodField()
 
     class Meta:
         model  = PassengerDocument
@@ -261,14 +266,21 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             'issued_date', 'expiry_date', 'issued_by',
             'file',
             'original_name', 'file_size', 'mime_type', 'notes',
-            'uploaded_at', 'download_url', 'preview_url',
+            'uploaded_at', 'download_url', 'preview_url', 'divisao_y', 'dois_lados',
             # De onde veio e em que pé está a conferência (o que o cliente manda
             # entra como 'pending' e não vale até alguém olhar).
             'origin', 'review_status', 'review_note', 'reviewed_at', 'reviewed_by_name',
         ]
-        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at',
+        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at', 'divisao_y',
                             'origin', 'review_status', 'reviewed_at', 'reviewed_by_name']
         extra_kwargs = {'file': {'write_only': True}}  # não expõe o caminho do arquivo na API
+
+    def get_dois_lados(self, obj):
+        if obj.divisao_y:
+            return True
+        # Documento guardado antes da marca: vale o tipo (RG e CNH têm verso; o
+        # servidor procura a emenda na imagem na hora de girar).
+        return bool((obj.mime_type or '').startswith('image/')) and tem_verso(obj.doc_type)
 
     def get_reviewed_by_name(self, obj):
         u = obj.reviewed_by
@@ -315,8 +327,12 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
                 # mais. Assim o resto do sistema (validação, conferência,
                 # download, PDF) continua lidando com UM documento, que é o que
                 # um RG sempre foi.
-                f = juntar_faces(f, verso)
+                marca = {}
+                f = juntar_faces(f, verso, guardar_divisao=lambda y: marca.update(y=y))
                 original_name = f.name
+                # A linha onde a frente termina viaja junto: é ela que permite
+                # endireitar um lado só depois, sem quebrar o outro.
+                attrs['divisao_y'] = marca.get('y')
             # Imagem volta convertida em WebP; PDF volta como veio. O arquivo
             # gravado é o processado — nunca os bytes originais do cliente.
             f = validate_document_file(f)

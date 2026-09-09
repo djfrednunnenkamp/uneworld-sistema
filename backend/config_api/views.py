@@ -939,7 +939,10 @@ class CostCategorySerializer(serializers.ModelSerializer):
 class JobRoleSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigJobRole
-        fields = ['id', 'name']
+        # `por_regiao` marca os cargos que existem POR ESTADO (o promotor, por
+        # exemplo). É essa marca que faz o cadastro do usuário pedir os estados
+        # da pessoa — ver users_api e core/estados.py.
+        fields = ['id', 'name', 'por_regiao']
 
 
 class JobRoleViewSet(viewsets.ModelViewSet):
