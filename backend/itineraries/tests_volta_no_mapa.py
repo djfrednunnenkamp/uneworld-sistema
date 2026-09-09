@@ -70,6 +70,28 @@ class VoltaNoMapaTest(APITestCase):
         self.sc.refresh_from_db()
         self.assertIsNone(self.sc.leg_return_to_id)
 
+    def test_a_volta_e_a_saida_de_la_se_pintam_sozinhas(self):
+        """Voltar de avião e seguir de ônibus é o caso comum. Dividindo os mesmos
+        campos, escolher o avião na volta punha um avião nas duas linhas."""
+        r = self._patch(self.sc, {
+            'leg_return_to': self.poa.id,
+            'return_leg_icon': 'Plane', 'return_leg_color': '#ef4444',
+            'return_leg_style': 'solid', 'return_leg_label': 'Deslocamento aéreo',
+            'leg_icon': 'Bus', 'leg_color': '#0ea5e9', 'leg_label': 'Deslocamento terrestre',
+        })
+        self.assertEqual(r.status_code, 200, r.data)
+        self.sc.refresh_from_db()
+        self.assertEqual((self.sc.return_leg_icon, self.sc.return_leg_color, self.sc.return_leg_style),
+                         ('Plane', '#ef4444', 'solid'))
+        self.assertEqual((self.sc.leg_icon, self.sc.leg_color), ('Bus', '#0ea5e9'))
+        self.assertEqual(r.data['return_leg_label'], 'Deslocamento aéreo')
+        self.assertEqual(r.data['leg_label'], 'Deslocamento terrestre')
+
+    def test_estilo_invalido_na_volta_nao_entra(self):
+        self._patch(self.sc, {'return_leg_style': 'zigue-zague'})
+        self.sc.refresh_from_db()
+        self.assertEqual(self.sc.return_leg_style, '')
+
     def test_apagar_a_cidade_de_destino_nao_leva_o_ponto_junto(self):
         """A volta some, o resto do roteiro fica — o contrário apagaria trechos
         inteiros por causa de uma linha."""

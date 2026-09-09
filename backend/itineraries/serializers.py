@@ -630,7 +630,8 @@ class ItineraryMapPointSerializer(serializers.ModelSerializer):
         model  = ItineraryMapPoint
         fields = ['id', 'title', 'description', 'latitude', 'longitude', 'image', 'photo',
                   'color', 'icon', 'leg_style', 'leg_color', 'leg_icon', 'leg_label',
-                  'leg_return_to', 'order']
+                  'leg_return_to', 'return_leg_style', 'return_leg_color', 'return_leg_icon',
+                  'return_leg_label', 'order']
 
 
 class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):

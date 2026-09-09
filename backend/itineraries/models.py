@@ -564,6 +564,16 @@ class ItineraryMapPoint(models.Model):
     # levar o ponto junto.
     leg_return_to = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
                                        related_name='+', verbose_name='Volta para o ponto')
+    # A VOLTA TEM APARÊNCIA PRÓPRIA. Ela e a saída de lá são DUAS viagens
+    # diferentes — voltar de avião e seguir de ônibus é o caso comum —, então
+    # cada uma tem o seu estilo, cor, ícone e explicação. Dividindo os campos
+    # `leg_*` com a outra metade, escolher o avião na volta punha um avião nas
+    # duas linhas. Os `leg_*` acima continuam sendo os da linha que SEGUE.
+    return_leg_style = models.CharField('Estilo da linha de volta', max_length=10,
+                                         choices=LEG_STYLE_CHOICES, blank=True, default='')
+    return_leg_color = models.CharField('Cor da linha de volta', max_length=20, blank=True, default='')
+    return_leg_icon  = models.CharField('Ícone da volta', max_length=64, blank=True, default='')
+    return_leg_label = models.CharField('Descrição da volta', max_length=120, blank=True, default='')
     order       = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:

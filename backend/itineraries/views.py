@@ -2099,6 +2099,17 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             pt.leg_icon = (data.get('leg_icon') or '').strip()[:64]
         if 'leg_label' in data:
             pt.leg_label = (data.get('leg_label') or '').strip()[:120]
+        # A volta tem aparência PRÓPRIA (ela e a saída de lá são duas viagens).
+        if 'return_leg_style' in data:
+            style = (data.get('return_leg_style') or '').strip()
+            valid = {c[0] for c in ItineraryMapPoint.LEG_STYLE_CHOICES}
+            pt.return_leg_style = style if style in valid else ''
+        if 'return_leg_color' in data:
+            pt.return_leg_color = (data.get('return_leg_color') or '').strip()[:20]
+        if 'return_leg_icon' in data:
+            pt.return_leg_icon = (data.get('return_leg_icon') or '').strip()[:64]
+        if 'return_leg_label' in data:
+            pt.return_leg_label = (data.get('return_leg_label') or '').strip()[:120]
         if 'leg_return_to' in data:
             # A VOLTA a um ponto que já está no mapa (sai de POA, dorme em SC,
             # volta a POA e segue). Vazio desfaz a volta.
