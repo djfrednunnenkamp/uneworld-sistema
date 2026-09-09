@@ -2099,6 +2099,27 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             pt.leg_icon = (data.get('leg_icon') or '').strip()[:64]
         if 'leg_label' in data:
             pt.leg_label = (data.get('leg_label') or '').strip()[:120]
+        if 'leg_return_to' in data:
+            # A VOLTA a um ponto que já está no mapa (sai de POA, dorme em SC,
+            # volta a POA e segue). Vazio desfaz a volta.
+            alvo_id = data.get('leg_return_to')
+            if alvo_id in (None, '', 'null'):
+                pt.leg_return_to = None
+            else:
+                alvo = itinerary.map_points.filter(pk=alvo_id).first()
+                if alvo is None:
+                    return Response({'leg_return_to': ['Ponto não encontrado neste roteiro.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                if alvo.pk == pt.pk:
+                    return Response({'leg_return_to': ['Um ponto não volta para ele mesmo.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                # Só volta para trás: apontar adiante desenharia o percurso fora
+                # de ordem, e o trecho seguinte partiria de um lugar onde a
+                # viagem ainda não esteve.
+                if (alvo.order, alvo.pk) >= (pt.order, pt.pk):
+                    return Response({'leg_return_to': ['A volta é para um ponto ANTERIOR do roteiro.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                pt.leg_return_to = alvo
         if 'latitude' in data or 'longitude' in data:
             try:
                 pt.latitude, pt.longitude = self._parse_latlng(data)

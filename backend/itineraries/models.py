@@ -552,6 +552,18 @@ class ItineraryMapPoint(models.Model):
     leg_icon    = models.CharField('Ícone do trecho', max_length=64, blank=True, default='')
     # Texto que aparece ao passar o mouse no ícone (ex.: "Deslocamento de barco").
     leg_label   = models.CharField('Descrição do trecho', max_length=120, blank=True, default='')
+    # ── A VOLTA a uma cidade que JÁ ESTÁ no mapa ─────────────────────────────
+    # Roteiro real vai e volta: sai de Porto Alegre, dorme em Santa Catarina,
+    # VOLTA para Porto Alegre e de lá segue viagem. Sem isto, a única saída era
+    # marcar Porto Alegre duas vezes — e no site a cidade aparecia repetida, com
+    # duas fotos e duas descrições da mesma coisa.
+    # Preenchido, quer dizer: "saindo daqui, o percurso volta para aquele ponto,
+    # e a viagem continua DE LÁ". O trecho seguinte parte do ponto de volta.
+    # Só aponta para um ponto ANTERIOR (é volta, não salto adiante) e do mesmo
+    # roteiro; apagar o ponto de destino desfaz a volta (SET_NULL) em vez de
+    # levar o ponto junto.
+    leg_return_to = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name='+', verbose_name='Volta para o ponto')
     order       = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
