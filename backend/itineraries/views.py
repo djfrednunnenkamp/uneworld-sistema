@@ -2188,7 +2188,14 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
           2) entre elas, a MAIS USADA (quantos roteiros já usaram aquela foto);
           3) empate, a usada mais RECENTEMENTE;
           4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem.
-        Não mexe se o ponto já tiver foto. Sem candidata, responde 204."""
+        Não mexe se o ponto já tiver foto — a não ser com `substituir: true`, que
+        é o "recarregar fotos": depois de subir fotos novas na galeria, o ponto
+        troca a que tem pela melhor de agora. Mesmo assim, SÓ troca quando existe
+        candidata: um recarregar não pode deixar o ponto sem foto nenhuma. Se a
+        melhor de agora já é a que está lá, nada muda (responde 200).
+
+        Respostas: 201 = foto nova (ou trocada); 200 = ficou como estava;
+        204 = a galeria não tem candidata para este lugar."""
         import os as _os
         from django.core.files.base import ContentFile
         from config_api.models import ConfigCity, ConfigCountry
@@ -2198,7 +2205,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         pt = itinerary.map_points.filter(pk=pt_id).first()
         if pt is None:
             return Response({'detail': 'Ponto não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
-        if pt.photos.exists():
+        substituir = str(request.data.get('substituir') or '').lower() in ('1', 'true', 'sim', 'on')
+        atuais = list(pt.photos.all())
+        if atuais and not substituir:
             return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         # ── Cidade e país do ponto ──
@@ -2248,6 +2257,12 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if escolhida is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
 
+        # A melhor de agora já é a que está no ponto? Então não há o que trocar —
+        # copiar de novo só criaria um arquivo igual ocupando espaço.
+        fonte_escolhida = escolhida.source_id or escolhida.id
+        if atuais and any((im.source_id or im.id) == fonte_escolhida for im in atuais):
+            return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
+
         try:
             escolhida.image.open('rb')
             data = escolhida.image.read()
@@ -2267,6 +2282,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                               dominant_color=escolhida.dominant_color, color_bucket=escolhida.color_bucket)
         nova.image.save(f'auto{ext}', ContentFile(data), save=False)
         nova.save()
+        # A troca acontece DEPOIS de a nova existir: se algo falhasse no meio, o
+        # ponto ficaria sem foto por causa de um recarregar.
+        for im in atuais:
+            im.delete()
         _touch_unpublished(itinerary)
         return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
                         status=status.HTTP_201_CREATED)
