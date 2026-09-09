@@ -93,9 +93,12 @@ class Itinerary(models.Model):
     has_barco      = models.BooleanField('Transporte marítimo (Barco)', default=False)
     has_trem       = models.BooleanField('Transporte ferroviário (Trem)', default=False)
     has_terrestre  = models.BooleanField('Transporte terrestre', default=False)
-    # Categoria puxa da lista "Categorias de acomodação" (Configurações › Categorias),
-    # onde ficam Standard/Luxo/Internacional/Nacional etc.
-    category    = models.ForeignKey('config_api.ConfigListCategory', null=True, blank=True,
+    # Categoria puxa de Configurações › CATEGORIAS DE ROTEIRO. Já puxou de
+    # "Categoria de Acomodações" (`ConfigListCategory`), que é o cadastro das
+    # listas de passageiros: a tela de Categorias de Roteiro existia e não
+    # alimentava nada, e quem cadastrava lá não via a categoria aparecer no
+    # roteiro. A migração 0147 levou os nomes em uso para o cadastro certo.
+    category    = models.ForeignKey('config_api.ConfigItineraryCategory', null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name='itineraries', verbose_name='Categoria')
     continent   = models.ForeignKey('config_api.ConfigContinent', null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name='itineraries', verbose_name='Continente')
