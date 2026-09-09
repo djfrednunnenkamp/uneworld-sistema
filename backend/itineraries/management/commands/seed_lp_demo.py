@@ -16,7 +16,7 @@ from django.utils.timezone import make_aware
 
 from config_api.models import (
     Airline, Airport, ConfigAccommodation, ConfigCity, ConfigContinent,
-    ConfigCountry, ConfigItineraryType, ConfigListCategory, ConfigState,
+    ConfigCountry, ConfigListCategory, ConfigState,
 )
 from itineraries.models import (
     Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryDeparture,
@@ -49,8 +49,10 @@ class Command(BaseCommand):
         estado, _ = ConfigState.objects.get_or_create(country=pais, name='Río Negro', defaults={'code': 'RN'})
         cidade, _ = ConfigCity.objects.get_or_create(state=estado, name='Bariloche')
 
+        # O "tipo de roteiro" saiu do modelo: hoje o que classifica o roteiro é a
+        # CATEGORIA (`category`). O comando ainda importava e usava a classe
+        # antiga — quebrava no import, antes de semear qualquer coisa.
         categoria, _ = ConfigListCategory.objects.get_or_create(name='Internacional')
-        tipo_roteiro, _ = ConfigItineraryType.objects.get_or_create(name='Grupos com Guia')
 
         aero_origem, _ = Airport.objects.get_or_create(
             iata_code='GRU', defaults={'name': 'Aeroporto Internacional de Guarulhos', 'city': 'São Paulo', 'country': 'Brasil'})
@@ -81,7 +83,6 @@ class Command(BaseCommand):
                 'is_own_product': True,
                 'category': categoria,
                 'continent': continente,
-                'itinerary_type': tipo_roteiro,
                 'base_currency': 'BRL',
                 'status': 'ativo',
                 'visibility': 'unlisted',   # a publicação (endpoint) troca para 'public'
@@ -117,7 +118,6 @@ class Command(BaseCommand):
             it.has_voo = True
             it.category = categoria
             it.continent = continente
-            it.itinerary_type = tipo_roteiro
             it.base_currency = 'BRL'
             it.status = 'ativo'
             it.save()
@@ -125,7 +125,6 @@ class Command(BaseCommand):
         it.countries.set([pais])
         it.cities.set([cidade])
         it.airports.set([aero_origem, aero_destino])
-        it.itinerary_types.set([tipo_roteiro])
 
         # ── Saída (Voo) + trechos ──────────────────────────────────────────────
         saida, _ = ItineraryDeparture.objects.get_or_create(

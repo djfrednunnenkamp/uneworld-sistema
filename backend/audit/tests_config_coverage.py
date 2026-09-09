@@ -71,6 +71,18 @@ class CicloDeVidaNoLogTest(APITestCase):
         self.assertIn(r.status_code, (200, 201), r.content[:200])
         self.assertTrue(self._logs('CardBrand', 'create').exists())
 
+    def test_arredondamento_padrao_dos_pagamentos(self):
+        """O passo de arredondamento é regra de dinheiro: mudar o padrão muda o
+        valor da parcela de todo roteiro que ainda herda dele. Ficou de fora da
+        lista quando a tela foi criada."""
+        r = self.client.patch('/api/config/payment-settings/',
+                              {'installment_rounding': '5.00'}, format='json')
+        self.assertEqual(r.status_code, 200, r.content[:200])
+        log = self._logs('PaymentSettings', 'update').first()
+        self.assertIsNotNone(log, 'mudar o arredondamento padrão não foi logado')
+        # No log vai o rótulo da tela, não o nome do campo no banco.
+        self.assertEqual(log.changes['Arredondamento das parcelas (R$)']['depois'], '5.00')
+
     def test_importar_geografia_deixa_uma_linha_no_log(self):
         """A importação grava em lote (sem signal): 300 cidades novas não
         deixavam rastro. É UMA linha com os números — 300 linhas afogariam o

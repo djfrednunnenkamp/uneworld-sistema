@@ -109,6 +109,12 @@ def run_job(kind, label, fn, scope='config'):
     aparecerem na lista DURANTE a importação sem afogar o navegador."""
     job_id = uuid.uuid4().hex[:10]
     ultimo_aviso = [0.0]
+    # QUEM disparou o trabalho. A thread não herda o thread-local da requisição,
+    # então sem isto tudo o que o job grava sai no log assinado como "Sistema" —
+    # inclusive a exclusão em massa e a importação de planilha, que são
+    # exatamente as ações em que se quer saber de quem foi.
+    from audit.middleware import contexto_atual, usar_contexto
+    autor, ip, origem = contexto_atual()
 
     def progress(done, total):
         _send({'job_id': job_id, 'kind': kind, 'label': label,
@@ -132,7 +138,8 @@ def run_job(kind, label, fn, scope='config'):
         close_old_connections()
         progress(0, 1)
         try:
-            result = fn(progress) or {}
+            with usar_contexto(autor, ip, origem):
+                result = fn(progress) or {}
             _send({'job_id': job_id, 'kind': kind, 'label': label, 'status': 'done', **result})
         except Exception as e:
             _send({'job_id': job_id, 'kind': kind, 'label': label, 'status': 'error', 'error': str(e)})

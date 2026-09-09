@@ -1,5 +1,14 @@
+import sys
 from pathlib import Path
 from decouple import config
+
+# RODANDO A SUÍTE DE TESTES? O runner do Django troca o backend de e-mail do
+# próprio Django por um de memória, mas o envio transacional deste sistema sai
+# pela API do Resend (HTTP) — que o runner não intercepta. Sem esta bandeira, um
+# `manage.py test` mandava e-mail DE VERDADE para os endereços dos testes (e
+# alguns são reais, como operacional02@uneworld.com.br, que aparece no teste do
+# e-mail que pertence ao cargo). Ver users_api/email_service.py::_send.
+TESTING = 'test' in sys.argv or any(a.startswith('test') for a in sys.argv[1:2])
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 

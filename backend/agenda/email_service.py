@@ -4,6 +4,7 @@ import logging
 import resend
 from datetime import timedelta
 from django.conf import settings
+from core.testing import em_teste
 
 from ._logo import LOGO_CID, LOGO_B64_CONTENT, get_logo_src
 from core.logutils import mask_email
@@ -118,6 +119,15 @@ def _send(to, subject, html, email_type='other'):
     resend_ok  = bool(resend_key) and not resend_key.startswith('re_sua_chave')
     smtp_ok    = bool(getattr(settings, 'EMAIL_HOST', ''))
 
+    # TESTE NUNCA SAI DO PRÉDIO — a mesma trava do outro serviço de e-mail
+    # (users_api/email_service.py): o runner do Django não intercepta o Resend,
+    # que é chamado por HTTP, então rodar a suíte mandava e-mail de verdade.
+    if em_teste():
+        logger.debug('E-mail NÃO enviado (suíte de testes): %s → %s', subject, masked)
+        EmailLog.objects.create(to=to_str, subject=f'[TESTE, não enviado] {subject}'[:255],
+                                email_type=email_type, html_body=html_preview, success=True)
+        return True
+
     if resend_ok:
         return _send_via_resend(to_list, to_str, subject, html, html_preview, email_type, masked)
     if smtp_ok:
@@ -130,6 +140,10 @@ def _send(to, subject, html, email_type='other'):
 
 
 def _send_via_resend(to_list, to_str, subject, html, html_preview, email_type, masked):
+    # Trava de segurança no PRÓPRIO ponto de saída: quem chamar esta função
+    # direto (um teste, um script) não escapa da regra de cima.
+    if em_teste():
+        raise RuntimeError('Envio de e-mail bloqueado: a suíte de testes não fala com o serviço de verdade.')
     from .models import EmailLog
     resend.api_key = settings.RESEND_API_KEY
     _, use_cid = get_logo_src()
@@ -162,6 +176,10 @@ def _send_via_smtp(to_list, to_str, subject, html, html_preview, email_type, mas
     """Fallback SMTP (Django). O rastreamento por webhook do Resend não se aplica —
     o EmailLog fica sem resend_id, mas com success/status. Se o logo usa CID, anexa a
     imagem inline (multipart/related); se usa URL pública (BACKEND_URL), nada a anexar."""
+    # Trava de segurança no PRÓPRIO ponto de saída: quem chamar esta função
+    # direto (um teste, um script) não escapa da regra de cima.
+    if em_teste():
+        raise RuntimeError('Envio de e-mail bloqueado: a suíte de testes não fala com o serviço de verdade.')
     import base64
     from email.mime.image import MIMEImage
     from django.core.mail import EmailMultiAlternatives

@@ -59,7 +59,13 @@ def fetch_from_url(url):
     Usa safe_get (mesma proteção anti-SSRF dos scripts do sandbox): o link é
     fornecido pelo usuário, então não pode virar um caminho para o Django buscar
     endereços internos/metadata (A-05)."""
-    from .exchange_runner import safe_get
+    from .exchange_runner import safe_get, _check_url
+    # A trava do teste vem DEPOIS da validação do link: recusar endereço interno
+    # é parte da REGRA (tem teste próprio que exige o erro), não do envio.
+    from core.testing import em_teste
+    if em_teste():
+        _check_url(url)
+        return None
     resp = safe_get(url, timeout=TIMEOUT)
     resp.raise_for_status()
     try:
@@ -73,6 +79,11 @@ def fetch_from_url(url):
 def fetch_brl_rates():
     """Devolve {moeda: Decimal(taxa X→BRL)} para todas as moedas (exceto BRL),
     pela API global. Levanta exceção em caso de falha."""
+    # Suíte de testes não busca cotação na internet: o resultado ficaria nas
+    # mãos de um serviço de fora (e a conta é de alguém). Ver core/testing.py.
+    from core.testing import em_teste
+    if em_teste():
+        return {}
     resp = requests.get(API_URL, timeout=TIMEOUT)
     resp.raise_for_status()
     data = resp.json()

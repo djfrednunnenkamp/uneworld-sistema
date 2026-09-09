@@ -76,9 +76,15 @@ class PedidoDeDocumentoTest(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual([p['label'] for p in r.data['pendentes']], ['Passaporte'])
         self.assertTrue(r.data['needs_birth_date'])
-        # A página não conta nada da pessoa antes de ela se identificar.
-        self.assertNotIn('first_name', r.data)
+        # O NOME aparece antes do segundo fator — é o que diz à pessoa que o link
+        # é dela (a agência manda um para cada integrante da família, todos
+        # iguais). O resto da pessoa e da viagem, não.
+        # (o cadastro recalcula o nome completo a partir de primeiro + último;
+        #  esta fixture só tem o primeiro)
+        self.assertEqual(r.data['passenger_name'], 'Afonso')
         self.assertNotIn('passenger', r.data)
+        self.assertNotIn('birth_date', r.data)
+        self.assertNotIn('agencies', r.data)
 
         r = anon.post(f'/api/passengers/doc/{pedido["token"]}/verificar/',
                       {'birth_date': '1957-04-04'}, format='json')
@@ -549,3 +555,37 @@ class PortaPublicaAguentaAbusoTest(TestCase):
         r = self.anon.get(f'/api/passengers/doc/{self.pedido.token}/')
         self.assertNotIn('sessionid', r.cookies)
         self.assertNotIn('csrftoken', r.cookies)
+
+
+class NomeNaPaginaDoClienteTest(PedidoDeDocumentoTest):
+    """De quem é este link — a pergunta que a página não respondia.
+
+    A agência gera um endereço por integrante da família; todos abrem a mesma
+    tela pedindo "a data de nascimento do passageiro". Sem o nome, quem recebe
+    quatro links não sabe qual é o seu, e digita a data errada — que ainda por
+    cima gasta uma das cinco tentativas antes de o pedido queimar.
+    """
+
+    def test_o_nome_vem_na_abertura_do_link(self):
+        self.pax.last_name = 'Antonio Dick'
+        self.pax.save()
+        pedido = self._pedir()
+        r = APIClient().get(f'/api/passengers/doc/{pedido["token"]}/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['passenger_name'], 'Afonso Antonio Dick')
+
+    def test_cadastro_so_com_primeiro_nome_ainda_diz_de_quem_e(self):
+        pax = Passenger.objects.create(first_name='Marina', birth_date=date(1990, 5, 2))
+        pax.agencies.add(self.ag)
+        r = self.client.post('/api/passengers/doc-requests/',
+                             {'passenger': pax.id, 'doc_types': ['passport']}, format='json')
+        info = APIClient().get(f'/api/passengers/doc/{r.data["token"]}/')
+        self.assertEqual(info.data['passenger_name'], 'Marina')
+
+    def test_link_fechado_continua_nao_contando_nada(self):
+        """A porta fechada responde 404 — sem nome, sem nada."""
+        pedido = self._pedir()
+        DocumentRequest.objects.filter(token=pedido['token']).update(revoked_at=timezone.now())
+        r = APIClient().get(f'/api/passengers/doc/{pedido["token"]}/')
+        self.assertEqual(r.status_code, 404)
+        self.assertNotIn('passenger_name', r.data or {})

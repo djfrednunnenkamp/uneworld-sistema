@@ -96,6 +96,13 @@ class DriveNode(models.Model):
             from users_api.permissions import has_any_perm
             if has_any_perm(user, 'documentos_empresa_view'):
                 return True
+        # Painel de Usuários › Arquivos: quem tem users_files_view abre o Drive
+        # de qualquer pessoa (e por isso baixa/pré-visualiza os arquivos dela).
+        # É a mesma régua de `drive/arquivos_de_usuario.py`, aplicada aqui para
+        # que download/preview/miniatura sigam pelo caminho normal do Drive.
+        from users_api.permissions import has_any_perm as _tem_perm
+        if _tem_perm(user, 'users_files_view'):
+            return True
         from django.conf import settings
         if getattr(user, 'is_superuser', False) and getattr(settings, 'DRIVE_SUPERUSER_ACCESS', False):
             return True

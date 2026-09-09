@@ -161,6 +161,11 @@ class PassengerDocument(models.Model):
     expiry_date   = models.DateField('Validade', null=True, blank=True)
     issued_by     = models.CharField('Emissor / Órgão', max_length=200, blank=True)
     notes         = models.TextField('Notas', blank=True)
+    # ONDE A FRENTE TERMINA, quando o arquivo traz os dois lados empilhados.
+    # É o que permite endireitar UM LADO só: a foto da frente sai deitada e a de
+    # trás não, e girar a imagem inteira consertaria uma quebrando a outra.
+    # Nulo = um lado só (ou documento guardado antes desta marca existir).
+    divisao_y     = models.PositiveIntegerField('Fim da frente (px)', null=True, blank=True)
     uploaded_at   = models.DateTimeField('Enviado em', auto_now_add=True)
 
     # ── De onde veio, e se já foi conferido ──────────────────────────────────

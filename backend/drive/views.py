@@ -150,6 +150,60 @@ def _breadcrumb(folder):
     return crumb
 
 
+def aplicar_compartilhamento(node, dados, actor, de_quem=None):
+    """QUEM PASSA A VER ESTE ITEM — a regra, num lugar só.
+
+    `dados` aceita { shares: [{user, level}] } (level = view|comment|edit) e o
+    formato antigo { user_ids: [...] } (tudo em 'view'). A lista é ABSOLUTA:
+    quem não está nela deixa de ver.
+
+    Devolve None quando deu certo, ou a `Response` de recusa. Usada pelo dono
+    (action `share`) e pelo painel de Usuários, quando alguém com
+    `users_files_share` compartilha o arquivo DE OUTRA PESSOA — daí o `de_quem`,
+    que entra no log para o registro não parecer coisa do dono.
+    """
+    from django.contrib.auth.models import User
+    raw = dados.get('shares')
+    if raw is None:
+        raw = [{'user': uid, 'level': 'view'} for uid in (dados.get('user_ids') or [])]
+    wanted = {}
+    for s in raw or []:
+        uid = s.get('user') if isinstance(s, dict) else s
+        lvl = (s.get('level') if isinstance(s, dict) else 'view') or 'view'
+        if lvl not in ('view', 'comment', 'edit'):
+            lvl = 'view'
+        try:
+            wanted[int(uid)] = lvl
+        except (TypeError, ValueError):
+            continue
+    wanted.pop(node.owner_id, None)
+    users = list(User.objects.filter(id__in=list(wanted.keys())))
+    blocked = [u for u in users if not has_any_perm(u, 'documentos_receive')]
+    if blocked:
+        names = ', '.join(_user_label(u) for u in blocked)
+        return Response({'error': f'Sem permissão para receber documentos compartilhados: {names}.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    before = set(node.shared_with.values_list('id', flat=True))
+    node.shared_with.set(users)
+    node.share_levels = {str(u.id): wanted[u.id] for u in users}
+    node.save(update_fields=['share_levels'])
+    # Rastro no log: com quem passou a ser compartilhado (mostra a lista atual).
+    after = {u.id: u for u in users}
+    if before != set(after.keys()):
+        from audit.tracking import log_event
+        LVL = {'view': 'ver', 'comment': 'comentar', 'edit': 'editar'}
+        shared_desc = ', '.join(f'{_user_label(u)} ({LVL.get(wanted[uid], wanted[uid])})'
+                                for uid, u in after.items()) or 'ninguém'
+        mudancas = {'Compartilhado com': shared_desc}
+        if de_quem:
+            mudancas['Arquivo de'] = de_quem
+        log_event('share', model_name='DriveNode',
+                  model_label='Pasta' if node.kind == 'folder' else 'Documento',
+                  object_id=node.id, object_repr=node.name, user=actor,
+                  changes=mudancas)
+    return None
+
+
 class DriveNodeViewSet(viewsets.ModelViewSet):
     """Drive do usuário — pastas e arquivos, privados por padrão."""
     serializer_class   = DriveNodeSerializer
@@ -167,8 +221,12 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             need = ('documentos_create',)
         elif a == 'upload':
             need = ('documentos_upload',)
-        elif a in ('share', 'shareable_users', 'transfer'):
+        elif a in ('share', 'transfer'):
             need = ('documentos_share',)
+        elif a == 'shareable_users':
+            # A lista de "com quem dá para compartilhar" também serve ao painel
+            # de Usuários › Arquivos, onde quem compartilha não é o dono.
+            need = ('documentos_share', 'users_files_share')
         elif a == 'public_link':
             # Abrir um arquivo para a INTERNET é decisão de outro tamanho que
             # compartilhar com um colega — por isso permissão própria.
@@ -179,8 +237,13 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             need = ('documentos_purge',)
         elif a in ('update', 'partial_update', 'restore_version'):
             need = ('documentos_edit',)
+        elif a in ('download', 'preview', 'thumb', 'details', 'history', 'history_data'):
+            # Ler UM arquivo já identificado: quem entra pelo painel de Usuários
+            # (users_files_view) chega aqui sem ter o Drive próprio liberado.
+            # Quem pode ver o quê continua sendo decidido por `can_access`.
+            need = ('documentos_view', 'users_files_view')
         else:
-            # list/retrieve/config/download/preview/history/details/thumb/restore…
+            # list/retrieve/config/restore…
             need = ('documentos_view',)
         return [IsAuthenticated(), RequirePermission(*need)()]
 
@@ -536,42 +599,9 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         ou { user_ids: [...] } (compat, level 'view'). Só o dono, e só com quem tem
         permissão de RECEBER compartilhamentos (documentos_receive)."""
         node = self.get_object()
-        from django.contrib.auth.models import User
-        raw = request.data.get('shares')
-        if raw is None:
-            raw = [{'user': uid, 'level': 'view'} for uid in (request.data.get('user_ids') or [])]
-        wanted = {}
-        for s in raw:
-            uid = s.get('user') if isinstance(s, dict) else s
-            lvl = (s.get('level') if isinstance(s, dict) else 'view') or 'view'
-            if lvl not in ('view', 'comment', 'edit'):
-                lvl = 'view'
-            try:
-                wanted[int(uid)] = lvl
-            except (TypeError, ValueError):
-                continue
-        wanted.pop(node.owner_id, None)
-        users = list(User.objects.filter(id__in=list(wanted.keys())))
-        blocked = [u for u in users if not has_any_perm(u, 'documentos_receive')]
-        if blocked:
-            names = ', '.join(_user_label(u) for u in blocked)
-            return Response({'error': f'Sem permissão para receber documentos compartilhados: {names}.'},
-                            status=status.HTTP_400_BAD_REQUEST)
-        before = set(node.shared_with.values_list('id', flat=True))
-        node.shared_with.set(users)
-        node.share_levels = {str(u.id): wanted[u.id] for u in users}
-        node.save(update_fields=['share_levels'])
-        # Rastro no log: com quem passou a ser compartilhado (mostra a lista atual).
-        after = {u.id: u for u in users}
-        if before != set(after.keys()):
-            from audit.tracking import log_event
-            LVL = {'view': 'ver', 'comment': 'comentar', 'edit': 'editar'}
-            shared_desc = ', '.join(f'{_user_label(u)} ({LVL.get(wanted[uid], wanted[uid])})'
-                                    for uid, u in after.items()) or 'ninguém'
-            log_event('share', model_name='DriveNode',
-                      model_label='Pasta' if node.kind == 'folder' else 'Documento',
-                      object_id=node.id, object_repr=node.name, user=request.user,
-                      changes={'Compartilhado com': shared_desc})
+        erro = aplicar_compartilhamento(node, request.data, request.user)
+        if erro:
+            return erro
         return Response(DriveNodeSerializer(node, context={'request': request}).data)
 
     @action(detail=True, methods=['post'])

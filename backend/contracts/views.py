@@ -1028,7 +1028,8 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # contrato, na versão atual, com todas as páginas na ordem.
         # - Erros DEFINITIVOS (contrato/versão/ordem/faltando) → bloqueia sempre.
         # - QR ILEGÍVEL (scan ruim) → deixa confirmar manualmente (override_unverified):
-        #   segue para a revisão, mas marcado como NÃO verificado (aviso na revisão).
+        #   segue para a conferência do pagamento, mas marcado como NÃO
+        #   verificado (o aviso aparece na conferência).
         from django.conf import settings as dj_settings
         # verified = passou na conferência automática dos QR.
         verification = {'qr_status': 'verified', 'at': timezone.now().isoformat()}

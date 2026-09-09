@@ -346,17 +346,32 @@ _LEGAL_SUFFIX_RE = re.compile(
     r'\b(ltda|limitada|me|epp|eireli|s ?a|s/a|sa|cia|companhia|eppme)\b')
 
 
+def _essencia_do_nome(texto):
+    """Tira acento, pontuação e sufixo societário, e colapsa espaços."""
+    f = _fold(texto)
+    f = re.sub(r'[^a-z0-9 ]', ' ', f)
+    f = _LEGAL_SUFFIX_RE.sub(' ', f)
+    return re.sub(r'\s+', ' ', f).strip()
+
+
 def name_key(name, company_name=''):
     """Nome reduzido à sua essência, para comparar cadastros.
 
     Tira acento, pontuação e sufixo societário, e colapsa espaços — assim
     "MECATUR VIAGENS LTDA" e "Mecatur Viagens" viram a mesma chave, mas
     "KAYSER VIAGENS - UNIDADE FELIZ" e "KAYSER VIAGENS - UNIDADE NOVA
-    PETRÓPOLIS" continuam diferentes (são duas filiais)."""
-    f = _fold(name or company_name)
-    f = re.sub(r'[^a-z0-9 ]', ' ', f)
-    f = _LEGAL_SUFFIX_RE.sub(' ', f)
-    return re.sub(r'\s+', ' ', f).strip()
+    PETRÓPOLIS" continuam diferentes (são duas filiais).
+
+    QUANDO O NOME NÃO TEM ESSÊNCIA, VALE A RAZÃO SOCIAL. Existe agência
+    cadastrada com o nome fantasia "-------------------------": a pontuação toda
+    vira espaço e a chave sai VAZIA, e sem ela o e-mail sozinho não identifica
+    ninguém — exportar e reimportar a própria lista CRIAVA uma segunda agência.
+    Com a razão social ("Portal Turístico Ltda") a linha volta a se reconhecer.
+    """
+    essencia = _essencia_do_nome(name or company_name)
+    if not essencia and company_name:
+        essencia = _essencia_do_nome(company_name)
+    return essencia
 
 
 def email_name_key(email, name, company_name=''):
