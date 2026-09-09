@@ -936,6 +936,9 @@ def _payment_plan_snapshot(p):
         # "Escolher forma de pagamento" do roteiro já mostra os favoritos
         # marcados (e desmarcar remove), igual às formas adicionadas à mão.
         '_cfgId': p.id,
+        # `_vinculado`: esta cópia acompanha o modelo enquanto ninguém a editar
+        # dentro do roteiro (ver core/modelosDePagamento.py).
+        '_vinculado': True,
         'name': p.name,
         'a_vista': p.a_vista,
         'has_down_payment': p.has_down_payment,
@@ -1144,7 +1147,14 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # roteiro ainda não trouxe planos (criação em branco, não duplicação).
         if not it.payment_plans:
             from config_api.models import ConfigPaymentPlan
-            favs = ConfigPaymentPlan.objects.filter(is_favorite=True).order_by('name')
+            from core.modelosDePagamento import plano_serve
+            # E ele traz só os que SERVEM a este roteiro: a modalidade e a origem
+            # escolhidas na criação. Um bloqueio de parceiro não se paga como um
+            # produto próprio, e antes todo favorito caía em todo roteiro novo —
+            # quem montava apagava na mão o que não servia. Modelo sem
+            # classificação continua servindo a qualquer roteiro.
+            favs = [p for p in ConfigPaymentPlan.objects.filter(is_favorite=True).order_by('name')
+                    if plano_serve(p, it.product_kind, it.product_origin)]
             plans = [_payment_plan_snapshot(p) for p in favs]
             if plans:
                 it.payment_plans = plans

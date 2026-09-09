@@ -214,6 +214,18 @@ class ConfigPaymentPlan(models.Model):
     # Favorito: os modelos marcados entram AUTOMATICAMENTE em cada roteiro novo
     # (o usuário pode desmarcar/editar a cópia só no roteiro).
     is_favorite          = models.BooleanField('Favorito', default=False, db_index=True)
+    # ── PARA QUE TIPO DE ROTEIRO ESTE MODELO SERVE ──────────────────────────
+    # O mesmo pacote não se paga do mesmo jeito em toda parte: bloqueio de
+    # parceiro costuma ter entrada maior e menos parcelas do que produto
+    # próprio. Antes, "favorito" mandava o modelo para TODO roteiro novo e
+    # quem montava apagava na mão o que não servia.
+    #
+    # Os valores são os MESMOS do roteiro (`Itinerary.PRODUCT_KIND_CHOICES` e
+    # `PRODUCT_ORIGIN_CHOICES`) — é o que permite casar um com o outro.
+    # LISTA VAZIA = serve a qualquer um: é o padrão, e é o que mantém os
+    # modelos que já existiam funcionando como antes.
+    product_kinds        = models.JSONField('Modalidades atendidas', default=list, blank=True)
+    product_origins      = models.JSONField('Origens atendidas', default=list, blank=True)
     created_at           = models.DateTimeField('Criado em', auto_now_add=True)
     updated_at           = models.DateTimeField('Atualizado em', auto_now=True)
 

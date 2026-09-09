@@ -1628,7 +1628,34 @@ class PaymentPlanSerializer(serializers.ModelSerializer):
                   'has_down_payment', 'down_payment_mode', 'down_payment_value',
                   'down_payment_method', 'down_payment_methods',
                   'installments_count', 'payment_method', 'payment_methods',
-                  'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite']
+                  'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite',
+                  'product_kinds', 'product_origins']
+
+    def _classificacao(self, valores, validos, campo):
+        """Lista vazia = serve a qualquer roteiro (o padrão). Valor fora das
+        opções do roteiro não entra: guardado, ele viraria um filtro que nunca
+        casa e o modelo desapareceria dos roteiros sem explicação."""
+        if valores in (None, ''):
+            return []
+        if not isinstance(valores, list):
+            raise serializers.ValidationError('Envie uma lista.')
+        limpos, ruins = [], []
+        for v in valores:
+            t = str(v or '').strip()
+            if not t:
+                continue
+            (limpos if t in validos else ruins).append(t)
+        if ruins:
+            raise serializers.ValidationError('Valor desconhecido em %s: %s.' % (campo, ', '.join(ruins)))
+        return sorted(set(limpos), key=lambda x: list(validos).index(x))
+
+    def validate_product_kinds(self, v):
+        from itineraries.models import Itinerary
+        return self._classificacao(v, [c[0] for c in Itinerary.PRODUCT_KIND_CHOICES], 'Modalidade')
+
+    def validate_product_origins(self, v):
+        from itineraries.models import Itinerary
+        return self._classificacao(v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
 
     def validate_payment_methods(self, v):
         return self._formas(v)
@@ -1685,6 +1712,41 @@ class PaymentPlanViewSet(viewsets.ModelViewSet):
     pagination_class = None
     # Mesma área/permissão das formas de pagamento (settings_payment_methods_*).
     get_permissions = _settings_perm('settings_payment_methods')
+
+    def perform_update(self, serializer):
+        """VÍNCULO VIVO: mudar o modelo aqui muda os roteiros que o seguem.
+
+        Antes, a cópia no roteiro era uma foto para sempre: corrigir a entrada de
+        um modelo obrigava a abrir roteiro por roteiro. Agora a correção desce
+        sozinha, menos nos roteiros onde alguém editou aquela forma à mão --
+        esses passaram a ter a versão deles (o mesmo vínculo do hotel do
+        catálogo, ver core/modelosDePagamento.py).
+        """
+        plano = serializer.save()
+        self._descer_nos_roteiros(plano)
+
+    def _descer_nos_roteiros(self, plano):
+        from itineraries.models import Itinerary
+        from itineraries.views import _payment_plan_snapshot, _touch_unpublished
+        from core.modelosDePagamento import aplicar_modelo, segue_o_modelo
+
+        foto = _payment_plan_snapshot(plano)
+        for it in Itinerary.objects.exclude(payment_plans=[]).exclude(payment_plans=None):
+            novos, mudou = [], False
+            for item in (it.payment_plans or []):
+                if segue_o_modelo(item, plano.id):
+                    atualizado = aplicar_modelo(item, foto)
+                    mudou = mudou or atualizado != item
+                    novos.append(atualizado)
+                else:
+                    novos.append(item)
+            if not mudou:
+                continue
+            it.payment_plans = novos
+            # O contrato ainda lê UM modelo (`payment_plan`): mantém o primeiro.
+            it.payment_plan = novos[0] if novos else None
+            it.save(update_fields=['payment_plans', 'payment_plan'])
+            _touch_unpublished(it)
 
 
 class ExchangeRateSerializer(serializers.ModelSerializer):
