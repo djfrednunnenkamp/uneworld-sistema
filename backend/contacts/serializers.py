@@ -17,6 +17,7 @@ class ContactPersonSerializer(serializers.ModelSerializer):
     created_by_name = serializers.SerializerMethodField()
     photo_url       = serializers.SerializerMethodField()
     role_effective  = serializers.SerializerMethodField()
+    region_effective = serializers.SerializerMethodField()
     show_on_site    = serializers.SerializerMethodField()
     user_name       = serializers.SerializerMethodField()
 
@@ -24,7 +25,7 @@ class ContactPersonSerializer(serializers.ModelSerializer):
         model = ContactPerson
         fields = [
             'id', 'department', 'user', 'user_name', 'name', 'role', 'role_effective',
-            'region', 'email', 'phone', 'whatsapp_number',
+            'region', 'region_effective', 'email', 'phone', 'whatsapp_number',
             'photo', 'photo_url', 'show_on_site', 'order', 'is_active',
             'created_by', 'created_by_name', 'created_at', 'updated_at',
             'is_deleted', 'deleted_at',
@@ -68,6 +69,29 @@ class ContactPersonSerializer(serializers.ModelSerializer):
             return perms.job_role.name
         return obj.role or ''
 
+    def get_region_effective(self, obj):
+        """A REGIÃO de atuação: os estados do cargo do usuário mandam.
+
+        Fecha o mesmo caminho da foto e do cargo. O `region` da pessoa é texto
+        digitado nesta tela ("RS e SC"), e a tela vai sair — em 08/09 o cliente
+        pediu para removê-la, porque duplica o cadastro de Usuários. Os estados
+        já existem lá, escolhidos um a um: `ConfigJobRole.por_regiao` liga o
+        campo e `UserPermissions.job_role_states` guarda a lista.
+
+        Uma sigla sai sozinha ("RS"); duas ou mais viram "RS, SC e PR" — é
+        assim que a página de contato escreve, e é o texto que o filtro por UF
+        do site lê. Sem usuário ou sem estado, cai no que está gravado na
+        pessoa, que é o que preserva as entradas sem usuário vinculado.
+        """
+        perms = self._perms(obj)
+        estados = [str(uf).strip().upper() for uf in (perms.job_role_states or [])] if perms else []
+        estados = [uf for uf in estados if uf]
+        if not estados:
+            return obj.region or ''
+        if len(estados) == 1:
+            return estados[0]
+        return f'{", ".join(estados[:-1])} e {estados[-1]}'
+
     def get_show_on_site(self, obj):
         """Respeita o togglezinho do usuário.
 
@@ -104,6 +128,9 @@ class ContactDepartmentSerializer(serializers.ModelSerializer):
         read_only_fields = ['created_at', 'updated_at', 'is_deleted', 'deleted_at']
 
     def get_people(self, obj):
+        # `job_role_states` é JSONField na própria linha de permissões, então o
+        # select_related que já existia cobre a região também — nenhuma consulta
+        # a mais por pessoa.
         qs = (obj.people.filter(is_deleted=False)
               .select_related('user', 'user__permissions', 'user__permissions__job_role'))
         dados = ContactPersonSerializer(qs, many=True, context=self.context).data
