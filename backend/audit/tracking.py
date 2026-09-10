@@ -178,6 +178,7 @@ TRACKED_MODELS = {
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
     'PaymentSettings':          'Arredondamento padrão dos pagamentos',
+    'PricingSettings':          'Padrões dos valores (cálculo do roteiro)',
     # ── Faltavam: linhas do negócio que ninguém via mudar ──────────────────
     'ContactDepartment':        'Departamento (contatos)',
     'ContactPerson':            'Contato',

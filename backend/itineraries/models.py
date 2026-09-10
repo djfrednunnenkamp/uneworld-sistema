@@ -1199,6 +1199,23 @@ class ItineraryPricingConfig(models.Model):
     def __str__(self):
         return f'Precificação do roteiro {self.itinerary_id}'
 
+    @classmethod
+    def garantir(cls, itinerary):
+        """A config do cálculo deste roteiro — criando-a com os PADRÕES DA CASA
+        se ainda não existir (`config_api.PricingSettings`).
+
+        Ficam num lugar só porque o roteiro nasce por quatro caminhos diferentes
+        (abrir a aba Valores, calcular preço, duplicar, importar) e nascer com
+        markup diferente conforme o caminho seria impossível de explicar. Mudar o
+        padrão depois NÃO mexe em roteiro que já existe: o cálculo dele é
+        decisão de quem o montou.
+        """
+        from config_api.models import PricingSettings
+        return cls.objects.get_or_create(
+            itinerary=itinerary,
+            defaults=PricingSettings.get().valores_para_roteiro_novo(),
+        )
+
 
 class ItineraryCurrencyRate(models.Model):
     """Cotação TRAVADA de uma moeda no roteiro: 1 unidade da moeda = `rate` na

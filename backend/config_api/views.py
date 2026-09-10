@@ -26,7 +26,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
-                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, PaymentSettings, AIConnector,
+                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, PaymentSettings, PricingSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
 from users_api.permissions import RequirePermission
@@ -2902,6 +2902,32 @@ def payment_settings(request):
         ser.save()
         return Response(ser.data)
     return Response(PaymentSettingsSerializer(obj).data)
+
+
+# ── Padrões do CÁLCULO dos roteiros (aba Valores) ──────────────────────────
+
+class PricingSettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = PricingSettings
+        fields = ['base_pax', 'free_pax', 'free_mode', 'margin_mode', 'margin_percent',
+                  'final_fee_percent', 'min_pax', 'max_pax', 'min_margin_percent']
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def pricing_settings(request):
+    """Os padrões com que um roteiro NOVO nasce na aba Valores. Todo mundo lê (a
+    tela do roteiro mostra o que está herdando); só a operadora muda."""
+    u = request.user
+    obj = PricingSettings.get()
+    if request.method == 'PATCH':
+        if not bool(u and (u.is_staff or u.is_superuser)):
+            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+        ser = PricingSettingsSerializer(obj, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        return Response(ser.data)
+    return Response(PricingSettingsSerializer(obj).data)
 
 
 # ── Configurações de reserva (percentuais) ──────────────────────────────────

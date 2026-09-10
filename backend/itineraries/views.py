@@ -1529,7 +1529,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def pricing_config(self, request, pk=None):
         """Config do cálculo (get-or-create). PATCH atualiza a quantidade-base, margem etc."""
         obj = self.get_object()
-        cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+        cfg, _ = ItineraryPricingConfig.garantir(obj)
         if request.method == 'PATCH':
             # Snapshot ANTES para diff campo-a-campo (a config de preço não é um
             # model rastreado por signal; sem isto o log virava um marcador
@@ -1693,7 +1693,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         Body: { done: true|false }. Visão da operadora/Financeiro."""
         from .models import ItineraryPricingConfig
         obj = self.get_object()
-        cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+        cfg, _ = ItineraryPricingConfig.garantir(obj)
         cfg.custo_real_done = bool(request.data.get('done'))
         cfg.save(update_fields=['custo_real_done', 'updated_at'])
         return Response({'custo_real_done': cfg.custo_real_done})
@@ -1731,7 +1731,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         raw = request.query_params.get('pax', '')
         pax_list = [p for p in (raw.split(',') if raw else []) if p.strip()]
         if not pax_list:
-            cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+            cfg, _ = ItineraryPricingConfig.garantir(obj)
             b = cfg.base_pax or 15
             pax_list = sorted({max(1, b - 5), b, b + 5, b + 10})
         return Response({

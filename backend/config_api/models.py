@@ -1060,6 +1060,63 @@ class PaymentSettings(models.Model):
         return obj
 
 
+class PricingSettings(models.Model):
+    """Singleton dos PADRÕES DO CÁLCULO dos roteiros (aba Valores).
+
+    Quantidade-base, gratuidades, markup e taxa final vinham escritos no código
+    (15 pagantes, markup 80, taxa 0) — a casa que trabalha com outro número
+    corrigia isso em TODO roteiro novo, na mão, e bastava esquecer uma vez para o
+    preço sair errado.
+
+    Aqui fica o padrão da casa. Roteiro novo NASCE com ele; mudar o padrão depois
+    não mexe em roteiro que já existe — a mesma regra do arredondamento
+    (`PaymentSettings`) e dos percentuais de reserva (`ReservationSettings`).
+    Mexer no cálculo de um roteiro já montado é decisão de quem o montou, não
+    efeito colateral de uma configuração.
+    """
+    FREE_MODE_CHOICES = [
+        ('absorbed', 'Pagantes financiam os gratuitos'),
+        ('excluded', 'Cortesia do fornecedor (não gera custo)'),
+    ]
+    MARGIN_MODE_CHOICES = [('percent', 'Percentual'), ('decimal', 'Fator decimal')]
+
+    base_pax   = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
+    free_pax   = models.PositiveIntegerField('Passageiros gratuitos', default=0)
+    free_mode  = models.CharField('Tratamento dos gratuitos', max_length=12,
+                                  choices=FREE_MODE_CHOICES, default='absorbed')
+    # Markup por DIVISÃO: venda = net / fator (80 = fator 0,80).
+    margin_mode    = models.CharField('Tipo do markup', max_length=8, choices=MARGIN_MODE_CHOICES, default='percent')
+    margin_percent = models.DecimalField('Markup (valor)', max_digits=9, decimal_places=4, default=Decimal('80'))
+    # Taxa aplicada DEPOIS do markup, na aba Preços finais.
+    final_fee_percent = models.DecimalField('Taxa final (%)', max_digits=9, decimal_places=4, default=Decimal('0'))
+    # Limites de grupo e piso de margem: em branco = o roteiro nasce sem eles.
+    min_pax    = models.PositiveIntegerField('Quantidade mínima', null=True, blank=True)
+    max_pax    = models.PositiveIntegerField('Quantidade máxima estimada', null=True, blank=True)
+    min_margin_percent = models.DecimalField('Margem mínima (%)', max_digits=9, decimal_places=4, null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Padrões dos valores'
+        verbose_name_plural = 'Padrões dos valores'
+
+    def __str__(self):
+        return 'Padrões dos valores'
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    # Os campos que um roteiro NOVO herda daqui. `notes`, os percentuais de
+    # reserva e o resto não entram: ou são do roteiro, ou têm padrão próprio.
+    CAMPOS_HERDADOS = ('base_pax', 'free_pax', 'free_mode', 'margin_mode',
+                       'margin_percent', 'final_fee_percent',
+                       'min_pax', 'max_pax', 'min_margin_percent')
+
+    def valores_para_roteiro_novo(self):
+        "Dicionário pronto para criar o `ItineraryPricingConfig` de um roteiro."
+        return {c: getattr(self, c) for c in self.CAMPOS_HERDADOS}
+
+
 class ReservationSettings(models.Model):
     """Singleton de configurações de reserva.
 
