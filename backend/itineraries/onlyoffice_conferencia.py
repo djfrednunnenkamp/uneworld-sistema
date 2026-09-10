@@ -120,6 +120,44 @@ def _pedir_conversao(url, *, timeout=30):
     return False, f'resposta sem arquivo e sem erro: {resultado!r}'
 
 
+def conferir_allowed_hosts(*, timeout=10):
+    """O Django ACEITA uma requisição vinda pelo `ONLYOFFICE_BACKEND_URL`?
+
+    Esta é a conferência que encontrou o problema da produção da UneWorld em
+    10/09/2026, e é a mais direta de todas: não depende do Document Server
+    estar de pé. O Django chama o SEU PRÓPRIO `/healthz` pelo endereço que ele
+    manda o DS usar — mesma URL, mesmo cabeçalho `Host` — e vê o que volta.
+
+    Um 400 aqui é `DisallowedHost`: o nome do serviço (ex.: "backend") não está
+    no `ALLOWED_HOSTS`, e o Django recusa ANTES de chegar a qualquer view. Todas
+    as pontas caem juntas, e nenhuma mensagem do editor diz isso.
+    """
+    backend = getattr(settings, 'ONLYOFFICE_BACKEND_URL', '') or ''
+    if not backend:
+        return None, 'não conferido (falta ONLYOFFICE_BACKEND_URL)'
+
+    from urllib.parse import urlparse
+    host = (urlparse(backend).hostname or '?').strip()
+    try:
+        with urllib.request.urlopen(f'{backend.rstrip("/")}/healthz', timeout=timeout) as r:
+            codigo = r.status
+    except urllib.error.HTTPError as e:
+        codigo = e.code
+    except Exception as e:
+        return False, (f'não alcancei {backend} de dentro do próprio Django — o nome '
+                       f'"{host}" resolve nesta rede? ({e})')
+
+    if codigo == 400:
+        return False, (f'o Django RECUSOU a requisição com 400: "{host}" não está no '
+                       f'ALLOWED_HOSTS. É o cabeçalho Host que o Document Server envia, '
+                       f'então o download do documento e o callback de salvar levam 400 '
+                       f'antes de chegar a qualquer view. Acrescente "{host}" ao '
+                       f'ALLOWED_HOSTS do .env.')
+    if codigo != 200:
+        return False, f'o /healthz respondeu HTTP {codigo} por este endereço'
+    return True, f'o Django aceita requisições com Host "{host}"'
+
+
 def conferir(*, timeout=30):
     """Confere a ligação inteira. Devolve uma lista de (titulo, ok, detalhe).
 
@@ -130,6 +168,7 @@ def conferir(*, timeout=30):
     backend = getattr(settings, 'ONLYOFFICE_BACKEND_URL', '') or ''
     segredo = getattr(settings, 'ONLYOFFICE_JWT_SECRET', '') or ''
 
+    ok_hosts, detalhe_hosts = conferir_allowed_hosts(timeout=min(timeout, 10))
     saida = [
         ('ONLYOFFICE_DS_URL', bool(ds), ds or 'VAZIO — o editor não abre sem isto'),
         ('ONLYOFFICE_BACKEND_URL', bool(backend),
@@ -138,6 +177,7 @@ def conferir(*, timeout=30):
         # fail-closed: sem segredo, NENHUM salvamento é aceito.
         ('ONLYOFFICE_JWT_SECRET', bool(segredo),
          'definido' if segredo else 'VAZIO — todo salvamento será recusado (o callback exige o JWT)'),
+        ('ALLOWED_HOSTS aceita o endereço de volta', ok_hosts, detalhe_hosts),
     ]
 
     if not ds:

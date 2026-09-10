@@ -291,16 +291,27 @@ culpado. As três variáveis ficam no `.env`:
 | `ONLYOFFICE_BACKEND_URL` | endereço deste backend alcançável **de dentro** do container do DS | `http://backend:8000` |
 | `ONLYOFFICE_JWT_SECRET` | segredo compartilhado entre o backend e o DS (a **mesma** variável alimenta os dois) | `openssl rand -hex 32` |
 
-Os erros mais comuns:
+Os erros mais comuns, na ordem em que aparecem na vida real:
 
-- **segredo vazio** — o editor abre, o documento não carrega e o salvamento é
-  recusado. Desde 10/09/2026 o sistema recusa antes: a tela diz "a edição no
-  navegador ainda não está configurada neste servidor" e oferece o download, em
-  vez de abrir um editor que não funciona;
+- **o nome do serviço não está no `ALLOWED_HOSTS`** — foi a causa na produção da
+  UneWorld em 10/09/2026, e é a mais traiçoeira. O DS chama o Django como
+  `http://backend:8000`, então o cabeçalho `Host` das requisições dele é
+  `backend:8000`. Sem `backend` no `ALLOWED_HOSTS`, o Django responde **400
+  (DisallowedHost) antes de qualquer view** — e as duas pontas caem juntas: o
+  download do documento ("Erro ao baixar arquivo") e o callback de salvar ("O
+  documento não pode ser gravado"). Nada no `.env` sugeria isso: quem escreve
+  `ALLOWED_HOSTS` pensa em quem acessa de fora, e este é um chamador de dentro
+  da rede do compose. **Desde 10/09/2026 o `settings.py` acrescenta esse host
+  sozinho**, derivado do próprio `ONLYOFFICE_BACKEND_URL` — mas num servidor com
+  imagem antiga o sintoma é este, e a saída é acrescentar `backend` à lista;
 - **`ONLYOFFICE_BACKEND_URL` com `localhost` ou `host.docker.internal`** — de
   dentro do container do DS, `localhost` é ele mesmo, e `host.docker.internal`
   só existe no Docker Desktop (Windows/Mac). Num servidor Linux, use o nome do
   serviço: `http://backend:8000`;
+- **segredo vazio** — o editor abre, o documento não carrega e o salvamento é
+  recusado. Desde 10/09/2026 o sistema recusa antes: a tela diz "a edição no
+  navegador ainda não está configurada neste servidor" e oferece o download, em
+  vez de abrir um editor que não funciona;
 - **segredo diferente dos dois lados** — o `JWT_SECRET` do serviço `onlyoffice`
   lê a mesma variável do `.env`, então isso só acontece se o container do DS não
   foi recriado depois de trocar o segredo (`up -d` resolve).

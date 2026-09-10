@@ -6,13 +6,14 @@ aponta o culpado — o nome da variável, ou o segredo diferente entre os dois
 lados —, porque é ela que economiza a hora de quem vai consertar.
 """
 import json
+import urllib.error
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
 from itineraries import onlyoffice
-from itineraries.onlyoffice_conferencia import (conferir, diagnostico_da_conversao,
-                                                _pedir_conversao)
+from itineraries.onlyoffice_conferencia import (conferir, conferir_allowed_hosts,
+                                                diagnostico_da_conversao, _pedir_conversao)
 
 
 class RespostaFalsa:
@@ -173,3 +174,46 @@ class EdicaoSoAbreQuandoPodeFuncionarTest(SimpleTestCase):
     def test_com_as_tres_variaveis_abre(self):
         self.assertTrue(onlyoffice.is_configured())
         self.assertTrue(onlyoffice.ds_file_url('/api/drive/oo-download/', {'t': 'node', 'id': 1}))
+
+
+@override_settings(ONLYOFFICE_BACKEND_URL='http://backend:8000')
+class AllowedHostsTest(SimpleTestCase):
+    """A conferência que encontrou o problema da produção da UneWorld: o Django
+    respondia 400 a TODA requisição vinda do Document Server porque "backend"
+    não estava no ALLOWED_HOSTS. Nenhuma mensagem do editor dizia isso."""
+
+    def test_quatrocentos_e_allowed_hosts_e_diz_o_que_acrescentar(self):
+        erro = urllib.error.HTTPError('http://backend:8000/healthz', 400, 'Bad Request', {}, None)
+        with patch('urllib.request.urlopen', side_effect=erro):
+            ok, detalhe = conferir_allowed_hosts(timeout=1)
+
+        self.assertFalse(ok)
+        self.assertIn('ALLOWED_HOSTS', detalhe)
+        # O nome exato a acrescentar, não uma dica genérica: é o que resolve.
+        self.assertIn('"backend"', detalhe)
+
+    def test_duzentos_passa(self):
+        class Ok:
+            status = 200
+
+            def __enter__(self): return self
+
+            def __exit__(self, *a): return False
+
+        with patch('urllib.request.urlopen', return_value=Ok()):
+            ok, detalhe = conferir_allowed_hosts(timeout=1)
+
+        self.assertTrue(ok)
+        self.assertIn('backend', detalhe)
+
+    def test_nome_que_nao_resolve_fala_de_rede_nao_de_allowed_hosts(self):
+        with patch('urllib.request.urlopen', side_effect=OSError('Name or service not known')):
+            ok, detalhe = conferir_allowed_hosts(timeout=1)
+
+        self.assertFalse(ok)
+        self.assertIn('resolve', detalhe)
+        self.assertNotIn('ALLOWED_HOSTS', detalhe)
+
+    @override_settings(ONLYOFFICE_BACKEND_URL='')
+    def test_sem_endereco_nao_conta_como_falha(self):
+        self.assertIsNone(conferir_allowed_hosts()[0])
