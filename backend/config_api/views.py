@@ -26,7 +26,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
-                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, PaymentSettings, AIConnector,
+                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ConfigTeam, ReservationSettings, PaymentSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
 from users_api.permissions import RequirePermission
@@ -953,6 +953,26 @@ class JobRoleViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = ConfigJobRole.objects.all()
+        q = self.request.query_params.get('q', '').strip()
+        return qs.filter(name__icontains=q) if q else qs
+
+
+class TeamSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigTeam
+        fields = ['id', 'name', 'order']
+
+
+class TeamViewSet(viewsets.ModelViewSet):
+    """Grupos (Time de FIT, Comercial, Cruzeiros…) escolhidos no perfil do
+    usuário. É o que separa as pessoas na página pública de contato do site —
+    ver o docstring de `ConfigTeam`."""
+    serializer_class = TeamSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_teams')
+
+    def get_queryset(self):
+        qs = ConfigTeam.objects.all()
         q = self.request.query_params.get('q', '').strip()
         return qs.filter(name__icontains=q) if q else qs
 

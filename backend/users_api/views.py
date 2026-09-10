@@ -95,6 +95,17 @@ def _valid_job_role_id(v):
     return v if ConfigJobRole.objects.filter(id=v).exists() else None
 
 
+def _valid_team_id(v):
+    """O GRUPO recebido: só aceita um id de ConfigTeam existente; senão None
+    (limpa o grupo). Mesma regra do cargo, logo acima — id inventado não vira
+    vínculo silencioso, e a pessoa some da página de contato do site em vez de
+    aparecer num grupo que não existe."""
+    if not v:
+        return None
+    from config_api.models import ConfigTeam
+    return v if ConfigTeam.objects.filter(id=v).exists() else None
+
+
 # ── Identidade da pessoa (CPF) ───────────────────────────────────────────────
 # O e-mail da operadora é do CARGO: quem sai devolve o endereço e quem entra o
 # assume. Por isso o e-mail não identifica ninguém — o CPF identifica.
@@ -219,6 +230,7 @@ CAMPOS_DA_LISTA = (
     'permissions__former_email', 'permissions__avatar',
     'permissions__is_seller', 'permissions__is_promoter',
     'permissions__job_role__name', 'permissions__job_role_states',
+    'permissions__team__name',
     'permissions__profile_id', 'permissions__profile__name',
     'permissions__is_deleted', 'permissions__deleted_at', 'permissions__updated_at',
 )
@@ -315,6 +327,7 @@ def linhas_da_listagem(users, seletor=False):
             # A coluna "Cargo" mostra "Promotor · RS, SC": sem os estados, dois
             # promotores de regiões diferentes ficam idênticos na lista.
             'job_role_states': list(r['permissions__job_role_states'] or []),
+            'team_name':     r['permissions__team__name'],
             # A senha só é lida para responder "esta conta já tem senha?" — o
             # hash não entra na resposta.
             'has_account':   is_password_usable(r['password'] or ''),
@@ -382,6 +395,11 @@ def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
         # marca do cargo — é ela que faz a tela pedir (ou não) os estados.
         'job_role_states': list(perms.job_role_states or []),
         'job_role_por_regiao': bool(perms.job_role.por_regiao) if perms.job_role_id else False,
+        # GRUPO (time) da pessoa — o que separa as pessoas na página de contato
+        # do site. Ao lado do cargo porque são a mesma pergunta para quem
+        # preenche ("onde esta pessoa está na operadora"), e o cargo não o diz.
+        'team':          perms.team_id,
+        'team_name':     perms.team.name if perms.team_id else None,
         'show_on_site':  perms.show_on_site,
         'avatar_url':   perms.avatar.url if perms.avatar else None,
         'avatar_original_url': perms.avatar_original.url if perms.avatar_original else None,
@@ -862,7 +880,7 @@ def user_create(request):
 
     if ('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data
             or 'seller_commission_percent' in data or 'job_role' in data
-            or 'job_role_states' in data or 'show_on_site' in data):
+            or 'job_role_states' in data or 'team' in data or 'show_on_site' in data):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
@@ -880,6 +898,8 @@ def user_create(request):
             fields.append('seller_commission_percent')
         if 'job_role' in data:
             perms.job_role_id = _valid_job_role_id(data.get('job_role')); fields.append('job_role')
+        if 'team' in data:
+            perms.team_id = _valid_team_id(data.get('team')); fields.append('team')
         if 'job_role' in data or 'job_role_states' in data:
             bruto = data.get('job_role_states', perms.job_role_states)
             perms.job_role_states = _estados_do_cargo(perms.job_role_id, bruto)
@@ -1044,7 +1064,7 @@ def user_update(request, pk):
                     perms.save(update_fields=['profile'])
     else:
         get_user_permissions(user).save()
-    if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data
+    if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data or 'team' in data
             or 'job_role_states' in data
             or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
             or 'require_two_factor' in data)
@@ -1068,6 +1088,8 @@ def user_update(request, pk):
             fields.append('seller_commission_percent')
         if 'job_role' in data:
             perms.job_role_id = _valid_job_role_id(data.get('job_role')); fields.append('job_role')
+        if 'team' in data:
+            perms.team_id = _valid_team_id(data.get('team')); fields.append('team')
         if 'job_role' in data or 'job_role_states' in data:
             bruto = data.get('job_role_states', perms.job_role_states)
             perms.job_role_states = _estados_do_cargo(perms.job_role_id, bruto)
