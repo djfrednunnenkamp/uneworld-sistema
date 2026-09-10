@@ -29,6 +29,19 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
+# Cabeçalho de identificação nas chamadas ao Document Server.
+#
+# ===== POR QUE UM User-Agent EXPLÍCITO É OBRIGATÓRIO =====
+# O DS da UneWorld fica atrás da Cloudflare, e ela RECUSA com 403 ("error code:
+# 1010" — assinatura de navegador banida) quem chega com o User-Agent padrão do
+# Python. O efeito era invisível: `render_thumbnail` engole qualquer exceção e
+# devolve None, então as MINIATURAS dos documentos simplesmente não apareciam,
+# sem erro em lugar nenhum. Conferido em produção em 10/09/2026: sem cabeçalho,
+# 403; com este, 200.
+#
+# Um nome honesto passa — não é preciso fingir ser um navegador.
+AGENTE_HTTP = 'UneWorld-Intranet/1.0'
+
 
 def recusar_callback(motivo, **contexto):
     """Recusa o callback de salvamento REGISTRANDO o motivo.
@@ -154,7 +167,8 @@ def fetch_saved_file(url: str, timeout: int = 30) -> bytes:
 
     if urlparse(url).scheme not in ('http', 'https'):
         raise ValueError('Esquema de URL não permitido no callback.')
-    r = requests.get(url, timeout=timeout, allow_redirects=False)
+    r = requests.get(url, timeout=timeout, allow_redirects=False,
+                     headers={'User-Agent': AGENTE_HTTP})
     r.raise_for_status()
     return r.content
 
@@ -226,7 +240,8 @@ def render_thumbnail(*, file_url, ext, doc_key, title, width=480, height=360):
     }
     secret = getattr(settings, 'ONLYOFFICE_JWT_SECRET', '')
     body = dict(payload)
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json',
+               'User-Agent': AGENTE_HTTP}
     if secret:
         body['token'] = jwt_encode(payload, secret)
         headers['Authorization'] = 'Bearer ' + jwt_encode({'payload': payload}, secret)
@@ -238,7 +253,8 @@ def render_thumbnail(*, file_url, ext, doc_key, title, width=480, height=360):
         out_url = result.get('fileUrl')
         if not out_url:
             return None
-        with urllib.request.urlopen(out_url, timeout=30) as r2:
+        pedido = urllib.request.Request(out_url, headers={'User-Agent': AGENTE_HTTP})
+        with urllib.request.urlopen(pedido, timeout=30) as r2:
             return r2.read()
     except Exception:
         return None
