@@ -50,7 +50,7 @@ class SemConfiguracaoTest(SimpleTestCase):
         conferido" (None) — dizer "falhou" ali culparia a rede por um .env
         incompleto."""
         por_titulo = {t: (ok, d) for t, ok, d in conferir()}
-        for titulo in ('Django -> Document Server', 'Document Server -> Django'):
+        for titulo in ('Django -> Document Server (miniaturas)', 'Document Server -> Django'):
             ok, detalhe = por_titulo[titulo]
             self.assertIsNone(ok, titulo)
             self.assertIn('não conferido', detalhe, titulo)
@@ -63,7 +63,7 @@ class ComConfiguracaoTest(SimpleTestCase):
         with patch('urllib.request.urlopen', side_effect=OSError('conexão recusada')):
             por_titulo = {t: (ok, d) for t, ok, d in conferir(timeout=1)}
 
-        ok, detalhe = por_titulo['Django -> Document Server']
+        ok, detalhe = por_titulo['Django -> Document Server (miniaturas)']
         self.assertFalse(ok)
         self.assertIn('http://ds:80', detalhe)
         # O segundo sentido depende do primeiro: não é falha, é "não deu para ver".
@@ -79,7 +79,7 @@ class ComConfiguracaoTest(SimpleTestCase):
         with patch('urllib.request.urlopen', side_effect=falso):
             por_titulo = {t: (ok, d) for t, ok, d in conferir(timeout=1)}
 
-        self.assertTrue(por_titulo['Django -> Document Server'][0])
+        self.assertTrue(por_titulo['Django -> Document Server (miniaturas)'][0])
         self.assertTrue(por_titulo['Document Server -> Django'][0])
 
     def test_o_ds_que_nao_alcanca_o_django_aponta_a_variavel_certa(self):
@@ -217,3 +217,31 @@ class AllowedHostsTest(SimpleTestCase):
     @override_settings(ONLYOFFICE_BACKEND_URL='')
     def test_sem_endereco_nao_conta_como_falha(self):
         self.assertIsNone(conferir_allowed_hosts()[0])
+
+
+@override_settings(ONLYOFFICE_DS_URL='https://office.exemplo.com', ONLYOFFICE_BACKEND_URL='http://backend:8000',
+                   ONLYOFFICE_JWT_SECRET='segredo')
+class CloudflareNaFrenteDoDsTest(SimpleTestCase):
+    """O DS da UneWorld fica atrás da Cloudflare, que recusa com 403 ("error
+    code: 1010") quem chega com o User-Agent padrão do Python. Isso deixava as
+    MINIATURAS dos documentos sem aparecer, sem erro em lugar nenhum:
+    `render_thumbnail` engole a exceção e devolve None."""
+
+    def test_toda_chamada_ao_ds_se_identifica(self):
+        vistos = []
+
+        def falso(req, *a, **k):
+            vistos.append({k.lower(): v for k, v in req.headers.items()})
+            url = req.full_url
+            return RespostaFalsa(b'true' if url.endswith('/healthcheck')
+                                 else json.dumps({'fileUrl': 'x'}).encode())
+
+        with patch('urllib.request.urlopen', side_effect=falso):
+            conferir(timeout=1)
+
+        self.assertTrue(vistos, 'nenhuma chamada saiu')
+        for headers in vistos:
+            self.assertIn('User-agent'.lower(), headers)
+            self.assertEqual(headers['user-agent'], onlyoffice.AGENTE_HTTP)
+        # Um nome honesto basta — não é preciso fingir ser navegador.
+        self.assertNotIn('Mozilla', onlyoffice.AGENTE_HTTP)

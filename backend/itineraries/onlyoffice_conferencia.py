@@ -95,7 +95,8 @@ def _pedir_conversao(url, *, timeout=30):
     }
     secret = getattr(settings, 'ONLYOFFICE_JWT_SECRET', '')
     body = dict(payload)
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json',
+               'User-Agent': onlyoffice.AGENTE_HTTP}
     if secret:
         body['token'] = onlyoffice.jwt_encode(payload, secret)
         headers['Authorization'] = 'Bearer ' + onlyoffice.jwt_encode({'payload': payload}, secret)
@@ -181,24 +182,33 @@ def conferir(*, timeout=30):
     ]
 
     if not ds:
-        saida.append(('Django -> Document Server', None, 'não conferido (falta ONLYOFFICE_DS_URL)'))
+        saida.append(('Django -> Document Server (miniaturas)', None,
+                      'não conferido (falta ONLYOFFICE_DS_URL)'))
         saida.append(('Document Server -> Django', None, 'não conferido (falta ONLYOFFICE_DS_URL)'))
         return saida
 
     # ── Django → DS ──
     alcanca_ds = False
     try:
-        with urllib.request.urlopen(f'{ds.rstrip("/")}/healthcheck', timeout=timeout) as r:
+        # Com User-Agent explícito: sem ele a Cloudflare que fica na frente do DS
+        # responde 403 e a conferência acusaria um serviço saudável de estar fora.
+        pedido = urllib.request.Request(f'{ds.rstrip("/")}/healthcheck',
+                                        headers={'User-Agent': onlyoffice.AGENTE_HTTP})
+        with urllib.request.urlopen(pedido, timeout=timeout) as r:
             corpo = r.read().decode('utf-8', 'replace').strip().lower()
         alcanca_ds = 'true' in corpo
-        saida.append(('Django -> Document Server', alcanca_ds,
+        saida.append(('Django -> Document Server (miniaturas)', alcanca_ds,
                       'o Document Server respondeu que está saudável' if alcanca_ds
                       else f'respondeu algo inesperado no /healthcheck: {corpo[:80]!r}'))
     except Exception as e:
-        saida.append(('Django -> Document Server', False,
+        saida.append(('Django -> Document Server (miniaturas)', False,
                       f'não alcancei {ds} — o serviço está de pé e a porta acessível? ({e})'))
 
     # ── DS → Django ──
+    # Este é o sentido que a EDIÇÃO usa (baixar o documento e salvar). O de cima
+    # serve só para as miniaturas; medi-lo primeiro é conveniência, não
+    # pré-requisito — mas a conversão é o único jeito de provar este daqui, e
+    # ela é pedida AO DS.
     if not alcanca_ds:
         saida.append(('Document Server -> Django', None,
                       'não conferido (o Django não alcança o Document Server)'))
