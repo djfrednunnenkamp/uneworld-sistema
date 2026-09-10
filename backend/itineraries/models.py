@@ -134,6 +134,17 @@ class Itinerary(models.Model):
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
     custom_clauses = models.JSONField('Cláusulas personalizadas', default=list, blank=True)
+    # A CLÁUSULA PADRÃO (a com a estrelinha, `ContractClause.is_default`) vale em
+    # TODO roteiro sem precisar ser marcada: é a regra da casa. Aqui ficam as
+    # exceções — as padrão que ESTE roteiro tirou de propósito.
+    #
+    # Guardar a exceção, e não a marcação, é o que faz a estrelinha nova aparecer
+    # sozinha nos roteiros que já existem (antes, virar padrão só valia para os
+    # roteiros criados depois) e o que impede a retirada de ser desfeita no
+    # próximo carregamento. Tirar uma padrão exige permissão própria
+    # (`roteiros_clausulas_padrao`): é abrir mão de uma regra que a casa decidiu
+    # que vale para todos.
+    clauses_removed = models.JSONField('Cláusulas padrão removidas deste roteiro', default=list, blank=True)
     # CLÁUSULA QUE DEPENDE DO TRANSPORTE — e da escolha de cada passageiro.
     #
     # O mesmo roteiro é vendido com e sem o transporte: quem compra o aéreo junto

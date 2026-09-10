@@ -642,6 +642,10 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     continent_name = serializers.CharField(source='continent.name', read_only=True, default=None)
     accommodation_lines = ItineraryAccommodationLineSerializer(many=True, required=False)
     clauses_data        = serializers.SerializerMethodField()
+    # Os ids que REALMENTE valem no contrato deste roteiro: as marcadas + as
+    # PADRÃO que ele não tirou (`itineraries/clausulasPadrao.py`). O contrato lê
+    # daqui — assim a regra mora num lugar só, no servidor.
+    clauses_effective   = serializers.SerializerMethodField()
     shared_agencies_data = serializers.SerializerMethodField()
 
     # ── Novos campos (WordPress) — todos ADITIVOS e opcionais ──
@@ -775,6 +779,10 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
             raise serializers.ValidationError('Formato inválido.')
         return {k: v for k, v in value.items() if k in SLOTS_DE_TRANSPORTE and v not in (None, '')}
 
+    def get_clauses_effective(self, obj):
+        from .clausulasPadrao import clausulas_do_roteiro
+        return sorted(clausulas_do_roteiro(obj))
+
     def get_clauses_data(self, obj):
         # Cláusulas marcadas (M2M) + as escritas só para este roteiro, numa lista
         # só. A cadastrada cujo texto foi trocado AQUI sai com o texto daqui —
@@ -789,7 +797,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
         model  = Itinerary
         fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
                   'has_voo', 'has_barco', 'has_terrestre', 'has_trem',
-                  'clauses', 'custom_clauses', 'clauses_data',
+                  'clauses', 'custom_clauses', 'clauses_data', 'clauses_removed', 'clauses_effective',
                   'transport_clauses', 'transport_clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
                   'base_currency',
@@ -854,6 +862,33 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
                             'has_unpublished_changes', 'published_at']
 
     # ── Persistência das child tables (padrão rebuild, igual accommodation_lines) ──
+    def _guardar_clausulas_padrao(self, instance, validated_data):
+        """A cláusula PADRÃO (estrelinha) vale em todo roteiro; tirá-la exige
+        permissão própria. A trava fica aqui, e não só na tela: a tela é
+        conveniência, o servidor é quem garante.
+
+        Duas portas levam ao mesmo lugar e as duas passam por aqui: mandar a
+        cláusula fora de `clauses` e mandar o id em `clauses_removed`."""
+        from .clausulasPadrao import ids_padrao, sanear_remocoes, pode_tirar_padrao
+        user = getattr(self.context.get('request'), 'user', None)
+        mexeu_removidas = 'clauses_removed' in validated_data
+        mexeu_marcadas = 'clauses' in validated_data
+        if not (mexeu_removidas or mexeu_marcadas):
+            return
+        padrao = ids_padrao()
+        atuais = {int(i) for i in (instance.clauses_removed or []) if str(i).isdigit()}
+        if mexeu_removidas:
+            validated_data['clauses_removed'] = sanear_remocoes(validated_data['clauses_removed'], atuais, user)
+        # Desmarcar pela lista de marcadas: sem permissão, a padrão volta para ela.
+        if mexeu_marcadas and not pode_tirar_padrao(user):
+            enviadas = {c.id if hasattr(c, 'id') else int(c) for c in validated_data['clauses']}
+            antes = set(instance.clauses.values_list('id', flat=True))
+            tiradas_agora = (antes & padrao) - enviadas
+            if tiradas_agora:
+                from config_api.models import ContractClause
+                validated_data['clauses'] = list(validated_data['clauses']) + list(
+                    ContractClause.objects.filter(id__in=tiradas_agora))
+
     def _save_accommodation_lines(self, itinerary, lines):
         itinerary.accommodation_lines.all().delete()
         # Uma categoria por partida: colapsa duplicatas de (tipo, partida) mantendo
@@ -995,6 +1030,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         accommodation_lines = validated_data.pop('accommodation_lines', None)
         days                = validated_data.pop('days', None)
+        self._guardar_clausulas_padrao(instance, validated_data)
         old_snap = self._audit_snapshot(instance)      # antes de mexer
         instance._skip_audit_signal = True             # eu logo o diff completo abaixo
         instance = super().update(instance, validated_data)

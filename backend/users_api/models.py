@@ -217,6 +217,8 @@ class UserPermissions(models.Model):
     roteiros_images_from_gallery = models.BooleanField(default=False)  # pode puxar imagens da galeria pros roteiros
     # Permissão restrita: SÓ editar/enviar as imagens das LÂMINAS do roteiro (nada mais).
     roteiros_laminas_edit = models.BooleanField(default=False)
+    # Desmarcar cláusula PADRÃO (estrelinha) num roteiro — ver Itinerary.clauses_removed.
+    roteiros_clausulas_padrao = models.BooleanField(default=False)
     # ── Os botões de IA do roteiro, um a um ──────────────────────────────────
     # Cada "Importar/Montar com IA" tem a sua chave: quem cuida do aéreo pode
     # ganhar a IA dos VOOS sem ganhar a do roteiro inteiro. São permissões de
