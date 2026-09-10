@@ -1010,7 +1010,7 @@ def drive_document_callback(request, pk):
     sobrescrevemos o nó do Drive."""
     node = DriveNode.objects.filter(pk=pk, kind='file').first()
     if not node:
-        return Response({'error': 1})
+        return Response(onlyoffice.recusar_callback('arquivo não encontrado no Drive', no=pk))
     payload = request.data or {}
 
     # Fail-closed: endpoint AllowAny (o DS chama sem sessão). Sem o OnlyOffice
@@ -1018,13 +1018,17 @@ def drive_document_callback(request, pk):
     # controlaria `url`/`changesurl` → SSRF/LFI e sobrescrita do nó. Exigimos o JWT.
     secret = getattr(settings, 'ONLYOFFICE_JWT_SECRET', '')
     if not onlyoffice.is_configured() or not secret:
-        return Response({'error': 1})
+        return Response(onlyoffice.recusar_callback(
+            'OnlyOffice sem configuração completa no servidor — rode '
+            '"manage.py conferir_onlyoffice"', no=pk))
     token = payload.get('token') or (request.headers.get('Authorization', '').replace('Bearer ', '') or '')
     try:
         decoded = onlyoffice.jwt_decode(token, secret)
         payload = decoded.get('payload', decoded)
     except Exception:
-        return Response({'error': 1})
+        return Response(onlyoffice.recusar_callback(
+            'JWT do callback inválido — o segredo do Django e o do Document Server '
+            'são diferentes?', no=pk))
 
     # status 2 = pronto para salvar; 6 = force save (salvamento manual/intermediário).
     if payload.get('status') in (2, 6):
@@ -1074,8 +1078,9 @@ def drive_document_callback(request, pk):
                                original_name=node.original_name, mime=node.mime_type,
                                size=node.file_size, version_id=(v.id if v else None),
                                changes={'Arquivo substituído (edição no navegador)': node.name})
-            except Exception:
-                return Response({'error': 1})
+            except Exception as e:
+                return Response(onlyoffice.recusar_callback(
+                    f'falha ao baixar do Document Server o arquivo já editado: {e}', no=pk))
     return Response({'error': 0})
 
 
