@@ -69,6 +69,13 @@ class UserPermissions(models.Model):
     # sozinha quando o cargo muda para um que não é.
     job_role_states = models.JSONField('Estados do cargo', default=list, blank=True)
 
+    # GRUPO (time) da pessoa — "Time de FIT", "Comercial", "Cruzeiros". Catálogo
+    # em Configurações › Grupos. É o que separa as pessoas na página pública de
+    # contato do site, e o motivo de a tela paralela de Contatos poder sair:
+    # ver o docstring de `config_api.ConfigTeam`.
+    team = models.ForeignKey('config_api.ConfigTeam', on_delete=models.SET_NULL,
+                             null=True, blank=True, related_name='users', verbose_name='Grupo')
+
     # Exibir esta pessoa na página pública "equipe" do site (flag; o resto vem depois).
     show_on_site = models.BooleanField('Mostrar no site', default=False)
     # Foto de perfil. Sempre revalidada e re-encodada como JPEG no upload (seguro).
@@ -439,6 +446,9 @@ class UserPermissions(models.Model):
     settings_job_roles_view          = models.BooleanField(default=False)
     settings_job_roles_edit          = models.BooleanField(default=False)
     settings_job_roles_delete        = models.BooleanField(default=False)
+    settings_teams_view              = models.BooleanField(default=False)
+    settings_teams_edit              = models.BooleanField(default=False)
+    settings_teams_delete            = models.BooleanField(default=False)
     settings_list_additionals_view         = models.BooleanField(default=False)
     settings_list_additionals_edit         = models.BooleanField(default=False)
     settings_list_additionals_delete       = models.BooleanField(default=False)
