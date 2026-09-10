@@ -630,10 +630,17 @@ class ItineraryImage(models.Model):
     # a arrastar a lâmina nova para o topo e, no fim, lembrar de arrastar a
     # antiga de volta — e esquecer disso deixa a promoção vencida no ar.
     #
-    # Com data preenchida e ainda no prazo (inclusive o próprio dia), esta lâmina
-    # é a que vale; passado o dia, ela some sozinha e a padrão volta. A regra de
-    # QUAL vale mora em `itineraries/laminaDoRoteiro.py` — um lugar só, porque a
-    # galeria da operadora, o site e a tela do roteiro têm de responder igual.
+    # A promoção tem JANELA: vale de `promo_from` até `promo_until`, os dois dias
+    # inclusive. Cada ponta é opcional — só o fim ("até 22/09") começa a valer na
+    # hora; só o início ("a partir de 02/10") vale até alguém tirar; os dois
+    # marcam o intervalo exato ("do dia 2 ao dia 4"), que é como se monta um
+    # calendário de campanhas com antecedência.
+    #
+    # Dentro da janela, esta lâmina é a que vale; fora dela, ela some sozinha e a
+    # padrão volta. A regra de QUAL vale mora em `itineraries/laminaDoRoteiro.py`
+    # — um lugar só, porque a galeria da operadora, o site e a tela do roteiro
+    # têm de responder igual.
+    promo_from  = models.DateField('Promocional a partir de', null=True, blank=True)
     promo_until = models.DateField('Promocional até', null=True, blank=True)
     # Tipo de conteúdo: paisagem (tem lugar), objeto (texto livre) ou lâmina (nada).
     SUBJECT_CHOICES = [

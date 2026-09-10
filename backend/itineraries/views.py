@@ -1980,7 +1980,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             key = str(e)
             msg = {'city': 'Cidade inválida.', 'country': 'País inválido.',
                    'continent': 'Continente inválido.',
-                   'promo_until': 'Data da promoção inválida.'}.get(key, 'Valor inválido.')
+                   'promo_from': 'Data de início da promoção inválida.',
+                   'promo_until': 'Data do fim da promoção inválida (não pode ser antes do início).'}.get(key, 'Valor inválido.')
             return Response({key: [msg]}, status=status.HTTP_400_BAD_REQUEST)
         if fields:
             img.save(update_fields=list(fields))
@@ -2415,17 +2416,23 @@ def _apply_image_meta(img, data):
     # LÂMINA PROMOCIONAL: até que dia ela substitui a padrão. Vazio/None tira a
     # promoção (a padrão volta na hora). Data inválida é recusada em vez de
     # virar "sem promoção" em silêncio — a lâmina ficaria fora do ar sem motivo.
-    if 'promo_until' in data:
-        valor = data.get('promo_until')
+    for campo in ('promo_from', 'promo_until'):
+        if campo not in data:
+            continue
+        valor = data.get(campo)
         if valor in (None, '', 'null'):
-            img.promo_until = None
+            setattr(img, campo, None)
         else:
             from datetime import date
             try:
-                img.promo_until = date.fromisoformat(str(valor)[:10])
+                setattr(img, campo, date.fromisoformat(str(valor)[:10]))
             except ValueError:
-                raise ValueError('promo_until')
-        fields.add('promo_until')
+                raise ValueError(campo)
+        fields.add(campo)
+    # Janela ao contrário não é promoção nenhuma: a lâmina nunca entraria no ar,
+    # e ninguém entenderia por quê.
+    if img.promo_from and img.promo_until and img.promo_until < img.promo_from:
+        raise ValueError('promo_until')
 
     # Geo: resolve na ordem cidade → país → continente. A primeira preenchida vence
     # e deriva as demais; as seguintes só se aplicam quando a mais específica está
@@ -2585,11 +2592,12 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
         de roteiros públicos (como no site) e ainda ABERTOS (que não terminaram).
         Roteiros que já passaram não mostram mais lâminas.
 
-        Qual vale é a regra de `laminaDoRoteiro`: promoção no prazo ganha da
-        padrão (e, entre promoções, a que termina primeiro); sem promoção válida,
-        a padrão (menor `order`). É por isso que são duas subconsultas com um
-        COALESCE, e não um `order_by` só: a promoção vencida não pode ganhar da
-        padrão nem por engano."""
+        Qual vale é a regra de `laminaDoRoteiro`: promoção dentro da JANELA
+        (`promo_from`..`promo_until`, as duas pontas opcionais) ganha da padrão e,
+        entre promoções válidas, vale a mais acima na lista. Sem promoção
+        valendo, a padrão (menor `order`). É por isso que são duas subconsultas
+        com um COALESCE, e não um `order_by` só: promoção fora da janela não pode
+        ganhar da padrão nem por engano."""
         from django.db.models import F, Q, OuterRef, Subquery
         from django.db.models.functions import Coalesce
         today = timezone.localdate()
@@ -2601,9 +2609,14 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             itinerary__is_deleted=False,
         ).filter(Q(itinerary__end_date__isnull=True) | Q(itinerary__end_date__gte=today))
         do_roteiro = ItineraryImage.objects.filter(kind='blocking', itinerary=OuterRef('itinerary'))
-        # A promoção que está fechando primeiro, entre as que ainda valem hoje.
-        promo_id = (do_roteiro.filter(promo_until__gte=today)
-                    .order_by('promo_until', 'order', 'id').values('id')[:1])
+        # A promoção cuja JANELA cobre hoje (cada ponta é opcional), e entre as
+        # que valem, a mais acima na lista — a mesma ordem que decide a padrão.
+        dentro_da_janela = (
+            (Q(promo_from__isnull=True) | Q(promo_from__lte=today))
+            & (Q(promo_until__isnull=True) | Q(promo_until__gte=today))
+            & (Q(promo_from__isnull=False) | Q(promo_until__isnull=False))
+        )
+        promo_id = do_roteiro.filter(dentro_da_janela).order_by('order', 'id').values('id')[:1]
         default_id = do_roteiro.order_by('order', 'id').values('id')[:1]
         return qs.annotate(
             _lamina_ativa=Coalesce(Subquery(promo_id), Subquery(default_id)),

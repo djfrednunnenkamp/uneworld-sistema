@@ -12,7 +12,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from itineraries.models import Itinerary, ItineraryImage
-from itineraries.laminaDoRoteiro import lamina_que_vale, promocao_no_prazo
+from itineraries.laminaDoRoteiro import lamina_que_vale, promocao_no_prazo, janela_da_promocao, tem_promocao
 
 
 def _img(**kw):
@@ -44,14 +44,42 @@ class RegraDaLaminaTests(TestCase):
         self.assertFalse(promocao_no_prazo(promo, self.hoje))
         self.assertEqual(lamina_que_vale([_img(id=1, order=0), promo], self.hoje).id, 1)
 
-    def test_entre_duas_promocoes_vale_a_que_TERMINA_primeiro(self):
-        """É a campanha que está fechando; quando ela acabar, a seguinte assume
-        sozinha — uma fila de promoções que anda no calendário."""
-        cedo  = _img(id=2, order=9, promo_until=date(2026, 9, 22))
-        tarde = _img(id=3, order=1, promo_until=date(2026, 11, 30))
-        self.assertEqual(lamina_que_vale([cedo, tarde, _img(id=1, order=0)], self.hoje).id, 2)
-        # Passado o dia 22, a de novembro assume — sem ninguém mexer em nada.
-        self.assertEqual(lamina_que_vale([cedo, tarde, _img(id=1, order=0)], date(2026, 9, 23)).id, 3)
+    def test_entre_duas_promocoes_valendo_ganha_a_MAIS_ACIMA_na_lista(self):
+        """Uma regra só para aprender: a lista manda. Quem quiser trocar a
+        prioridade arrasta o card — o mesmo gesto que escolhe a padrão."""
+        emcima = _img(id=3, order=1, promo_until=date(2026, 11, 30))
+        embaixo = _img(id=2, order=9, promo_until=date(2026, 9, 22))
+        self.assertEqual(lamina_que_vale([embaixo, emcima, _img(id=1, order=0)], self.hoje).id, 3)
+
+    def test_a_seguinte_assume_quando_a_janela_da_primeira_acaba(self):
+        setembro = _img(id=2, order=1, promo_until=date(2026, 9, 22))
+        outubro  = _img(id=3, order=2, promo_from=date(2026, 9, 23), promo_until=date(2026, 10, 5))
+        laminas = [_img(id=1, order=0), setembro, outubro]
+        self.assertEqual(lamina_que_vale(laminas, self.hoje).id, 2)
+        self.assertEqual(lamina_que_vale(laminas, date(2026, 9, 23)).id, 3)
+        self.assertEqual(lamina_que_vale(laminas, date(2026, 10, 6)).id, 1, 'acabou tudo: a padrão volta')
+
+    def test_JANELA_do_dia_2_ao_dia_4(self):
+        """O caso do Fred: a promoção vale só naqueles dias — nem antes, nem
+        depois. Deixa o calendário de campanhas montado com antecedência."""
+        promo = _img(id=2, order=5, promo_from=date(2026, 10, 2), promo_until=date(2026, 10, 4))
+        laminas = [_img(id=1, order=0), promo]
+        self.assertEqual(lamina_que_vale(laminas, date(2026, 10, 1)).id, 1, 'véspera: ainda é a padrão')
+        for dia in (2, 3, 4):
+            self.assertEqual(lamina_que_vale(laminas, date(2026, 10, dia)).id, 2, f'dia {dia} é da promoção')
+        self.assertEqual(lamina_que_vale(laminas, date(2026, 10, 5)).id, 1, 'no dia seguinte a padrão volta')
+
+    def test_so_o_INICIO_vale_ate_alguem_tirar(self):
+        promo = _img(id=2, order=5, promo_from=date(2026, 10, 2))
+        laminas = [_img(id=1, order=0), promo]
+        self.assertEqual(lamina_que_vale(laminas, date(2026, 10, 1)).id, 1)
+        self.assertEqual(lamina_que_vale(laminas, date(2030, 1, 1)).id, 2)
+
+    def test_janela_e_marca_de_promocao(self):
+        self.assertEqual(janela_da_promocao(_img(promo_from=date(2026, 10, 2), promo_until=date(2026, 10, 4))),
+                         (date(2026, 10, 2), date(2026, 10, 4)))
+        self.assertTrue(tem_promocao(_img(promo_from=date(2026, 10, 2))))
+        self.assertFalse(tem_promocao(_img(order=0)))
 
     def test_roteiro_sem_lamina_nenhuma(self):
         self.assertIsNone(lamina_que_vale([], self.hoje))
@@ -103,11 +131,24 @@ class GaleriaDaOperadoraTests(TestCase):
         self.promo.save(update_fields=['promo_until'])
         self.assertEqual(self._visiveis(), [self.promo.id])
 
+    def test_janela_futura_ainda_nao_troca_a_lamina(self):
+        """Campanha marcada para semana que vem não pode entrar hoje."""
+        self.promo.promo_from = timezone.localdate() + timedelta(days=7)
+        self.promo.promo_until = timezone.localdate() + timedelta(days=10)
+        self.promo.save(update_fields=['promo_from', 'promo_until'])
+        self.assertEqual(self._visiveis(), [self.padrao.id])
+
+    def test_dentro_da_janela_a_promocional_assume(self):
+        self.promo.promo_from = timezone.localdate() - timedelta(days=1)
+        self.promo.promo_until = timezone.localdate() + timedelta(days=1)
+        self.promo.save(update_fields=['promo_from', 'promo_until'])
+        self.assertEqual(self._visiveis(), [self.promo.id])
+
     def test_continua_UMA_lamina_por_roteiro(self):
         outra = self._lamina('outra.jpg', order=2, promo_until=timezone.localdate() + timedelta(days=30))
         self.promo.promo_until = timezone.localdate() + timedelta(days=5)
         self.promo.save(update_fields=['promo_until'])
-        self.assertEqual(self._visiveis(), [self.promo.id], 'duas promoções válidas: vale a que fecha antes')
+        self.assertEqual(self._visiveis(), [self.promo.id], 'duas promoções válidas: vale a mais acima na lista')
         self.assertNotIn(outra.id, self._visiveis())
 
 
@@ -140,6 +181,24 @@ class ApiDaPromocaoTests(TestCase):
         self.assertEqual(self._patch(None).status_code, 200)
         self.img.refresh_from_db()
         self.assertIsNone(self.img.promo_until)
+
+    def test_marca_a_janela_inteira(self):
+        r = self.client.patch(f'/api/itineraries/{self.it.id}/images/{self.img.id}/meta/',
+                              data={'promo_from': '2026-10-02', 'promo_until': '2026-10-04'},
+                              content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        self.img.refresh_from_db()
+        self.assertEqual((self.img.promo_from, self.img.promo_until), (date(2026, 10, 2), date(2026, 10, 4)))
+
+    def test_janela_ao_contrario_e_RECUSADA(self):
+        """Fim antes do início: a lâmina nunca entraria no ar, e ninguém
+        entenderia por quê."""
+        r = self.client.patch(f'/api/itineraries/{self.it.id}/images/{self.img.id}/meta/',
+                              data={'promo_from': '2026-10-10', 'promo_until': '2026-10-02'},
+                              content_type='application/json')
+        self.assertEqual(r.status_code, 400)
+        self.img.refresh_from_db()
+        self.assertIsNone(self.img.promo_from)
 
     def test_data_invalida_e_RECUSADA(self):
         """Virar "sem promoção" em silêncio tiraria a lâmina do ar sem motivo."""
