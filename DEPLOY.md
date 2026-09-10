@@ -325,6 +325,19 @@ docker compose -f docker-compose.prod.yml up -d backend onlyoffice
 Quando o problema é de outra natureza, o motivo da recusa agora fica no log do
 backend (`logs -f backend`, procure por "OnlyOffice: salvamento recusado").
 
+### As miniaturas dos documentos não aparecem
+
+Miniatura é o único recurso que usa o sentido **Django → Document Server** (o
+Django pede a conversão da primeira página). A edição não passa por ele, então
+o `conferir_onlyoffice` separa os dois: se só esse sentido falhar, ele diz "a
+edição funciona, o que falhou afeta só as miniaturas".
+
+O caso conhecido é a **Cloudflare na frente do domínio do DS**: ela recusa com
+403 (`error code: 1010`) quem chega sem `User-Agent` de cliente conhecido, e o
+pedido de conversão saía com o padrão do Python. O sintoma era invisível — o
+código engole a exceção e devolve "sem miniatura". Corrigido em 10/09/2026: as
+chamadas ao DS se identificam como `UneWorld-Intranet/1.0`.
+
 ## Vídeos da Galeria (FFmpeg)
 
 Todo vídeo enviado à Galeria gera **duas versões** para tocar em qualquer navegador,
