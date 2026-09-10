@@ -622,6 +622,19 @@ class ItineraryImage(models.Model):
     # validado na action de upload (imagem: jpg/png; vídeo: mp4/webm/mov/…).
     image     = models.FileField('Arquivo (imagem/vídeo)', upload_to=secure_itinerary_image_path, storage=public_media_storage)
     caption   = models.CharField('Legenda', max_length=300, blank=True)
+    # LÂMINA PROMOCIONAL: até que dia esta lâmina substitui a padrão.
+    #
+    # A lâmina padrão do roteiro é a primeira da lista (menor `order`). Uma
+    # promoção ("saída com 20% até 22/09") não muda o roteiro — muda só o cartaz
+    # que a agência vê e baixa, e por um tempo. Sem isto, cada promoção obrigava
+    # a arrastar a lâmina nova para o topo e, no fim, lembrar de arrastar a
+    # antiga de volta — e esquecer disso deixa a promoção vencida no ar.
+    #
+    # Com data preenchida e ainda no prazo (inclusive o próprio dia), esta lâmina
+    # é a que vale; passado o dia, ela some sozinha e a padrão volta. A regra de
+    # QUAL vale mora em `itineraries/laminaDoRoteiro.py` — um lugar só, porque a
+    # galeria da operadora, o site e a tela do roteiro têm de responder igual.
+    promo_until = models.DateField('Promocional até', null=True, blank=True)
     # Tipo de conteúdo: paisagem (tem lugar), objeto (texto livre) ou lâmina (nada).
     SUBJECT_CHOICES = [
         ('landscape', 'Paisagem'),
