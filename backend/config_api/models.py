@@ -1441,6 +1441,14 @@ class PaymentGateway(models.Model):
     notes     = models.TextField('Observações', blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
 
+    # QUANDO O DINHEIRO CAI. Na venda no cartão quem define a data não é a
+    # agência: a adquirente repassa a 1ª parcela ~30 dias depois da compra e as
+    # seguintes de 30 em 30 — e cada contrato de adquirência tem o seu prazo.
+    # Sem estes dois números, o contrato pedia ao vendedor uma data que ele não
+    # tem como saber, e o Financeiro mostrava um recebível na data errada.
+    first_settlement_days    = models.PositiveSmallIntegerField('Repasse da 1ª parcela (dias após a compra)', default=30)
+    settlement_interval_days = models.PositiveSmallIntegerField('Intervalo entre repasses (dias)', default=30)
+
     class Meta:
         ordering = ['order', 'name']
         verbose_name = 'Gateway de pagamento'

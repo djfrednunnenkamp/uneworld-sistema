@@ -912,9 +912,17 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Congela a tabela de taxas desta adquirente AGORA: renegociar a
             # adquirência depois não pode reescrever o líquido desta venda.
             from config_api.models import PaymentGateway
-            contract.card_fee_snapshot = congelar_taxas(
-                contract, PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first())
+            gw = PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first()
+            contract.card_fee_snapshot = congelar_taxas(contract, gw)
             campos.append('card_fee_snapshot')
+
+            # AS DATAS DO CARTÃO SÃO DO GATEWAY. Até aqui elas saíram pelo prazo
+            # padrão (30/30), porque ninguém sabia por onde a venda ia passar;
+            # escolhida a adquirente, as parcelas passam a cair no dia em que
+            # ELA repassa — que é o dia em que o dinheiro entra, e é isso que o
+            # Financeiro precisa mostrar.
+            from .repasseDoCartao import aplicar_repasse
+            aplicar_repasse(contract, gw)
 
             # O link de cobrança desta venda. Sem ele o cliente não tem por
             # onde pagar — o contrato não segue para assinatura assim.

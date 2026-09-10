@@ -53,9 +53,13 @@ def dados_do_cartao(contract):
     opcoes = []
     for gw in PaymentGateway.objects.filter(is_active=True).prefetch_related('fees'):
         taxas = sorted(f.percent for f in gw.fees.all() if f.installments == parcelas)
+        # Os prazos de repasse entram na escolha: além da taxa, o que separa uma
+        # adquirente da outra é QUANDO o dinheiro cai (ver repasseDoCartao).
         opcao = {'id': gw.id, 'name': gw.name,
                  'fee_min': str(taxas[0]) if taxas else None,
                  'fee_max': str(taxas[-1]) if taxas else None,
+                 'first_settlement_days': gw.first_settlement_days,
+                 'settlement_interval_days': gw.settlement_interval_days,
                  'custo_brl': None}
         if taxas:
             # O custo mostrado é o do pior caso: a bandeira mais cara daquele

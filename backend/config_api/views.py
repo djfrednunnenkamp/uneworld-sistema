@@ -1489,7 +1489,8 @@ class PaymentGatewaySerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = PaymentGateway
-        fields = ['id', 'name', 'is_active', 'notes', 'order', 'fees', 'fee_count']
+        fields = ['id', 'name', 'is_active', 'notes', 'order', 'fees', 'fee_count',
+                  'first_settlement_days', 'settlement_interval_days']
 
 
 class PaymentGatewayViewSet(viewsets.ModelViewSet):
