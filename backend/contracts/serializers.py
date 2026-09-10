@@ -153,9 +153,23 @@ class ContractGuestSerializer(serializers.ModelSerializer):
 
 
 class ContractInstallmentSerializer(serializers.ModelSerializer):
+    """`by_card_invoice` diz que esta parcela é paga no cartão — e que, portanto,
+    a data dela NÃO é uma data escolhida: é o dia em que a adquirente repassa.
+    Quem mostra a parcela para o CLIENTE (o PDF do contrato, a tela do contrato)
+    escreve "na fatura do cartão" em vez de uma data que não é dele.
+
+    Quem responde é o TIPO da forma cadastrada (Configurações › Formas de
+    Pagamento), nunca o nome — cada operadora escreve o dela como quer."""
+    by_card_invoice = serializers.SerializerMethodField()
+
+    def get_by_card_invoice(self, obj):
+        from .repasseDoCartao import formas_de_cartao
+        return (obj.payment_method or '').strip().lower() in formas_de_cartao()
+
     class Meta:
         model  = ContractInstallment
-        fields = ['id', 'kind', 'installment_number', 'detail', 'due_date', 'value_brl', 'payment_method', 'order']
+        fields = ['id', 'kind', 'installment_number', 'detail', 'due_date', 'value_brl', 'payment_method', 'order',
+                  'by_card_invoice']
 
 
 class ContractAdjustmentSerializer(serializers.ModelSerializer):

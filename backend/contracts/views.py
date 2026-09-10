@@ -912,17 +912,9 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Congela a tabela de taxas desta adquirente AGORA: renegociar a
             # adquirência depois não pode reescrever o líquido desta venda.
             from config_api.models import PaymentGateway
-            gw = PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first()
-            contract.card_fee_snapshot = congelar_taxas(contract, gw)
+            escolhido = PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first()
+            contract.card_fee_snapshot = congelar_taxas(contract, escolhido)
             campos.append('card_fee_snapshot')
-
-            # AS DATAS DO CARTÃO SÃO DO GATEWAY. Até aqui elas saíram pelo prazo
-            # padrão (30/30), porque ninguém sabia por onde a venda ia passar;
-            # escolhida a adquirente, as parcelas passam a cair no dia em que
-            # ELA repassa — que é o dia em que o dinheiro entra, e é isso que o
-            # Financeiro precisa mostrar.
-            from .repasseDoCartao import aplicar_repasse
-            aplicar_repasse(contract, gw)
 
             # O link de cobrança desta venda. Sem ele o cliente não tem por
             # onde pagar — o contrato não segue para assinatura assim.
@@ -943,7 +935,24 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
         contract.stage = 'enviado'
         contract.review_note = ''
+        # O dia da liberação é a data da compra para a adquirente.
+        from django.utils import timezone as _tz
+        contract.finance_approved_at = _tz.now()
+        campos.append('finance_approved_at')
         contract.save(update_fields=campos)
+
+        # AS DATAS DO CARTÃO CONTAM DAQUI. O cliente só paga depois deste ok, e
+        # é agora que se sabe por qual adquirente a venda passa: as parcelas de
+        # cartão passam a cair no dia em que ELA repassa (o dia em que o dinheiro
+        # entra, que é o que o Financeiro precisa mostrar). Sem gateway escolhido
+        # — quando não há nenhum cadastrado — vale o prazo padrão.
+        if cartao:
+            from .repasseDoCartao import aplicar_repasse
+            from config_api.models import PaymentGateway
+            gw = (PaymentGateway.objects.filter(pk=contract.payment_gateway_id).first()
+                  if contract.payment_gateway_id else None)
+            aplicar_repasse(contract, gw)
+
         return Response(ContractSerializer(contract, context={'request': request}).data)
 
     @action(detail=True, methods=['post'], url_path='reject')

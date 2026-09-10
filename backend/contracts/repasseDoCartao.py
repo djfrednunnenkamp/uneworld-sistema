@@ -19,6 +19,8 @@ tela do contrato, para a conferência e para os testes.
 """
 from datetime import timedelta
 
+from django.utils import timezone
+
 # O que vale quando ainda não há gateway escolhido — e o que a tela mostra
 # enquanto o financeiro não decide por onde a venda passa.
 PADRAO_PRIMEIRO_REPASSE = 30
@@ -63,16 +65,31 @@ def parcelas_no_cartao(contract, formas_de_cartao):
     return sorted(linhas, key=lambda i: (i.order or 0, i.id or 0))
 
 
-def base_da_compra(contract):
+def base_do_repasse(contract):
     """O dia em que a compra é efetivada — é dele que os prazos contam.
 
-    A data da contratação é a que o contrato declara; sem ela, o dia em que o
-    contrato nasceu. Nunca "hoje": recalcular meses depois moveria recebíveis
-    que já estão na conta de alguém."""
+    E ela é o DIA EM QUE O FINANCEIRO LIBEROU: o cliente só paga depois desse
+    ok, então é aí que a venda chega à adquirente. A data da contratação (quando
+    o vendedor montou o contrato) pode estar semanas atrás, e usá-la antecipava
+    todos os recebíveis.
+
+    Os contratos liberados antes de este campo existir não têm a marca — para
+    eles vale a data da contratação, que é o que sempre valeu. Nunca "hoje":
+    recalcular meses depois moveria recebíveis que já estão na conta de alguém."""
+    liberado = getattr(contract, 'finance_approved_at', None)
+    if liberado:
+        return timezone.localtime(liberado).date() if timezone.is_aware(liberado) else liberado.date()
     if getattr(contract, 'contract_date', None):
         return contract.contract_date
     criado = getattr(contract, 'created_at', None)
     return criado.date() if criado else None
+
+
+def formas_de_cartao():
+    """Nomes (minúsculos) das formas cujo TIPO é cartão. Quem manda é o tipo
+    cadastrado, nunca o nome — cada operadora escreve o dela como quer."""
+    from config_api.models import ConfigPaymentMethod
+    return {m.name.strip().lower() for m in ConfigPaymentMethod.objects.all() if _ehCartao(m.kind)}
 
 
 def aplicar_repasse(contract, gateway=None):
@@ -80,15 +97,13 @@ def aplicar_repasse(contract, gateway=None):
 
     Devolve quantas linhas mudaram. As parcelas que NÃO são de cartão não são
     tocadas: nelas a data é escolhida pela agência e continua sendo dela."""
-    from config_api.models import ConfigPaymentMethod
-
-    formas = {m.name.strip().lower() for m in ConfigPaymentMethod.objects.all() if _ehCartao(m.kind)}
+    formas = formas_de_cartao()
     if not formas:
         return 0
     linhas = parcelas_no_cartao(contract, formas)
     if not linhas:
         return 0
-    base = base_da_compra(contract)
+    base = base_do_repasse(contract)
     datas = datas_do_repasse(base, len(linhas), gateway)
     if not datas:
         return 0
