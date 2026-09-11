@@ -137,10 +137,19 @@ class Command(BaseCommand):
             do_pais = estados.get((sigla or '').upper())
             if do_pais is not None and nome_ascii not in do_pais:
                 do_pais[nome_ascii] = ConfigState(id=estado_id)
+        # O QUE JÁ EXISTE, em memória — e SÓ dos países pedidos.
+        #
+        # Sem o recorte por país, importar a Argentina carregaria as 5 milhões
+        # de cidades do catálogo inteiro num conjunto Python: mais de um giga de
+        # RAM, num servidor que está atendendo gente. Com `--so`, o conjunto
+        # é do tamanho daquele país. É o que torna a importação do planeta
+        # possível país a país, que é como ela deve ser feita.
+        de_quem = ConfigCity.objects.values_list(
+            'state__country__code', 'state__name_ascii', 'name_ascii')
+        if so:
+            de_quem = de_quem.filter(state__country__code__in=so)
         existentes = set()
-        for pais, estado, nome in (ConfigCity.objects
-                                   .values_list('state__country__code', 'state__name_ascii', 'name_ascii')
-                                   .iterator(chunk_size=10000)):
+        for pais, estado, nome in de_quem.iterator(chunk_size=10000):
             existentes.add(((pais or '').upper(), estado or '', nome))
 
         antes = ConfigCity.objects.count()
