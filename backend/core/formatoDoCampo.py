@@ -20,13 +20,13 @@ import re
 
 # O que o campo aceita além de espaço e pontuação.
 CHARSETS = [
-    ('livre', 'Como o cliente digitar'),
+    ('livre', 'Como digitar'),
     ('letras', 'Só letras'),
     ('numeros', 'Só números'),
     ('alfanumerico', 'Letras e números (sem pontuação)'),
 ]
 CAIXAS = [
-    ('livre', 'Como o cliente digitar'),
+    ('livre', 'Como digitar'),
     ('upper', 'TUDO MAIÚSCULO'),
     ('lower', 'tudo minúsculo'),
 ]
@@ -66,3 +66,79 @@ def formato_do_campo(campo):
         'permite_espaco': bool(getattr(campo, 'allow_spaces', True)),
         'caixa': getattr(campo, 'text_case', 'livre') or 'livre',
     }
+
+
+# ── O DESENHO DO CAMPO ──────────────────────────────────────────────────────
+# "Dois números, um espaço (ou nada), depois só número." As regras de cima dizem
+# o que o campo aceita; o desenho diz a FORMA dele. É uma lista de pedaços, na
+# ordem: cada um diz o que aceita (número, letra, letra ou número, espaço, texto
+# fixo) e quantos (exatamente N, de N a M, ou "o resto" — `max: "livre"`).
+# Lista vazia = campo sem desenho, que é como todo campo nasce.
+#
+# O espelho desta régua é `utils/formatoDoCampo.js`: os dois montam a MESMA
+# expressão, senão a tela aceita o que o servidor recusa (ou pior, o contrário).
+_CLASSE = {
+    'digito': '[0-9]',
+    'letra': '[A-Za-zÀ-ÿ]',
+    'alfanumerico': '[A-Za-z0-9À-ÿ]',
+    'espaco': '[ ]',
+    'qualquer': '.',
+}
+
+
+def _limites(p):
+    try:
+        minimo = max(0, int(p.get('min', 1) or 0))
+    except (TypeError, ValueError):
+        minimo = 0
+    bruto = p.get('max', minimo)
+    if bruto == 'livre':
+        return minimo, None
+    try:
+        maximo = max(minimo, int(bruto if bruto not in (None, '') else minimo))
+    except (TypeError, ValueError):
+        maximo = minimo
+    return minimo, maximo
+
+
+def regex_do_padrao(pedacos):
+    partes = []
+    for p in (pedacos or []):
+        if not isinstance(p, dict):
+            continue
+        minimo, maximo = _limites(p)
+        tipo = p.get('tipo')
+        base = f"(?:{re.escape(str(p.get('texto') or ''))})" if tipo == 'fixo' else _CLASSE.get(tipo, '.')
+        if maximo is None:
+            partes.append(f'{base}{{{minimo},}}')
+        elif minimo == maximo:
+            partes.append(f'{base}{{{minimo}}}')
+        else:
+            partes.append(f'{base}{{{minimo},{maximo}}}')
+    return re.compile('^' + ''.join(partes) + '$')
+
+
+def serve_no_padrao(texto, pedacos):
+    """O texto cabe no desenho? Vazio não é problema daqui — quem cuida de
+    obrigatório é o "Obrigatório" do campo."""
+    if not pedacos:
+        return True
+    s = '' if texto is None else str(texto)
+    if not s:
+        return True
+    return bool(regex_do_padrao(pedacos).match(s))
+
+
+def tamanho_do_padrao(pedacos):
+    """Quantos caracteres o desenho permite no máximo (None = sem teto)."""
+    if not pedacos:
+        return None
+    total = 0
+    for p in pedacos:
+        if not isinstance(p, dict):
+            continue
+        _, maximo = _limites(p)
+        if maximo is None:
+            return None
+        total += maximo * (len(str(p.get('texto') or '')) if p.get('tipo') == 'fixo' else 1)
+    return total

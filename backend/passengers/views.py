@@ -1004,7 +1004,8 @@ def _campos_do_tipo(tipo):
              'subtype': f.subtype or 'country_state_city',
              'options': [o.value for o in f.options.all()], 'required': f.required,
              # Como o campo se comporta ao ser digitado (core/formatoDoCampo.py).
-             'charset': f.charset, 'allow_spaces': f.allow_spaces, 'text_case': f.text_case}
+             'charset': f.charset, 'allow_spaces': f.allow_spaces, 'text_case': f.text_case,
+             'max_length': f.max_length, 'pattern': f.pattern or []}
             for f in CustomDocField.objects.filter(doc_type__key=tipo)
                                            .prefetch_related('options').order_by('order', 'id')]
 

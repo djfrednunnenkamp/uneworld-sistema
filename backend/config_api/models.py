@@ -470,6 +470,12 @@ class CustomDocField(models.Model):
                                     choices=FORMATO_CHARSETS, default='livre')
     allow_spaces = models.BooleanField('Aceita espaços', default=True)
     text_case    = models.CharField('Caixa', max_length=8, choices=FORMATO_CAIXAS, default='livre')
+    # Teto de caracteres (None = sem teto). Vale sozinho e também é calculado
+    # pelo desenho, quando ele existe.
+    max_length   = models.PositiveSmallIntegerField('Máximo de caracteres', null=True, blank=True)
+    # O DESENHO do campo: "2 números · espaço (ou nada) · números". Lista de
+    # pedaços na ordem — ver `core/formatoDoCampo.py`. Vazia = sem desenho.
+    pattern      = models.JSONField('Desenho do campo', default=list, blank=True)
 
     class Meta:
         ordering = ['order']
