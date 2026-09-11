@@ -3,20 +3,23 @@ import re
 import secrets
 from django.db import transaction
 from django.http import FileResponse, Http404
+import datetime
+
 from django.db.models import Q
 from rest_framework import viewsets, filters, status
 from django.db.models import F
 from rest_framework.decorators import (action, api_view, authentication_classes,
                                        permission_classes, parser_classes, throttle_classes)
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from core.throttling import DocRequestRateThrottle, DocRequestSubmitRateThrottle
+from core.throttling import (DocRequestFotoRateThrottle, DocRequestRateThrottle,
+                             DocRequestSubmitRateThrottle)
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 from core.pagination import StandardResultsPagination
 from core.soft_delete import SoftDeleteViewSetMixin
 from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
-from .models import Passenger, PassengerDocument, DocumentRequest
+from .models import Passenger, PassengerDocument, DocumentRequest, DocumentUploadStaging
 from .serializers import (PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer,
                           DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo,
                           tem_verso)
@@ -24,6 +27,9 @@ from core.search import AccentInsensitiveSearchFilter
 from core.csv_import import ImportError_
 from dashboard.jobs import run_job
 from audit.tracking import log_event
+from django.core.exceptions import ValidationError as DjangoValidationError
+from .validators import validate_document_file
+from django.core.files.uploadedfile import SimpleUploadedFile
 from .importer import (
     CANON_COLUMNS, analyze_rows, apply_rows, escrever_csv, ler_csv,
 )
@@ -1117,6 +1123,85 @@ def doc_request_lugares(request, token):
     return _sem_cache(Response(dados))
 
 
+# Quanto tempo uma foto pode esperar pelo formulário. Passou disso, some: quem
+# não terminou não vai terminar, e o arquivo não pode ficar no disco para sempre.
+HORAS_DA_FOTO_EM_ESPERA = 6
+
+
+def _limpar_fotos_velhas():
+    """Varredura por idade, oportunista (roda junto das chamadas da porta).
+
+    A desistência normal a própria página avisa; isto é para o resto — a aba que
+    morreu com o celular, o navegador que fechou sem rodar nada."""
+    from django.utils import timezone
+    limite = timezone.now() - datetime.timedelta(hours=HORAS_DA_FOTO_EM_ESPERA)
+    for velha in DocumentUploadStaging.objects.filter(created_at__lt=limite)[:50]:
+        velha.apagar_com_arquivo()
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([DocRequestFotoRateThrottle])
+@parser_classes([MultiPartParser, FormParser])
+def doc_request_foto(request, token):
+    """A FOTO COMEÇA A SUBIR ASSIM QUE É CONFIRMADA, enquanto a pessoa digita.
+
+    Quem preenche está no celular, muitas vezes numa conexão ruim: subir só no
+    "Enviar" deixava a pessoa olhando um botão travado, e uma foto de 4 MB no 3G
+    demora o bastante para ela achar que o site quebrou e fechar a página.
+
+    O arquivo passa pela MESMA validação do envio final — a assinatura do
+    conteúdo manda, não a extensão, e imagem volta re-encodada em WebP (sem EXIF
+    e sem GPS, que numa foto de documento é a casa da pessoa). Ele fica preso ao
+    pedido, sem virar documento de ninguém: o documento só nasce no envio.
+    """
+    pedido = _pedido_aberto(token)
+    _limpar_fotos_velhas()
+
+    tipo = (request.data.get('doc_type') or '').strip()
+    lado = (request.data.get('lado') or 'frente').strip()
+    if tipo not in pedido.faltando() or lado not in ('frente', 'verso'):
+        raise Http404
+    enviado = request.FILES.get('file')
+    if not enviado:
+        return Response({'error': 'Nenhum arquivo.'}, status=400)
+
+    try:
+        arquivo = validate_document_file(enviado)
+    except DjangoValidationError as e:
+        return Response({'error': e.messages[0] if e.messages else 'Arquivo rejeitado.'}, status=400)
+
+    # UMA por lado: mandar de novo (endireitou a foto, tirou outra) substitui, em
+    # vez de acumular arquivo no servidor a cada tentativa.
+    anterior = DocumentUploadStaging.objects.filter(request=pedido, doc_type=tipo, lado=lado).first()
+    if anterior:
+        anterior.apagar_com_arquivo()
+    espera = DocumentUploadStaging.objects.create(
+        request=pedido, doc_type=tipo, lado=lado, file=arquivo,
+        original_name=(enviado.name or '')[:255], file_size=getattr(arquivo, 'size', 0) or 0,
+        mime_type=getattr(arquivo, 'content_type', '') or '')
+    return _sem_cache(Response({'ok': True, 'lado': lado, 'bytes': espera.file_size}, status=201))
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([DocRequestFotoRateThrottle])
+def doc_request_descartar(request, token):
+    """Desistiu no meio — a foto que estava esperando some AGORA.
+
+    Recarregar a página, fechar a aba, voltar para trás: a página avisa por
+    aqui (`sendBeacon`, que sobrevive ao fechamento) e o arquivo é apagado. O
+    que escapar disso morre na varredura por idade."""
+    pedido = _pedido_aberto(token)
+    quantas = 0
+    for espera in list(DocumentUploadStaging.objects.filter(request=pedido)):
+        espera.apagar_com_arquivo()
+        quantas += 1
+    return _sem_cache(Response({'ok': True, 'descartadas': quantas}))
+
+
 @api_view(['POST'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -1153,13 +1238,39 @@ def doc_request_submit(request, token):
                 if not str(request.data.get(k) or '').strip()]
     if faltando:
         return Response({'error': 'Preencha todos os campos obrigatórios.', 'fields': faltando}, status=400)
-    if not request.FILES.get('file'):
+    # A FOTO PODE JÁ TER SUBIDO. O caminho normal é ela estar esperando aqui
+    # (subiu enquanto a pessoa preenchia); o envio direto continua valendo para
+    # quem não passou por lá — e é o que mantém esta porta funcionando mesmo se
+    # a área de espera falhar no meio do caminho.
+    esperando = {e.lado: e for e in DocumentUploadStaging.objects.filter(request=pedido, doc_type=tipo)}
+    if not request.FILES.get('file') and not esperando.get('frente'):
         return Response({'error': 'Anexe a foto ou o PDF do documento.'}, status=400)
 
     # O arquivo vai junto do resto: é o serializer de sempre que valida os bytes
     # e devolve a imagem re-encodada (sem EXIF nem GPS). Quando o tipo tem verso,
     # as duas faces chegam e o serializer as empilha num arquivo só.
-    dados = {'doc_type': tipo, 'file': request.FILES['file']}
+    if request.FILES.get('file'):
+        arquivo_final = request.FILES['file']
+    else:
+        # Veio da espera: as duas faces já foram validadas uma a uma na chegada.
+        # Empilhar as duas num arquivo só é o mesmo trabalho do envio direto —
+        # quem faz é o serializer, quando as duas chegam por `request.FILES`;
+        # aqui elas são passadas adiante do mesmo jeito.
+        frente = esperando['frente'].file
+        frente.open('rb')
+        arquivo_final = SimpleUploadedFile(
+            esperando['frente'].original_name or os.path.basename(frente.name),
+            frente.read(), esperando['frente'].mime_type or 'application/octet-stream')
+        frente.close()
+        verso_espera = esperando.get('verso')
+        if verso_espera:
+            verso_espera.file.open('rb')
+            request.FILES['file_back'] = SimpleUploadedFile(
+                verso_espera.original_name or os.path.basename(verso_espera.file.name),
+                verso_espera.file.read(), verso_espera.mime_type or 'application/octet-stream')
+            verso_espera.file.close()
+        request.FILES['file'] = arquivo_final
+    dados = {'doc_type': tipo, 'file': arquivo_final}
     for k in ('doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'):
         v = request.data.get(k)
         if v not in (None, ''):
@@ -1178,6 +1289,9 @@ def doc_request_submit(request, token):
             raise Http404
         doc = ser.save(passenger=travado.passenger, origin='cliente', review_status='pending')
         travado.documents.add(doc)
+        # O documento nasceu: o que estava esperando não tem mais razão de ser.
+        for espera in list(DocumentUploadStaging.objects.filter(request=travado, doc_type=tipo)):
+            espera.apagar_com_arquivo()
         restam = travado.faltando()
         if not restam:
             travado.used_at = timezone.now()
