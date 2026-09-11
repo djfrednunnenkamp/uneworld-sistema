@@ -2040,6 +2040,41 @@ class CitySerializer(serializers.ModelSerializer):
                   'latitude', 'longitude']
 
 
+@api_view(['POST'])
+@permission_classes([RequirePermission('manage_settings', 'settings_countries', 'settings_countries_import_web')])
+def importar_nomes_dos_lugares(request):
+    """O BOTÃO que vai buscar os outros nomes na internet.
+
+    É o mesmo trabalho do comando `importar_nomes_de_lugares` — está aqui para
+    não obrigar ninguém a abrir um terminal no servidor. Roda como tarefa de
+    fundo (a barra lateral acompanha), porque são uns 210 MB de arquivos
+    públicos e alguns minutos de banco.
+
+    **Não mexe no catálogo**: só insere linhas de nome. Pode rodar com o
+    sistema em uso — nenhum roteiro, hotel ou lista perde a cidade dele.
+    """
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    alvos = request.data.get('alvos') or ['paises', 'estados', 'cidades']
+    fonte = (request.data.get('fonte') or 'cities500').strip()
+
+    def task(progress):
+        progress(0, len(alvos))
+        saida = StringIO()
+        for i, alvo in enumerate(alvos, 1):
+            opcoes = {alvo: True, 'stdout': saida}
+            if alvo == 'cidades':
+                opcoes['fonte'] = fonte
+            call_command('importar_nomes_de_lugares', **opcoes)
+            progress(i, len(alvos))
+        return {'detalhe': saida.getvalue()[-2000:]}
+
+    job_id = run_job('place_names', 'Outros nomes dos lugares', task)
+    return Response({'job_id': job_id})
+
+
 class PlaceNameSerializer(serializers.ModelSerializer):
     """UM NOME A MAIS de um país, estado ou cidade."""
     class Meta:

@@ -21,13 +21,15 @@ AS FONTES
   · países  — `mledoze/countries` (o mesmo de onde o catálogo já nasceu): traz
     o nome oficial, as grafias alternativas e as traduções em uma dúzia de
     línguas. 250 linhas, um arquivo de 130 kB.
-  · cidades — GeoNames `cities15000` (toda cidade com mais de 15 mil
-    habitantes, ~26 mil): a coluna `alternatenames` é exatamente o que se quer.
-    3 MB. Cidade menor que isso não costuma entrar em roteiro, e o arquivo com
-    tudo passa de 400 MB — o que seria dor de deploy, e não é o caso aqui.
-  · estados — GeoNames por país (`BR.zip`, `IT.zip`…), filtrando as linhas de
-    divisão administrativa. São alguns MB por país, então vem com `--so`: quem
-    vende Itália não precisa baixar a Indonésia.
+  · cidades — GeoNames `cities500` (toda cidade com mais de 500 habitantes,
+    ~200 mil — praticamente o catálogo inteiro): a coluna `alternatenames` é
+    exatamente o que se quer, e o arquivo tem 13 MB. `--fonte cities15000`
+    (3 MB) pega só as grandes, quando se quer uma passada rápida.
+  · estados — `alternateNamesV2` (195 MB), filtrado pelos ~4 mil identificadores
+    de divisão que o `admin1CodesASCII` dá. É UM download em vez de 250 arquivos
+    por país (que passariam de 1 GB), e vem com o IDIOMA de cada nome, então dá
+    para ficar só com o que alguém digita aqui. `--so BR,IT` limita a alguns
+    países, mas o normal é rodar sem limite: o arquivo é o mesmo.
 
 COMO UM NOME ACHA O LUGAR CERTO
 
@@ -82,7 +84,11 @@ class Command(BaseCommand):
         p.add_argument('--estados', action='store_true', help='Nomes das divisões (exige --so).')
         p.add_argument('--cidades', action='store_true', help='Nomes das cidades acima de 15 mil habitantes.')
         p.add_argument('--so', default='', help='Limita a estes países (siglas ISO separadas por vírgula).')
-        p.add_argument('--tudo', action='store_true', help='Países + cidades (estados precisam de --so).')
+        p.add_argument('--fonte', default='cities500',
+                       help='Arquivo de cidades do GeoNames (cities500, cities1000, cities5000, cities15000).')
+        p.add_argument('--tudo', action='store_true', help='Países, estados e cidades — o catálogo inteiro.')
+        p.add_argument('--conferir', action='store_true',
+                       help='Só a impressão digital do catálogo (para comparar antes e depois).')
 
     # ── infra ────────────────────────────────────────────────────────────────
     def _baixar(self, url, binario=False):
@@ -137,8 +143,8 @@ class Command(BaseCommand):
         return mapa
 
     # ── cidades ──────────────────────────────────────────────────────────────
-    def importar_cidades(self, so=()):
-        self.stdout.write(self.style.MIGRATE_HEADING('Cidades'))
+    def importar_cidades(self, so=(), fonte='cities500'):
+        self.stdout.write(self.style.MIGRATE_HEADING(f'Cidades ({fonte})'))
         divisoes = self._mapa_de_divisoes()
 
         # O catálogo inteiro na memória, agrupado por (país, nome normalizado):
@@ -152,7 +158,7 @@ class Command(BaseCommand):
             por_chave.setdefault(((pais or '').upper(), nome), []).append((cid, estado or ''))
 
         novos = ambiguas = casadas = 0
-        for cols in self._linhas_do_zip(f'{GEONAMES}/cities15000.zip', 'cities15000.txt'):
+        for cols in self._linhas_do_zip(f'{GEONAMES}/{fonte}.zip', f'{fonte}.txt'):
             if len(cols) < 12:
                 continue
             nome, ascii_, alternativos, pais, div = cols[1], cols[2], cols[3], cols[8], cols[10]
@@ -191,42 +197,117 @@ class Command(BaseCommand):
         return novos
 
     # ── estados ──────────────────────────────────────────────────────────────
-    def importar_estados(self, so):
+    #: Idiomas que valem a pena guardar de um nome de divisão. 'abbr' é a sigla
+    #: ("SP", "NY"); o vazio é o nome local sem língua declarada.
+    IDIOMAS_DE_NOME = {'', 'pt', 'pt-br', 'es', 'en', 'it', 'fr', 'de', 'nl', 'abbr', 'link'} - {'link'}
+
+    def importar_estados(self, so=()):
+        """Nomes das divisões de primeiro nível — de TODOS os países.
+
+        O caminho por país (`BR.zip`, `IT.zip`…) precisaria de 250 downloads e
+        mais de 1 GB. Aqui é um arquivo só: o `admin1CodesASCII` diz o
+        IDENTIFICADOR de cada divisão, e o `alternateNamesV2` — que é grande,
+        mas se lê de passagem — traz os nomes dela em cada língua. Fica-se só
+        com as linhas dos identificadores que interessam.
+        """
+        import os
+        import tempfile
+
         self.stdout.write(self.style.MIGRATE_HEADING('Estados'))
-        novos = 0
-        for sigla in so:
-            estados = {normalize_text(s.name): s for s in
-                       ConfigState.objects.filter(country__code__iexact=sigla)}
-            if not estados:
-                self.stdout.write(f'  {sigla}: nenhum estado no catálogo, pulando.')
+
+        # 1. identificador da divisão → o estado que temos aqui
+        por_id = {}
+        estados = {}
+        for s in ConfigState.objects.select_related('country').iterator(chunk_size=2000):
+            sigla = (s.country.code or '').upper()
+            if not so or sigla in so:
+                estados.setdefault(sigla, {})[normalize_text(s.name)] = s
+        for linha in self._baixar(f'{GEONAMES}/admin1CodesASCII.txt').splitlines():
+            cols = linha.split('\t')
+            if len(cols) < 4:
                 continue
-            try:
-                linhas = self._linhas_do_zip(f'{GEONAMES}/{sigla.upper()}.zip', f'{sigla.upper()}.txt')
-                for cols in linhas:
-                    # feature class 'A' + código ADM1 = divisão de primeiro nível.
-                    if len(cols) < 12 or cols[6] != 'A' or cols[7] != 'ADM1' or not cols[3]:
-                        continue
-                    alvo = estados.get(normalize_text(cols[1])) or estados.get(normalize_text(cols[2]))
-                    if not alvo:
-                        continue
-                    bons = [a for a in (_latino(x) for x in cols[3].split(',')[:40]) if a]
-                    novos += acrescentar_varios(alvo, bons, '', 'geonames')
-            except Exception as e:   # noqa: BLE001 — um país que falhou não derruba os outros
-                self.stdout.write(self.style.WARNING(f'  {sigla}: {type(e).__name__} — pulado.'))
-        self.stdout.write(self.style.SUCCESS(f'  {novos} nomes novos de estado.'))
+            sigla = cols[0].split('.')[0].upper()
+            do_pais = estados.get(sigla)
+            if not do_pais:
+                continue
+            alvo = do_pais.get(normalize_text(cols[1])) or do_pais.get(normalize_text(cols[2]))
+            if alvo and cols[3].isdigit():
+                por_id[int(cols[3])] = alvo
+        self.stdout.write(f'  {len(por_id)} divisões casadas com o catálogo.')
+        if not por_id:
+            return 0
+
+        # 2. o arquivo grande, lido de passagem e jogado fora em seguida
+        dados = self._baixar(f'{GEONAMES}/alternateNamesV2.zip', binario=True)
+        caminho = tempfile.mkstemp(suffix='.zip')[1]
+        try:
+            with open(caminho, 'wb') as fh:
+                fh.write(dados)
+            del dados
+            candidatos = {}
+            with zipfile.ZipFile(caminho) as z:
+                with z.open('alternateNamesV2.txt') as fh:
+                    for linha in io.TextIOWrapper(fh, encoding='utf-8'):
+                        cols = linha.rstrip('\n').split('\t')
+                        if len(cols) < 4 or not cols[1].isdigit():
+                            continue
+                        alvo = por_id.get(int(cols[1]))
+                        if not alvo:
+                            continue
+                        # coluna 7 = histórico: nome que a divisão TINHA. Guardar
+                        # ajuda quem procura pelo nome antigo, mas não na frente.
+                        if cols[2] not in self.IDIOMAS_DE_NOME:
+                            continue
+                        nome = _latino(cols[3])
+                        if nome:
+                            candidatos.setdefault(alvo.id, (alvo, []))[1].append(nome)
+        finally:
+            os.unlink(caminho)
+
+        novos = 0
+        for alvo, nomes in candidatos.values():
+            novos += acrescentar_varios(alvo, nomes, '', 'geonames')
+        self.stdout.write(self.style.SUCCESS(
+            f'  {novos} nomes novos em {len(candidatos)} estados.'))
         return novos
 
+    # ── a prova de que nada mudou ────────────────────────────────────────────
+    def conferir(self):
+        """A IMPRESSÃO DIGITAL DO CATÁLOGO — para rodar antes e depois.
+
+        São treze chaves estrangeiras apontando para país, estado e cidade, e um
+        roteiro que perde a cidade não avisa ninguém. Esta é a forma de provar,
+        em produção e em dois segundos, que a importação não mexeu em nada:
+        rode antes, rode depois, compare a linha.
+        """
+        import hashlib
+        h = hashlib.sha256()
+        contas = {}
+        for modelo, campos in ((ConfigCountry, ('id', 'name', 'code')),
+                               (ConfigState, ('id', 'name', 'code', 'country_id')),
+                               (ConfigCity, ('id', 'name', 'state_id'))):
+            n = 0
+            for linha in modelo.objects.order_by('id').values_list(*campos).iterator(chunk_size=5000):
+                h.update(str(linha).encode()); n += 1
+            contas[modelo.__name__] = n
+        from config_api.models import ConfigPlaceName
+        self.stdout.write(f"  países {contas['ConfigCountry']} · estados {contas['ConfigState']} · "
+                          f"cidades {contas['ConfigCity']} · outros nomes {ConfigPlaceName.objects.count()}")
+        self.stdout.write(self.style.SUCCESS(f'  impressão digital: {h.hexdigest()}'))
+        return h.hexdigest()
+
     def handle(self, *a, **o):
+        if o['conferir']:
+            self.stdout.write(self.style.MIGRATE_HEADING('Catálogo'))
+            self.conferir()
+            return
         so = tuple(s.strip().upper() for s in (o['so'] or '').split(',') if s.strip())
         fez = False
         if o['paises'] or o['tudo']:
             self.importar_paises(); fez = True
-        if o['estados']:
-            if not so:
-                self.stdout.write(self.style.ERROR('--estados precisa de --so (ex.: --so BR,IT,PT).'))
-            else:
-                self.importar_estados(so); fez = True
+        if o['estados'] or o['tudo']:
+            self.importar_estados(so); fez = True
         if o['cidades'] or o['tudo']:
-            self.importar_cidades(so); fez = True
+            self.importar_cidades(so, o['fonte']); fez = True
         if not fez:
-            self.stdout.write('Nada a fazer. Use --paises, --estados --so XX, --cidades ou --tudo.')
+            self.stdout.write('Nada a fazer. Use --paises, --estados, --cidades ou --tudo.')
