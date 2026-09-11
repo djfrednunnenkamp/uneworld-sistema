@@ -19,6 +19,7 @@ Alegre.
 """
 from django.db.models import Case, IntegerField, Q, Value, When
 
+from .nomesDeLugar import ids_com_nome_exato, ids_que_casam
 from .textsearch import normalize_text, search_terms
 
 NIVEIS = ('pais', 'estado', 'cidade')
@@ -30,7 +31,7 @@ def _por_termos(base, termos, onde):
     return base
 
 
-def _ordenado(achados, campo, termos, q, campos_de_sigla=()):
+def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
     """Quem escreve "porto" quer o Porto, não Aguçadoura (que fica no distrito do
     Porto). Sem ranking a lista sai em ordem alfabética e o lugar procurado
     aparece na página três. A ordem é: o nome exato, depois quem COMEÇA com o
@@ -43,11 +44,27 @@ def _ordenado(achados, campo, termos, q, campos_de_sigla=()):
     exatos = [When(**{f'{campo}__iexact': inteiro}, then=Value(0)),
               When(**{f'{campo}__iexact': primeiro}, then=Value(0))]
     exatos += [When(**{f'{c}__iexact': primeiro}, then=Value(0)) for c in campos_de_sigla]
+    # Nome ALTERNATIVO exato vale tanto quanto o principal: quem escreve
+    # "Colônia" quer Köln, não a Colonia do Uruguai (ver `ids_com_nome_exato`).
+    if ids_exatos:
+        exatos.append(When(id__in=list(ids_exatos), then=Value(0)))
     return achados.annotate(
         _exato=Case(*exatos, default=Value(1), output_field=IntegerField()),
         _comeca=Case(When(**{f'{campo}__istartswith': primeiro}, then=Value(0)),
                      default=Value(1), output_field=IntegerField()),
     ).order_by('_exato', '_comeca', campo[:-6] if campo.endswith('_ascii') else campo)
+
+
+def _casa_com_nomes(t, tipo, campos_do_nome, campos_de_sigla):
+    """O casamento normal, MAIS os outros nomes do lugar.
+
+    "Holanda" não está em nenhuma coluna de Netherlands — está na tabela de
+    nomes alternativos. A busca dos ids acontece à parte (ver
+    `nomesDeLugar.ids_que_casam`): juntar aquela tabela na consulta das cidades
+    obrigaria a um DISTINCT sobre 138 mil linhas a cada tecla."""
+    cond = _casa(t, campos_do_nome, campos_de_sigla)
+    ids = ids_que_casam(t, tipo)
+    return (cond | Q(id__in=ids)) if ids else cond
 
 
 def _casa(t, campos_do_nome, campos_de_sigla):
@@ -92,33 +109,36 @@ def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
 
     if 'pais' in niveis and not pais_fixo:
         achados = _por_termos(ConfigCountry.objects.all(), termos,
-                              lambda t: _casa(t, ['name_ascii'], ['code']))
+                              lambda t: _casa_com_nomes(t, 'pais', ['name_ascii'], ['code']))
         saida += [{'nivel': 'pais', 'id': c.id, 'pais': c.name, 'sigla_pais': c.code or ''}
-                  for c in _ordenado(achados, 'name_ascii', termos, q, ['code'])[:limite]]
+                  for c in _ordenado(achados, 'name_ascii', termos, q, ['code'],
+                                     ids_com_nome_exato(q, 'pais'))[:limite]]
 
     if 'estado' in niveis:
         base = ConfigState.objects.select_related('country')
         if pais_fixo:
             base = base.filter(country__code__iexact=pais_fixo)
-        achados = _por_termos(base, termos, lambda t: _casa(
-            t, ['name_ascii', 'country__name_ascii'], ['code', 'country__code']))
+        achados = _por_termos(base, termos, lambda t: _casa_com_nomes(
+            t, 'estado', ['name_ascii', 'country__name_ascii'], ['code', 'country__code']))
         saida += [{'nivel': 'estado', 'id': s.id, 'estado': s.name, 'uf': s.code or '',
                    'pais': s.country.name, 'sigla_pais': s.country.code or ''}
-                  for s in _ordenado(achados, 'name_ascii', termos, q, ['code'])[:limite]]
+                  for s in _ordenado(achados, 'name_ascii', termos, q, ['code'],
+                                     ids_com_nome_exato(q, 'estado'))[:limite]]
 
     if 'cidade' in niveis:
         base = ConfigCity.objects.select_related('state__country')
         if pais_fixo:
             base = base.filter(state__country__code__iexact=pais_fixo)
-        achados = _por_termos(base, termos, lambda t: _casa(
-            t, ['name_ascii', 'aliases', 'state__name_ascii', 'state__country__name_ascii'],
+        achados = _por_termos(base, termos, lambda t: _casa_com_nomes(
+            t, 'cidade', ['name_ascii', 'aliases', 'state__name_ascii', 'state__country__name_ascii'],
             ['state__code', 'state__country__code']))
         saida += [{'nivel': 'cidade', 'id': c.id, 'cidade': c.name,
                    'estado': c.state.name if c.state_id else '',
                    'uf': (c.state.code or '') if c.state_id else '',
                    'pais': c.state.country.name if c.state_id else '',
                    'sigla_pais': (c.state.country.code or '') if c.state_id else ''}
-                  for c in _ordenado(achados, 'name_ascii', termos, q, ['state__code'])[:limite]]
+                  for c in _ordenado(achados, 'name_ascii', termos, q, ['state__code'],
+                                     ids_com_nome_exato(q, 'cidade'))[:limite]]
 
     return saida
 

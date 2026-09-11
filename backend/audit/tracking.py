@@ -100,6 +100,10 @@ TRACKED_MODELS = {
     'ConfigCountry':        'País',
     'ConfigState':          'Estado',
     'ConfigCity':           'Cidade',
+    # Nome alternativo de um lugar. Só o que alguém escreve à mão chega aqui: a
+    # importação da internet grava em lote (`bulk_create`), que não dispara
+    # signal — e 136 mil linhas de importação não contam história nenhuma.
+    'ConfigPlaceName':      'Outro nome do lugar',
     'ConfigVaccine':        'Vacina',
     'ConfigGender':         'Gênero',
     'ConfigProfCard':       'Carteira profissional',

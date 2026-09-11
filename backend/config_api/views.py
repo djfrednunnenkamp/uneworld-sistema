@@ -2040,6 +2040,53 @@ class CitySerializer(serializers.ModelSerializer):
                   'latitude', 'longitude']
 
 
+class PlaceNameSerializer(serializers.ModelSerializer):
+    """UM NOME A MAIS de um país, estado ou cidade."""
+    class Meta:
+        from .models import ConfigPlaceName
+        model = ConfigPlaceName
+        fields = ['id', 'name', 'idioma', 'fonte', 'country', 'state', 'city']
+        read_only_fields = ['fonte']
+
+
+class PlaceNameViewSet(viewsets.ModelViewSet):
+    """OS OUTROS NOMES DO LUGAR, escritos à mão.
+
+    A importação da internet cobre o que as fontes públicas sabem — e elas não
+    sabem tudo: "EUA" não está em lista nenhuma, "Países Baixos" não veio na
+    tradução do país que já se chama "Holanda". Esta porta é para escrever o
+    que falta, um nome por linha.
+
+    Ela só mexe na tabela de nomes. Não existe aqui caminho para renomear ou
+    apagar um país, um estado ou uma cidade — é de propósito: são treze
+    vínculos apontando para o catálogo, e um roteiro sem cidade é um estrago
+    que ninguém vê na hora.
+    """
+    serializer_class = PlaceNameSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_countries')
+
+    def get_queryset(self):
+        from .models import ConfigPlaceName
+        qs = ConfigPlaceName.objects.all()
+        # Numa ação de UM registro (abrir, apagar), o id já diz qual é — filtrar
+        # por lugar aqui faria o apagar responder 404 para uma linha que existe.
+        if self.action not in ('list',):
+            return qs
+        for campo in ('country', 'state', 'city'):
+            valor = self.request.query_params.get(campo)
+            if valor and str(valor).isdigit():
+                return qs.filter(**{campo: int(valor)}).order_by('name')
+        # A lista SEM lugar na pergunta viria com 136 mil linhas — e nenhuma
+        # tela quer isso; quem pergunta, pergunta de um lugar.
+        return qs.none()
+
+    def perform_create(self, serializer):
+        """Escrito à mão entra como 'manual' — a origem importa para saber o que
+        uma reimportação pode substituir e o que é decisão de alguém daqui."""
+        serializer.save(fonte='manual')
+
+
 @api_view(['GET'])
 def geo_busca(request):
     """Busca de lugar em qualquer nível (país, estado ou cidade) — a mesma régua

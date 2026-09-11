@@ -125,6 +125,79 @@ class ConfigState(models.Model):
         return f'{self.name} ({self.country.name})'
 
 
+class ConfigPlaceName(models.Model):
+    """UM NOME A MAIS de um lugar do catálogo — país, estado ou cidade.
+
+    O catálogo guarda UM nome por lugar, e ele veio das fontes em inglês/local:
+    "Munich", "Netherlands", "Florence". Quem trabalha aqui escreve "Munique",
+    "Holanda", "Florença" — e não achava nada. Pior: a mesma cidade tem grafia
+    diferente em cada lugar ("Kraków"/"Cracóvia"/"Krakow"), e quem digita não
+    tem obrigação de saber qual delas o banco guardou.
+
+    Cada linha aqui é UM nome alternativo. A busca casa por eles do mesmo jeito
+    que casa pelo nome principal, então "Holanda" acha Netherlands na primeira
+    tecla.
+
+    · **O nome principal continua onde estava.** Esta tabela só ACRESCENTA: ela
+      não renomeia, não substitui e não apaga nada. É o que garante que nenhum
+      roteiro perca a cidade dele — os 13 vínculos que apontam para o catálogo
+      continuam apontando para as mesmas linhas, com os mesmos ids.
+    · **Um lugar por linha**: exatamente um dos três vínculos preenchido. A
+      alternativa (uma coluna "tipo" + id solto) perderia a integridade — um
+      apelido sobreviveria à cidade que descreve.
+    · **O que se busca é o normalizado** (`name_ascii`): minúsculo, sem acento.
+      Quem escreve "sao paulo" tem de achar "São Paulo".
+    """
+    FONTES = [
+        ('manual', 'Escrito à mão'),
+        ('geonames', 'GeoNames'),
+        ('paises', 'Catálogo de países'),
+    ]
+
+    country = models.ForeignKey('ConfigCountry', null=True, blank=True, on_delete=models.CASCADE,
+                                related_name='outros_nomes', verbose_name='País')
+    state   = models.ForeignKey('ConfigState', null=True, blank=True, on_delete=models.CASCADE,
+                                related_name='outros_nomes', verbose_name='Estado')
+    city    = models.ForeignKey('ConfigCity', null=True, blank=True, on_delete=models.CASCADE,
+                                related_name='outros_nomes', verbose_name='Cidade')
+
+    name       = models.CharField('Nome', max_length=150)
+    name_ascii = models.CharField(max_length=150, blank=True, default='', db_index=True)
+    #: De onde veio ('pt', 'en', 'es'…) quando a fonte informa. Só documenta.
+    idioma     = models.CharField('Idioma', max_length=12, blank=True, default='')
+    fonte      = models.CharField('Origem', max_length=12, choices=FONTES, default='manual')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Outro nome do lugar'
+        verbose_name_plural = 'Outros nomes dos lugares'
+        ordering = ['name']
+        constraints = [
+            # Exatamente UM vínculo. Sem isto, uma linha órfã (ou presa a dois
+            # lugares) vira um apelido que aparece na busca de quem não pediu.
+            models.CheckConstraint(
+                name='nome_de_lugar_tem_um_dono',
+                condition=(
+                    models.Q(country__isnull=False, state__isnull=True, city__isnull=True)
+                    | models.Q(country__isnull=True, state__isnull=False, city__isnull=True)
+                    | models.Q(country__isnull=True, state__isnull=True, city__isnull=False)
+                ),
+            ),
+            models.UniqueConstraint(fields=['country', 'name_ascii'], name='nome_unico_por_pais'),
+            models.UniqueConstraint(fields=['state', 'name_ascii'], name='nome_unico_por_estado'),
+            models.UniqueConstraint(fields=['city', 'name_ascii'], name='nome_unico_por_cidade'),
+        ]
+
+    def save(self, *args, **kwargs):
+        from .textsearch import normalize_text
+        self.name = (self.name or '').strip()
+        self.name_ascii = normalize_text(self.name)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigGender(models.Model):
     name = models.CharField('Nome', max_length=100, unique=True)
 
