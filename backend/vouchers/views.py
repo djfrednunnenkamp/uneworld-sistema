@@ -9,6 +9,7 @@ from users_api.permissions import RequirePermission, agency_scope_ids, has_any_p
 from trips.models import PassengerList, ListEnrollment
 from .models import VoucherList, VoucherTemplate, VoucherFlightConfirmation, VoucherDownload, DEFAULT_VOUCHER_BLOCKS
 from . import build
+from core.diasDoRoteiro import duracao_em_texto
 
 
 def _itin_cover_url(itin, request):
@@ -237,10 +238,8 @@ class VoucherViewSet(viewsets.ViewSet):
         duration = ''
         if pl.start_date and pl.end_date:
             period = f'{pl.start_date.strftime("%d/%m/%Y")} a {pl.end_date.strftime("%d/%m/%Y")}'
-            nights = (pl.end_date - pl.start_date).days
-            if nights >= 0:
-                days = nights + 1
-                duration = f'{days} dias' + (f' / {nights} noites' if nights > 0 else '')
+            # A conta dos dias é uma só no sistema (core/diasDoRoteiro.py).
+            duration = duracao_em_texto(pl.start_date, pl.end_date)
         elif pl.start_date:
             period = pl.start_date.strftime('%d/%m/%Y')
         else:
