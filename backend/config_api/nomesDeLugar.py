@@ -204,3 +204,55 @@ def acrescentar_varios(lugar, textos, idioma='', fonte='manual'):
         return 0
     ConfigPlaceName.objects.bulk_create(novos, ignore_conflicts=True)
     return len(novos)
+
+
+#: Palavras que só dizem "isto é uma divisão administrativa" e mudam de fonte
+#: para fonte: o GeoNames diz "Tibet", o catálogo diz "Tibet Autonomous
+#: Region"; um diz "Lisboa", o outro "Lisbon District". Tirar essas palavras dos
+#: dois lados é o que faz os dois nomes se encontrarem.
+PALAVRAS_DE_DIVISAO = {
+    'region', 'regiao', 'province', 'provincia', 'state', 'estado', 'department',
+    'departamento', 'district', 'distrito', 'governorate', 'prefecture', 'county',
+    'oblast', 'krai', 'okrug', 'republic', 'republica', 'autonomous', 'autonoma',
+    'municipality', 'municipio', 'canton', 'canton', 'territory', 'territorio',
+    'special', 'administrative', 'metropolitan', 'city', 'cidade', 'of', 'de', 'do',
+    'da', 'the', 'la', 'le', 'el', 'sheng', 'shi', 'zizhiqu', 'ken', 'do',
+}
+
+
+def miolo_do_nome(nome):
+    """O nome da divisão sem as palavras que só dizem que ela é uma divisão.
+
+    "Tibet Autonomous Region" e "Tibet" viram a mesma coisa; "Canton of Valais"
+    e "Valais" também. Serve para CASAR nomes de fontes diferentes — nunca para
+    gravar: o que se guarda é sempre o nome como ele veio.
+    """
+    palavras = [p for p in normalize_text(nome).split() if p not in PALAVRAS_DE_DIVISAO]
+    return ' '.join(palavras)
+
+
+def casar_estado(nome_de_fora, por_nome):
+    """Acha o estado do catálogo que corresponde a um nome de fora.
+
+    `por_nome` é o dicionário {nome normalizado: estado} daquele país, já
+    incluindo os outros nomes. A ordem é do mais seguro para o menos:
+
+      1. o nome igual;
+      2. o miolo do nome igual ao miolo de um (e só um) estado — "Tibet" acha
+         "Tibet Autonomous Region", mas um miolo que serve a dois estados não
+         acha nenhum.
+
+    Devolve None quando não dá para ter certeza. Pendurar cidade no estado
+    errado é pior que deixá-la de fora: ninguém percebe.
+    """
+    alvo = normalize_text(nome_de_fora)
+    if not alvo:
+        return None
+    direto = por_nome.get(alvo)
+    if direto is not None:
+        return direto
+    miolo = miolo_do_nome(nome_de_fora)
+    if not miolo:
+        return None
+    candidatos = {id(v): v for k, v in por_nome.items() if miolo_do_nome(k) == miolo}
+    return next(iter(candidatos.values())) if len(candidatos) == 1 else None

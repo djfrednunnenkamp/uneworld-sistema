@@ -597,3 +597,19 @@ def RequirePermission(*perm_keys):
             return has_any_perm(request.user, *perm_keys)
 
     return _RequirePermission
+
+
+class IsSuperUser(BasePermission):
+    """SÓ O SUPERUSUÁRIO. Sem permissão configurável, sem cascata.
+
+    Serve ao punhado de ações que mexem no sistema inteiro de uma vez — baixar
+    o catálogo de lugares do mundo, por exemplo. Não é questão de confiança: é
+    que uma ação dessas roda por minutos, baixa centenas de megabytes e muda o
+    que todo o resto usa; quem a dispara tem de ser quem responde pelo sistema,
+    e não quem recebeu a permissão de mexer em Configurações.
+    """
+    message = 'Só o superusuário pode fazer isto.'
+
+    def has_permission(self, request, view):
+        u = getattr(request, 'user', None)
+        return bool(u and u.is_authenticated and u.is_superuser)

@@ -46,7 +46,7 @@ import zipfile
 from django.core.management.base import BaseCommand
 
 from config_api.models import ConfigCity, ConfigCountry, ConfigState
-from config_api.nomesDeLugar import acrescentar_varios
+from config_api.nomesDeLugar import acrescentar_varios, casar_estado
 from config_api.textsearch import normalize_text
 
 GEONAMES = 'https://download.geonames.org/export/dump'
@@ -230,7 +230,7 @@ class Command(BaseCommand):
             do_pais = estados.get(sigla)
             if not do_pais:
                 continue
-            alvo = do_pais.get(normalize_text(cols[1])) or do_pais.get(normalize_text(cols[2]))
+            alvo = casar_estado(cols[1], do_pais) or casar_estado(cols[2], do_pais)
             if alvo and cols[3].isdigit():
                 por_id[int(cols[3])] = alvo
         self.stdout.write(f'  {len(por_id)} divisões casadas com o catálogo.')

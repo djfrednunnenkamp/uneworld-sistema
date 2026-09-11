@@ -1,0 +1,220 @@
+"""AS CIDADES QUE FALTAM NO CATÁLOGO.
+
+O catálogo de cidades nasceu do `countriesnow`, e ele é desigual: o Brasil está
+completo (5.571 de 5.570 municípios), os Estados Unidos também, mas a França
+tem 8.910 de ~35 mil comunas, a Argentina 963 de ~2.300, a Alemanha 7.100 de
+~10.800. Quem vende uma cidade pequena — e é disso que vive uma agência —
+esbarra na cidade que não existe no sistema.
+
+Este comando traz do GeoNames as que faltam.
+
+    python manage.py importar_cidades_do_mundo --conferir
+    python manage.py importar_cidades_do_mundo --so FR,AR,DE
+    python manage.py importar_cidades_do_mundo
+
+O QUE ELE **NÃO** FAZ — e é o que permite rodá-lo com o sistema em uso: não
+renomeia, não move e **não apaga** cidade nenhuma. Só INSERE o que não existe.
+São treze chaves estrangeiras apontando para o catálogo (dias de roteiro,
+hotéis, listas de passageiros); nenhuma delas é tocada aqui, e nenhuma cidade
+que um roteiro usa muda de id.
+
+AS FONTES, e por que a escolha importa
+
+  · `cities500` (13 MB, ~200 mil) — **o padrão**. Toda cidade com mais de 500
+    habitantes no mundo. É o ponto em que o catálogo fica útil de verdade sem
+    virar um problema de desempenho: a busca varre a tabela a cada tecla.
+  · `cities1000`, `cities5000`, `cities15000` — cortes maiores, para uma
+    passada rápida.
+  · `allCountries` (400 MB, ~4,8 milhões de povoados) — o planeta inteiro,
+    incluindo vilarejo sem população registrada. **Multiplicaria o catálogo por
+    trinta**, e a busca por lugar (que hoje leva 55 ms) passaria a levar
+    segundos em toda tela que usa lugar. Existe aqui, mas o caminho sensato é
+    usá-lo com `--so` nos países que a agência realmente vende.
+
+ONDE A CIDADE ENTRA
+
+Cada linha do GeoNames traz o país (sigla ISO) e o código da divisão; o
+`admin1CodesASCII` transforma esse código no nome do estado, e é por ele que a
+cidade encontra o estado daqui. Estado que não existe no catálogo faz a cidade
+ser **pulada** — a não ser com `--criar-estados`, que o cria. Preferir pular é
+deliberado: cidade pendurada no estado errado é pior que cidade faltando,
+porque ninguém percebe.
+"""
+import io
+import zipfile
+
+from django.core.management.base import BaseCommand
+from django.db import transaction
+
+from config_api.models import ConfigCity, ConfigCountry, ConfigState
+from config_api.nomesDeLugar import casar_estado
+from config_api.textsearch import normalize_text
+
+GEONAMES = 'https://download.geonames.org/export/dump'
+
+#: Códigos de "lugar habitado" do GeoNames. PPLX é bairro, PPLL é povoado sem
+#: administração, PPLA* são capitais de divisão. Fora daqui ficam montanha,
+#: rio, fazenda e ruína — que não são cidade.
+CODIGOS_DE_CIDADE = {
+    'PPL', 'PPLA', 'PPLA2', 'PPLA3', 'PPLA4', 'PPLA5', 'PPLC', 'PPLG', 'PPLS', 'PPLX', 'PPLL',
+}
+
+
+class Command(BaseCommand):
+    help = 'Traz do GeoNames as cidades que faltam no catálogo. Só insere; nunca altera nem apaga.'
+
+    def add_arguments(self, p):
+        p.add_argument('--fonte', default='cities500',
+                       help='cities500 (padrão), cities1000, cities5000, cities15000 ou allCountries.')
+        p.add_argument('--so', default='', help='Só estes países (siglas ISO separadas por vírgula).')
+        p.add_argument('--criar-estados', action='store_true',
+                       help='Cria o estado quando ele não existe (em vez de pular a cidade).')
+        p.add_argument('--conferir', action='store_true',
+                       help='Só o relatório do que falta, sem gravar nada.')
+        p.add_argument('--limite', type=int, default=0,
+                       help='Para depois de N cidades novas (para experimentar).')
+
+    # ── infra ────────────────────────────────────────────────────────────────
+    def _baixar(self, url, binario=False):
+        import requests
+        self.stdout.write(f'  baixando {url.split("/")[-1]}…')
+        r = requests.get(url, timeout=600, stream=binario,
+                         headers={'User-Agent': 'UneWorld/1.0 (catalogo de lugares)'})
+        r.raise_for_status()
+        return r.content if binario else r.text
+
+    def _linhas(self, fonte):
+        """As linhas do arquivo do GeoNames, uma lista de colunas por vez.
+
+        O arquivo grande vai para o disco antes de ser lido: 400 MB na memória
+        de um servidor que está atendendo gente é um jeito de derrubá-lo."""
+        import os
+        import tempfile
+        dados = self._baixar(f'{GEONAMES}/{fonte}.zip', binario=True)
+        caminho = tempfile.mkstemp(suffix='.zip')[1]
+        try:
+            with open(caminho, 'wb') as fh:
+                fh.write(dados)
+            del dados
+            with zipfile.ZipFile(caminho) as z:
+                with z.open(f'{fonte}.txt') as fh:
+                    for linha in io.TextIOWrapper(fh, encoding='utf-8'):
+                        cols = linha.rstrip('\n').split('\t')
+                        if len(cols) >= 12:
+                            yield cols
+        finally:
+            os.unlink(caminho)
+
+    def _mapa_de_divisoes(self):
+        """'BR.27' → 'sao paulo'."""
+        mapa = {}
+        for linha in self._baixar(f'{GEONAMES}/admin1CodesASCII.txt').splitlines():
+            cols = linha.split('\t')
+            if len(cols) >= 3:
+                mapa[cols[0]] = normalize_text(cols[2] or cols[1])
+        return mapa
+
+    # ── o trabalho ───────────────────────────────────────────────────────────
+    def handle(self, *a, **o):
+        so = tuple(s.strip().upper() for s in (o['so'] or '').split(',') if s.strip())
+        fonte = o['fonte']
+        conferir = o['conferir']
+        divisoes = self._mapa_de_divisoes()
+
+        # O catálogo na memória: uma consulta contra 138 mil idas ao banco.
+        paises = {(c.code or '').upper(): c for c in ConfigCountry.objects.exclude(code='')}
+        estados = {}
+        for s in ConfigState.objects.select_related('country').iterator(chunk_size=2000):
+            estados.setdefault((s.country.code or '').upper(), {})[normalize_text(s.name)] = s
+        # OS OUTROS NOMES DO ESTADO TAMBÉM ENCONTRAM. O catálogo guarda
+        # "Bavaria" e o GeoNames chama de "Bayern"; sem isto, toda cidade da
+        # Baviera seria pulada por "estado que não existe" — ou, pior, criaria
+        # um estado repetido ao lado do que já está lá.
+        from config_api.models import ConfigPlaceName
+        for sigla, nome_ascii, estado_id in (ConfigPlaceName.objects.exclude(state=None)
+                                             .values_list('state__country__code', 'name_ascii', 'state_id')
+                                             .iterator(chunk_size=5000)):
+            do_pais = estados.get((sigla or '').upper())
+            if do_pais is not None and nome_ascii not in do_pais:
+                do_pais[nome_ascii] = ConfigState(id=estado_id)
+        existentes = set()
+        for pais, estado, nome in (ConfigCity.objects
+                                   .values_list('state__country__code', 'state__name_ascii', 'name_ascii')
+                                   .iterator(chunk_size=10000)):
+            existentes.add(((pais or '').upper(), estado or '', nome))
+
+        antes = ConfigCity.objects.count()
+        novas = sem_estado = ja_tinha = 0
+        por_pais = {}
+        lote = []
+
+        def gravar(lote):
+            """Em lote e sem signal: são dezenas de milhares de linhas, e o log
+            do sistema é para o que alguém faz, não para uma importação."""
+            if lote and not conferir:
+                with transaction.atomic():
+                    ConfigCity.objects.bulk_create(lote, batch_size=1000, ignore_conflicts=True)
+
+        for cols in self._linhas(fonte):
+            nome, ascii_, sigla, div, classe, codigo = cols[1], cols[2], cols[8], cols[10], cols[6], cols[7]
+            if classe != 'P' or codigo not in CODIGOS_DE_CIDADE:
+                continue
+            sigla = (sigla or '').upper()
+            if (so and sigla not in so) or sigla not in paises:
+                continue
+            do_pais = estados.get(sigla) or {}
+            nome_do_estado = divisoes.get(f'{sigla}.{div}', '')
+            estado = casar_estado(nome_do_estado, do_pais)
+            if not estado:
+                if not (o['criar_estados'] and nome_do_estado):
+                    sem_estado += 1
+                    continue
+                if conferir:
+                    sem_estado += 1
+                    continue
+                estado = ConfigState.objects.create(country=paises[sigla], name=(cols[10] or '').strip() or nome_do_estado)
+                do_pais[normalize_text(estado.name)] = estado
+                estados.setdefault(sigla, do_pais)
+
+            # O estado pode ter vindo do mapa de apelidos (só com o id): buscar
+            # o nome dele agora, uma vez, é o que fecha a chave de comparação.
+            if not getattr(estado, 'name', ''):
+                estado = ConfigState.objects.select_related('country').get(id=estado.id)
+                do_pais[nome_do_estado] = estado
+            chave = (sigla, normalize_text(estado.name), normalize_text(nome))
+            chave_ascii = (sigla, normalize_text(estado.name), normalize_text(ascii_))
+            if chave in existentes or chave_ascii in existentes:
+                ja_tinha += 1
+                continue
+            existentes.add(chave)
+            novas += 1
+            por_pais[sigla] = por_pais.get(sigla, 0) + 1
+            if not conferir:
+                cidade = ConfigCity(state=estado, name=nome.strip()[:150])
+                cidade.name_ascii = normalize_text(cidade.name)
+                # A coordenada vem de graça na mesma linha, e é ela que põe a
+                # cidade no mapa do roteiro sem precisar perguntar a ninguém.
+                try:
+                    cidade.latitude, cidade.longitude = float(cols[4]), float(cols[5])
+                except (TypeError, ValueError):
+                    pass
+                lote.append(cidade)
+                if len(lote) >= 2000:
+                    gravar(lote); lote = []
+            if o['limite'] and novas >= o['limite']:
+                break
+        gravar(lote)
+
+        self.stdout.write('')
+        self.stdout.write(self.style.MIGRATE_HEADING('Resultado'))
+        self.stdout.write(f'  cidades no catálogo antes: {antes}')
+        self.stdout.write(f'  já existiam: {ja_tinha}')
+        self.stdout.write(f'  sem estado correspondente (puladas): {sem_estado}')
+        maiores = sorted(por_pais.items(), key=lambda x: -x[1])[:12]
+        if maiores:
+            self.stdout.write('  onde mais falta: ' + ', '.join(f'{k} {v}' for k, v in maiores))
+        if conferir:
+            self.stdout.write(self.style.WARNING(f'  FALTAM {novas} cidades (nada foi gravado).'))
+        else:
+            self.stdout.write(self.style.SUCCESS(
+                f'  {novas} cidades novas — catálogo agora com {ConfigCity.objects.count()}.'))

@@ -29,7 +29,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, PaymentSettings, PricingSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
-from users_api.permissions import RequirePermission
+from users_api.permissions import IsSuperUser, RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
 from dashboard.jobs import run_job
 
@@ -2041,7 +2041,7 @@ class CitySerializer(serializers.ModelSerializer):
 
 
 @api_view(['POST'])
-@permission_classes([RequirePermission('manage_settings', 'settings_countries', 'settings_countries_import_web')])
+@permission_classes([IsSuperUser])
 def importar_nomes_dos_lugares(request):
     """O BOTÃO que vai buscar os outros nomes na internet.
 
