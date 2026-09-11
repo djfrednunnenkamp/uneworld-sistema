@@ -2039,6 +2039,17 @@ class CitySerializer(serializers.ModelSerializer):
                   'latitude', 'longitude']
 
 
+@api_view(['GET'])
+def geo_busca(request):
+    """Busca de lugar em qualquer nível (país, estado ou cidade) — a mesma régua
+    da porta pública do link do passageiro (`config_api/buscaDeLugar.py`)."""
+    from .buscaDeLugar import NIVEIS, buscar_lugares
+    niveis = tuple(n for n in (request.GET.get('niveis') or '').split(',') if n in NIVEIS) or NIVEIS
+    return Response(buscar_lugares(request.GET.get('q') or '', niveis=niveis,
+                                   limite=request.GET.get('limite') or 8,
+                                   pais_fixo=(request.GET.get('pais') or '').strip() or None))
+
+
 class CityViewSet(viewsets.ModelViewSet):
     serializer_class = CitySerializer
     pagination_class = None

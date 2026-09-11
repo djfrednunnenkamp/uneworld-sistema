@@ -1,0 +1,140 @@
+"""QUEM DIGITA UM LUGAR NÃO SABE EM QUE NÍVEL ELE ESTÁ.
+
+Os campos de lugar (país emissor, cidade de nascimento, naturalidade…) pediam
+o país, depois o estado, depois a cidade — três passos e três listas, e quem
+preenche precisava saber de antemão em que país fica a cidade que vai escrever.
+Fora do sistema, na página do link que o passageiro recebe, isso é pior ainda:
+a pessoa está com o documento na mão, no celular, e só quer escrever o que está
+escrito ali.
+
+Aqui a pergunta é uma só: a pessoa escreve um pedaço do que sabe — "porto",
+"porto portugal", "rs", "sao paulo brasil" — e a resposta vem com os lugares
+que casam, **em qualquer nível**: país, estado ou cidade. Quem escolhe o nível é
+quem escolhe a linha.
+
+A regra de casar é a mesma da busca de cidades (`textsearch.search_terms`):
+TODOS os termos precisam bater em alguma coisa, e cada termo pode ser o nome do
+lugar, o apelido, o estado ou o país. "porto portugal" não pode devolver Porto
+Alegre.
+"""
+from django.db.models import Case, IntegerField, Q, Value, When
+
+from .textsearch import normalize_text, search_terms
+
+NIVEIS = ('pais', 'estado', 'cidade')
+
+
+def _por_termos(base, termos, onde):
+    for t in termos:
+        base = base.filter(onde(t))
+    return base
+
+
+def _ordenado(achados, campo, termos, q, campos_de_sigla=()):
+    """Quem escreve "porto" quer o Porto, não Aguçadoura (que fica no distrito do
+    Porto). Sem ranking a lista sai em ordem alfabética e o lugar procurado
+    aparece na página três. A ordem é: o nome exato, depois quem COMEÇA com o
+    que foi escrito, depois o resto — e o alfabeto só desempata."""
+    inteiro = normalize_text(q)
+    primeiro = termos[0]
+    # A SIGLA escrita por inteiro é o casamento mais forte que existe: quem
+    # digita "RS" quer o Rio Grande do Sul, não a primeira cidade do alfabeto
+    # num estado qualquer da Sérvia (cujo código de país também é RS).
+    exatos = [When(**{f'{campo}__iexact': inteiro}, then=Value(0)),
+              When(**{f'{campo}__iexact': primeiro}, then=Value(0))]
+    exatos += [When(**{f'{c}__iexact': primeiro}, then=Value(0)) for c in campos_de_sigla]
+    return achados.annotate(
+        _exato=Case(*exatos, default=Value(1), output_field=IntegerField()),
+        _comeca=Case(When(**{f'{campo}__istartswith': primeiro}, then=Value(0)),
+                     default=Value(1), output_field=IntegerField()),
+    ).order_by('_exato', '_comeca', campo[:-6] if campo.endswith('_ascii') else campo)
+
+
+def _casa(t, campos_do_nome, campos_de_sigla):
+    """Onde um termo pode bater.
+
+    Termo CURTO (uma ou duas letras) não pode ser procurado no meio das
+    palavras: "rs" traria "Ilhas Marshall". Mas ele também não pode exigir o
+    começo do nome — "do", "da", "de" são palavras inteiras no meio de "Rio
+    Grande do Sul", e exigindo o começo a busca por "rio grande do sul" não
+    achava NADA (enquanto "rio grande sul" achava). Então, para o termo curto, o
+    que vale é a PALAVRA inteira: no começo, no meio (entre espaços) ou no fim.
+    """
+    cond = Q()
+    for c in campos_do_nome:
+        if len(t) <= 2:
+            cond |= (Q(**{f'{c}__istartswith': t})
+                     | Q(**{f'{c}__icontains': f' {t} '})
+                     | Q(**{f'{c}__iendswith': f' {t}'}))
+        else:
+            cond |= Q(**{f'{c}__icontains': t})
+    for c in campos_de_sigla:
+        cond |= Q(**{f'{c}__iexact': t})
+    return cond
+
+
+def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
+    """Lugares que casam com `q`, agrupados por nível.
+
+    `niveis` diz quais entram (o campo "só país" não oferece cidade).
+    `pais_fixo` restringe tudo a um país (o campo de cidade brasileira).
+    Devolve uma lista de dicionários prontos para a tela, do nível mais amplo
+    para o mais específico — país, estado, cidade —, cada um com o CAMINHO
+    inteiro, porque "Porto" sozinho não diz qual dos Portos é.
+    """
+    from .models import ConfigCountry, ConfigState, ConfigCity
+
+    termos = search_terms(q)
+    if not termos:
+        return []
+    limite = max(1, min(int(limite or 8), 25))
+    saida = []
+
+    if 'pais' in niveis and not pais_fixo:
+        achados = _por_termos(ConfigCountry.objects.all(), termos,
+                              lambda t: _casa(t, ['name_ascii'], ['code']))
+        saida += [{'nivel': 'pais', 'id': c.id, 'pais': c.name, 'sigla_pais': c.code or ''}
+                  for c in _ordenado(achados, 'name_ascii', termos, q, ['code'])[:limite]]
+
+    if 'estado' in niveis:
+        base = ConfigState.objects.select_related('country')
+        if pais_fixo:
+            base = base.filter(country__code__iexact=pais_fixo)
+        achados = _por_termos(base, termos, lambda t: _casa(
+            t, ['name_ascii', 'country__name_ascii'], ['code', 'country__code']))
+        saida += [{'nivel': 'estado', 'id': s.id, 'estado': s.name, 'uf': s.code or '',
+                   'pais': s.country.name, 'sigla_pais': s.country.code or ''}
+                  for s in _ordenado(achados, 'name_ascii', termos, q, ['code'])[:limite]]
+
+    if 'cidade' in niveis:
+        base = ConfigCity.objects.select_related('state__country')
+        if pais_fixo:
+            base = base.filter(state__country__code__iexact=pais_fixo)
+        achados = _por_termos(base, termos, lambda t: _casa(
+            t, ['name_ascii', 'aliases', 'state__name_ascii', 'state__country__name_ascii'],
+            ['state__code', 'state__country__code']))
+        saida += [{'nivel': 'cidade', 'id': c.id, 'cidade': c.name,
+                   'estado': c.state.name if c.state_id else '',
+                   'uf': (c.state.code or '') if c.state_id else '',
+                   'pais': c.state.country.name if c.state_id else '',
+                   'sigla_pais': (c.state.country.code or '') if c.state_id else ''}
+                  for c in _ordenado(achados, 'name_ascii', termos, q, ['state__code'])[:limite]]
+
+    return saida
+
+
+def niveis_do_campo(tipo, subtipo=''):
+    """Que níveis um campo de documento oferece — a mesma tabela nos dois lados.
+
+    `country_only` só aceita país; `country_state` para no estado; o padrão vai
+    até a cidade; e o campo de cidade brasileira é a cidade, presa ao Brasil.
+    """
+    if tipo == 'brazil_city':
+        return ('cidade',), 'BR'
+    if tipo != 'country':
+        return (), None
+    if subtipo == 'country_only':
+        return ('pais',), None
+    if subtipo == 'country_state':
+        return ('pais', 'estado'), None
+    return NIVEIS, None

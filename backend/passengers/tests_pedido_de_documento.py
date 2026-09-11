@@ -374,6 +374,32 @@ class GeografiaDaPortaPublicaTest(TestCase):
         r = self.anon.get(self.url(tipo='cidades', id=self.uf.id))
         self.assertEqual([c['name'] for c in r.json()], ['Florianópolis'])
 
+    def test_o_cliente_digita_e_a_busca_responde(self):
+        """O campo de lugar do link é um só: a pessoa escreve o que sabe e
+        escolhe a linha, em qualquer nível. Sem sessão nenhuma."""
+        r = self.anon.get(self.url(tipo='busca', q='florianopolis'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([x['cidade'] for x in r.json() if x['nivel'] == 'cidade'], ['Florianópolis'])
+
+        # sem acento, com o país junto, e ainda acha
+        r = self.anon.get(self.url(tipo='busca', q='florianopolis brasil'))
+        self.assertEqual([x['cidade'] for x in r.json() if x['nivel'] == 'cidade'], ['Florianópolis'])
+
+        # o campo "só país" não recebe cidade nenhuma
+        r = self.anon.get(self.url(tipo='busca', q='brasil', niveis='pais'))
+        self.assertTrue(all(x['nivel'] == 'pais' for x in r.json()), r.json())
+
+    def test_a_busca_do_link_nao_abre_outra_porta(self):
+        """Ela responde geografia e nada mais — e só enquanto o pedido está
+        aberto, como o resto do fluxo."""
+        r = self.anon.get(self.url(tipo='busca', q='florianopolis'))
+        for item in r.json():
+            self.assertEqual(set(item) - {'nivel', 'id', 'pais', 'sigla_pais', 'estado', 'uf', 'cidade'}, set())
+        from django.utils import timezone
+        self.pedido.revoked_at = timezone.now()
+        self.pedido.save(update_fields=['revoked_at'])
+        self.assertEqual(self.anon.get(self.url(tipo='busca', q='florianopolis')).status_code, 404)
+
     def test_so_geografia_passa_por_essa_porta(self):
         """Um `tipo` que ninguém previu não vira consulta nenhuma: 404, como
         todo o resto do fluxo público."""

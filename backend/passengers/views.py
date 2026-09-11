@@ -995,6 +995,18 @@ def _sem_cache(resposta):
     return resposta
 
 
+def _campos_do_tipo(tipo):
+    """Os campos que aquele tipo de documento pede — a MESMA configuração que a
+    tela da agência lê. `subtype` vai junto: é ele que decide se "país emissor"
+    é país, país+estado ou país+estado+cidade."""
+    from config_api.models import CustomDocField
+    return [{'key': f.key, 'label': f.label, 'type': f.field_type,
+             'subtype': f.subtype or 'country_state_city',
+             'options': [o.value for o in f.options.all()], 'required': f.required}
+            for f in CustomDocField.objects.filter(doc_type__key=tipo)
+                                           .prefetch_related('options').order_by('order', 'id')]
+
+
 @api_view(['GET'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -1023,7 +1035,16 @@ def doc_request_info(request, token):
         'passenger_name': (passageiro.full_name or passageiro.first_name or '').strip(),
         # O que ainda falta, na ordem em que a agência pediu — é essa lista que
         # a página percorre, um documento por vez.
-        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'two_sided': tem_verso(t)} for t in faltando],
+        # Os CAMPOS do documento (validade, país emissor, naturalidade…) vinham
+        # só na resposta do segundo fator. Quando o pedido NÃO pede a data de
+        # nascimento, aquela chamada nunca acontece — e a página chegava ao passo
+        # dos dados sem campo nenhum: ninguém era perguntado nada, e o documento
+        # entrava sem validade e sem país emissor. Sem segundo fator não há o que
+        # proteger aqui: o que sai é a FORMA do formulário (rótulo e tipo), a
+        # mesma que a agência configurou.
+        'pendentes': [{'key': t, 'label': rotulo_do_tipo(t), 'two_sided': tem_verso(t),
+                       **({} if pedido.requires_birth_date else {'fields': _campos_do_tipo(t)})}
+                      for t in faltando],
         'total': len(pedido.doc_types or []),
         'recebidos': len(pedido.doc_types or []) - len(faltando),
         'needs_birth_date': pedido.requires_birth_date,
@@ -1042,16 +1063,7 @@ def doc_request_verify(request, token):
     pedido = _pedido_aberto(token)
     if not _confere_nascimento(pedido, request.data.get('birth_date')):
         raise Http404
-    from config_api.models import CustomDocField
-    def campos_de(tipo):
-        # `subtype` e `options` vão junto: é o que decide se "país emissor" é
-        # país, país+estado ou país+estado+cidade — a mesma configuração que a
-        # tela da agência lê.
-        return [{'key': f.key, 'label': f.label, 'type': f.field_type,
-                 'subtype': f.subtype or 'country_state_city',
-                 'options': [o.value for o in f.options.all()], 'required': f.required}
-                for f in CustomDocField.objects.filter(doc_type__key=tipo)
-                                                 .prefetch_related('options').order_by('order', 'id')]
+    campos_de = _campos_do_tipo
     return _sem_cache(Response({
         'first_name': (pedido.passenger.first_name or pedido.passenger.full_name or '').split(' ')[0],
         # `two_sided`: é ele que faz a tela pedir a foto da frente e a do verso.
@@ -1077,10 +1089,18 @@ def doc_request_lugares(request, token):
     e ela só responde enquanto o pedido está aberto, como todo o resto do fluxo.
     """
     from config_api.models import ConfigCountry, ConfigState, ConfigCity
+    from config_api.buscaDeLugar import NIVEIS, buscar_lugares
     _pedido_aberto(token)
     tipo = (request.GET.get('tipo') or '').strip()
     ident = request.GET.get('id') or ''
-    if tipo == 'paises':
+    if tipo == 'busca':
+        # Quem preenche escreve o que sabe e escolhe o que aparece — em qualquer
+        # nível. É a MESMA busca da tela de dentro (config_api/buscaDeLugar.py).
+        niveis = tuple(n for n in (request.GET.get('niveis') or '').split(',') if n in NIVEIS) or NIVEIS
+        dados = buscar_lugares(request.GET.get('q') or '', niveis=niveis,
+                               limite=request.GET.get('limite') or 8,
+                               pais_fixo=(request.GET.get('pais') or '').strip() or None)
+    elif tipo == 'paises':
         dados = [{'id': c.id, 'name': c.name, 'code': c.code}
                  for c in ConfigCountry.objects.all().order_by('name')]
     elif tipo == 'estados' and ident.isdigit():
