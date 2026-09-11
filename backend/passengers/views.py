@@ -1002,7 +1002,9 @@ def _campos_do_tipo(tipo):
     from config_api.models import CustomDocField
     return [{'key': f.key, 'label': f.label, 'type': f.field_type,
              'subtype': f.subtype or 'country_state_city',
-             'options': [o.value for o in f.options.all()], 'required': f.required}
+             'options': [o.value for o in f.options.all()], 'required': f.required,
+             # Como o campo se comporta ao ser digitado (core/formatoDoCampo.py).
+             'charset': f.charset, 'allow_spaces': f.allow_spaces, 'text_case': f.text_case}
             for f in CustomDocField.objects.filter(doc_type__key=tipo)
                                            .prefetch_related('options').order_by('order', 'id')]
 

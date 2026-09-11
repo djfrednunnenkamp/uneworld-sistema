@@ -441,6 +441,7 @@ class CustomDocType(models.Model):
 
 class CustomDocField(models.Model):
     """Campo de um tipo de documento."""
+    from core.formatoDoCampo import CAIXAS as FORMATO_CAIXAS, CHARSETS as FORMATO_CHARSETS
     FIELD_TYPES = [
         ('text',       'Texto livre'),
         ('date',       'Data'),
@@ -458,6 +459,17 @@ class CustomDocField(models.Model):
     order      = models.PositiveIntegerField('Ordem', default=0)
     # Para campo tipo 'country': 'country_only' | 'country_state' | 'country_state_city'
     subtype    = models.CharField('Subtipo', max_length=30, blank=True, default='')
+
+    # ── COMO O CAMPO DE TEXTO SE COMPORTA AO SER DIGITADO ──────────────────
+    # Um número de passaporte é maiúsculo e sem espaço; um RG é só dígito; o
+    # nome da mãe é livre. Sem dizer isso, o mesmo campo chegava de dez jeitos
+    # ("ab 123 456", "AB123456 ", "12.345.678-9") na mesma coluna. A regra vale
+    # na tela E no servidor (`core/formatoDoCampo.py`) — a página do link está
+    # fora do sistema, e regra que só existe na tela não é regra.
+    charset      = models.CharField('Caracteres aceitos', max_length=14,
+                                    choices=FORMATO_CHARSETS, default='livre')
+    allow_spaces = models.BooleanField('Aceita espaços', default=True)
+    text_case    = models.CharField('Caixa', max_length=8, choices=FORMATO_CAIXAS, default='livre')
 
     class Meta:
         ordering = ['order']

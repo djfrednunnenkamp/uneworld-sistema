@@ -667,7 +667,8 @@ class DocFieldSerializer(serializers.ModelSerializer):
     options = DocFieldOptionSerializer(many=True, read_only=True)
     class Meta:
         model = CustomDocField
-        fields = ['id', 'key', 'label', 'field_type', 'subtype', 'required', 'order', 'options']
+        fields = ['id', 'key', 'label', 'field_type', 'subtype', 'required', 'order', 'options',
+                  'charset', 'allow_spaces', 'text_case']
 
 class DocTypeSerializer(serializers.ModelSerializer):
     fields = DocFieldSerializer(many=True, read_only=True)
