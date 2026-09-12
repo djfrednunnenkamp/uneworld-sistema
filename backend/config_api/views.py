@@ -21,6 +21,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigAccommodation, ConfigShipCabin, Airport, Airline,
                      BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
+                     ConfigItineraryFee,
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
@@ -1750,6 +1751,49 @@ class PaymentPlanViewSet(viewsets.ModelViewSet):
             it.payment_plan = novos[0] if novos else None
             it.save(update_fields=['payment_plans', 'payment_plan'])
             _touch_unpublished(it)
+
+
+class ItineraryFeeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigItineraryFee
+        fields = ['id', 'name', 'category', 'supplier', 'cost_type', 'rateio_rule',
+                  'currency', 'unit_value', 'notes', 'is_active', 'order',
+                  'product_kinds', 'product_origins']
+
+    def validate_name(self, v):
+        nome = (v or '').strip()
+        if not nome:
+            raise serializers.ValidationError('Dê um nome à taxa.')
+        return nome
+
+    """A classificação é a MESMA do modelo de pagamento — mesmos valores, mesma
+    recusa a um valor que o roteiro não conhece (guardado, ele viraria um filtro
+    que nunca casa e a taxa sumiria dos roteiros sem explicação)."""
+    def validate_product_kinds(self, v):
+        from itineraries.models import Itinerary
+        return PaymentPlanSerializer._classificacao(
+            self, v, [c[0] for c in Itinerary.PRODUCT_KIND_CHOICES], 'Modalidade')
+
+    def validate_product_origins(self, v):
+        from itineraries.models import Itinerary
+        return PaymentPlanSerializer._classificacao(
+            self, v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
+
+
+class ItineraryFeeViewSet(viewsets.ModelViewSet):
+    """Taxas padrão do roteiro — ver core/taxasPadrao.py.
+
+    Sem vínculo vivo de propósito (o modelo de pagamento tem): o custo de um
+    roteiro é o que foi cotado para aquela viagem, e mexer no preço de um
+    roteiro já vendido por causa de um acerto de cadastro seria o contrário do
+    que se espera. Aqui a taxa vale para os roteiros criados DAQUI PARA A FRENTE.
+    """
+    queryset = ConfigItineraryFee.objects.all()
+    serializer_class = ItineraryFeeSerializer
+    pagination_class = None
+    # Mesma área das Categorias de custo: é a parte de Configurações que trata
+    # do custo do roteiro, e quem cuida de uma cuida da outra.
+    get_permissions = _settings_perm('settings_cost_categories')
 
 
 class ExchangeRateSerializer(serializers.ModelSerializer):

@@ -1299,6 +1299,61 @@ class ConfigCostCategory(models.Model):
         return self.name
 
 
+class ConfigItineraryFee(models.Model):
+    """TAXA PADRÃO DO ROTEIRO — o custo que TODO roteiro tem.
+
+    Taxa de serviço, taxa de emissão, seguro obrigatório: são custos que se
+    repetem em todo roteiro e eram digitados de novo, um por um, na aba Valores
+    de cada um. Quem esquecia, vendia sem eles.
+
+    Aqui eles são cadastrados UMA vez e o roteiro NOVO já nasce com os que
+    servem a ele — cada um vira um item de custo comum (entra no preço de venda,
+    aparece na aba Valores), editável ou removível só naquele roteiro. Mudar a
+    taxa aqui depois NÃO mexe nos roteiros já criados: o custo do roteiro é o
+    que foi cotado para aquela viagem, e mudar preço de roteiro vendido por um
+    acerto de cadastro seria o contrário do que se espera.
+
+    A QUEM CADA TAXA SERVE é a mesma regra dos modelos de pagamento
+    (`core/modelosDePagamento.py::plano_serve`, reaproveitada): a taxa vale para
+    as modalidades e origens marcadas, e LISTA VAZIA quer dizer "qualquer uma".
+    Um bloqueio de parceiro não carrega as mesmas taxas de um produto próprio.
+    """
+    COST_TYPE_CHOICES = [('per_person', 'Por pessoa'), ('group', 'Do grupo')]
+    # 'base' divide pelo nº de passageiros do roteiro; 'none' é valor por pessoa
+    # que não se divide. São os mesmos nomes do item de custo, para a cópia ser
+    # direta e não haver tradução no meio.
+    RATEIO_CHOICES = [('base', 'Quantidade-base'), ('none', 'Sem divisão')]
+
+    name         = models.CharField('Nome da taxa', max_length=200)
+    category     = models.CharField('Categoria', max_length=60, blank=True, default='Outros')
+    supplier     = models.CharField('Fornecedor', max_length=160, blank=True, default='')
+    cost_type    = models.CharField('Tipo de custo', max_length=12, choices=COST_TYPE_CHOICES, default='per_person')
+    rateio_rule  = models.CharField('Regra de rateio', max_length=14, choices=RATEIO_CHOICES, default='base')
+    # Moeda vazia = moeda base do roteiro. Guardar a moeda aqui evita que uma
+    # taxa em dólar vire reais ao entrar num roteiro com outra base.
+    currency     = models.CharField('Moeda', max_length=3, blank=True, default='')
+    unit_value   = models.DecimalField('Valor', max_digits=18, decimal_places=6, default=0)
+    notes        = models.TextField('Observações', blank=True, default='')
+    # Desligada continua cadastrada, mas para de entrar em roteiro novo — é o
+    # que permite suspender uma taxa sem perder o cadastro dela.
+    is_active    = models.BooleanField('Ativa', default=True, db_index=True)
+    order        = models.PositiveIntegerField('Ordem', default=0)
+    # Mesmos valores de `Itinerary.PRODUCT_KIND_CHOICES` / `PRODUCT_ORIGIN_CHOICES`
+    # — é o que permite casar a taxa com o roteiro. Vazio = serve a qualquer um.
+    product_kinds   = models.JSONField('Modalidades atendidas', default=list, blank=True)
+    product_origins = models.JSONField('Origens atendidas', default=list, blank=True)
+    created_at   = models.DateTimeField('Criada em', auto_now_add=True)
+    updated_at   = models.DateTimeField('Atualizada em', auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Taxa padrão do roteiro'
+        verbose_name_plural = 'Taxas padrão do roteiro'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigFlightSegment(models.Model):
     """Trecho/tipo de voo do custo aéreo (aba Valores › Aéreo): ex. Voo total,
     Voo do guia, Ida, Volta. Cadastrado nas Configurações."""

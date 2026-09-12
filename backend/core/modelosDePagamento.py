@@ -17,15 +17,12 @@ tela copia com uma diferença.
    do catálogo e da cláusula do contrato.
 """
 
-def plano_serve(plano, modalidade, origem):
-    """O modelo serve a um roteiro desta modalidade e desta origem?"""
-    kinds = list(getattr(plano, 'product_kinds', None) or [])
-    origins = list(getattr(plano, 'product_origins', None) or [])
-    if kinds and modalidade not in kinds:
-        return False
-    if origins and origem not in origins:
-        return False
-    return True
+from core.classificacaoDoRoteiro import serve_ao_roteiro
+
+# A regra 1 saiu daqui quando as TAXAS PADRÃO passaram a fazer a mesma pergunta
+# (ver core/classificacaoDoRoteiro.py). O nome antigo continua valendo: é como
+# metade do sistema a chama, e ela não mudou de comportamento.
+plano_serve = serve_ao_roteiro
 
 
 def segue_o_modelo(item, plano_id):

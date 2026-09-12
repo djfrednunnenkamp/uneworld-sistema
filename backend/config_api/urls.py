@@ -34,6 +34,7 @@ router.register('itinerary-categories', views.ItineraryCategoryViewSet,  basenam
 router.register('maritime-companies',   views.MaritimeCompanyViewSet,    basename='maritime-company')
 router.register('currencies',           views.CurrencyViewSet,           basename='currency')
 router.register('cost-categories',       views.CostCategoryViewSet,       basename='cost-category')
+router.register('itinerary-fees',        views.ItineraryFeeViewSet,       basename='itinerary-fee')
 router.register('job-roles',             views.JobRoleViewSet,            basename='job-role')
 router.register('flight-segments',       views.FlightSegmentViewSet,      basename='flight-segment')
 router.register('flight-classes',        views.FlightClassViewSet,        basename='flight-class')

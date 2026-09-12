@@ -1160,6 +1160,13 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 it.payment_plans = plans
                 it.payment_plan = plans[0]   # compat.: contrato ainda lê um só
                 it.save(update_fields=['payment_plans', 'payment_plan'])
+        # E com as TAXAS PADRÃO das Configurações que servem a esta modalidade e
+        # origem (taxa de serviço, de emissão, seguro…): custos que todo roteiro
+        # tem e que eram redigitados um por um na aba Valores — quem esquecia,
+        # vendia sem eles. Cada taxa vira um custo comum, editável ou removível
+        # só neste roteiro. Ver core/taxasPadrao.py.
+        from core.taxasPadrao import aplicar_taxas_padrao
+        aplicar_taxas_padrao(it)
         # Roteiro NOVO já nasce com as cláusulas PADRÃO (is_default) das Configurações
         # marcadas — o usuário pode desmarcar por roteiro (e o contrato feito com ele
         # herda essas marcações). Só na criação em branco (não duplicação).
@@ -1323,6 +1330,15 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # A cópia nasce como rascunho não público → cria a sua lista 1:1.
         from trips.services import sync_passenger_list_for_itinerary
         sync_passenger_list_for_itinerary(copy, allow_create=True)
+
+        # A duplicação não traz os CUSTOS do original (nunca trouxe: eles são a
+        # cotação daquela viagem). Então a cópia também nasce com as taxas
+        # padrão que servem a ela — senão duplicar daria um roteiro com a aba
+        # Valores vazia, o contrário do que criar um roteiro faz. Se um dia a
+        # duplicação passar a copiar custos, a função não faz nada (ver
+        # core/taxasPadrao.py).
+        from core.taxasPadrao import aplicar_taxas_padrao
+        aplicar_taxas_padrao(copy)
 
         return Response({'id': copy.id, 'name': copy.name, 'status': copy.status,
                          'is_published': copy.is_published}, status=status.HTTP_201_CREATED)

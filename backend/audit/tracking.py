@@ -169,6 +169,7 @@ TRACKED_MODELS = {
     'VoucherTemplate':          'Template de voucher',
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
+    'ConfigItineraryFee':       'Taxa padrão do roteiro',
     'ConfigFlightSegment':      'Segmento de voo (custo)',
     # Configurações que ficaram de fora quando a tela delas foi criada. Toda
     # linha de Configurações é auditada — cadastrar, editar e apagar aparecem no
