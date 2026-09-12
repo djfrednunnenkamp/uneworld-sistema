@@ -49,7 +49,8 @@ from django.db import transaction
 
 from config_api.models import ConfigCity, ConfigCountry, ConfigState
 from config_api.nomesDeLugar import casar_estado
-from config_api.nomesEmPortugues import em_portugues_na_criacao, mapa_para_quem_importa
+from config_api.nomesEmPortugues import (em_portugues_na_criacao, mapa_para_quem_importa,
+                                         sem_o_envelope)
 from config_api.textsearch import normalize_text
 
 GEONAMES = 'https://download.geonames.org/export/dump'
@@ -132,6 +133,53 @@ class Command(BaseCommand):
                             yield cols
         finally:
             os.unlink(caminho)
+
+    def _nome_do_estado(self, sigla, bruto):
+        """Com que nome o estado novo nasce.
+
+        Primeiro o mapa, que sabe traduzir ("Bavaria" → "Baviera"). Não
+        sabendo, tira-se ao menos a EMBALAGEM inglesa ("Nairobi County" →
+        "Nairobi"): o servidor pode criar um estado que não existe no mapa —
+        o mapa nasceu do catálogo de quem o gerou —, e esse estado não pode
+        ficar com uma palavra em inglês no meio do cadastro para sempre.
+        """
+        novo = em_portugues_na_criacao(self._pt_estados, sigla, bruto)
+        if novo != bruto:
+            return novo
+        return sem_o_envelope(bruto) or bruto
+
+    def _criar_estado(self, sigla, div, divisoes, paises, do_pais, criar_estados):
+        """O estado que falta, criado na hora — ou None, e a cidade é pulada.
+
+        É a MESMA regra do outro caminho (ver `handle`), escrita uma vez só: o
+        nome vem da divisão do GeoNames (cru, não normalizado), já traduzido
+        pelo mapa; território de divisão única empresta o nome do país; e a
+        criação é `get_or_create`, porque dois caminhos podem chegar ao mesmo
+        nome e um erro de integridade aqui derrubaria a importação inteira.
+        """
+        if not criar_estados:
+            return None
+        pais = paises.get(sigla)
+        if pais is None:
+            return None
+        nome = divisoes.get(f'{sigla}.{div}', '')
+        if not nome:
+            # Território de divisão única (Aruba, Curaçao, Gibraltar…): o
+            # GeoNames não nomeia a divisão. Vale só onde o país não tem
+            # estado nenhum ou tem um só — no Brasil, divisão desconhecida
+            # continua sendo cidade pulada.
+            if len({getattr(x, "id", None) for x in do_pais.values()}) > 1:
+                return None
+            nome = self._pt_paises.get(sigla) or pais.name
+        bruto = self._divisoes_cruas.get(f'{sigla}.{div}') or nome
+        estado, _ = ConfigState.objects.get_or_create(
+            country=pais, name=self._nome_do_estado(sigla, bruto)[:100])
+        # Guardado pelos DOIS nomes: o da fonte e o que ele recebeu (podem
+        # diferir, porque o mapa traduz na hora de criar).
+        for chave in (normalize_text(estado.name), normalize_text(bruto), normalize_text(nome)):
+            if chave:
+                do_pais[chave] = estado
+        return estado
 
     def _mapa_de_divisoes(self):
         """'BR.27' → 'sao paulo'. E guarda 'São Paulo' em `_divisoes_cruas`.
@@ -217,7 +265,14 @@ class Command(BaseCommand):
             shutil.rmtree(pasta, ignore_errors=True)
 
     def _um_pais(self, sigla, caminho, divisoes, paises, criar_estados):
-        """Um país por vez: carrega o que ele já tem, insere o que falta."""
+        """Um país por vez: carrega o que ele já tem, insere o que falta.
+
+        `criar_estados` vale AQUI TAMBÉM. Ele chegava a esta função e não era
+        usado: no caminho do planeta, cidade cujo estado não existe era pulada
+        — e são muitas. No catálogo deste projeto foram **721.482 cidades**
+        perdidas assim, países inteiros sem uma linha. Quem pede o planeta está
+        pedindo o mundo; o estado que falta faz parte do pedido.
+        """
         do_pais = {}
         for s in ConfigState.objects.filter(country__code=sigla).select_related('country'):
             do_pais[normalize_text(s.name)] = s
@@ -238,8 +293,11 @@ class Command(BaseCommand):
                 nome, ascii_, lat, lon, div, pop = linha.rstrip('\n').split('\t')
                 estado = casar_estado(divisoes.get(f'{sigla}.{div}', ''), do_pais)
                 if estado is None:
-                    pulou += 1
-                    continue
+                    estado = self._criar_estado(sigla, div, divisoes, paises, do_pais,
+                                                criar_estados)
+                    if estado is None:
+                        pulou += 1
+                        continue
                 if not getattr(estado, 'name', ''):
                     estado = ConfigState.objects.get(id=estado.id)
                     do_pais[normalize_text(estado.name)] = estado
@@ -384,7 +442,7 @@ class Command(BaseCommand):
                 # 'HEA', '00' — e era ele que virava o nome do estado, deixando
                 # no cadastro estados chamados "88" e "HEA".
                 bruto = self._divisoes_cruas.get(f'{sigla}.{div}') or nome_do_estado
-                nome_novo = em_portugues_na_criacao(self._pt_estados, sigla, bruto)[:100]
+                nome_novo = self._nome_do_estado(sigla, bruto)[:100]
                 # `get_or_create` e não `create`: dois caminhos podem chegar ao
                 # mesmo nome de estado (o nome da fonte e o nome em português
                 # apontando para a mesma divisão), e um erro de integridade aqui

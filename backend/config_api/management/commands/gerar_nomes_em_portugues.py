@@ -53,7 +53,8 @@ from config_api.city_aliases import CITY_ALIASES
 from config_api.curadoria_pt import BLOQUEIOS, PAISES, TROCAS
 from config_api.models import ConfigCity, ConfigCountry, ConfigState
 from config_api.nomesDeLugar import casar_estado
-from config_api.nomesEmPortugues import CAMINHO_DO_MAPA, serve_como_nome_pt
+from config_api.nomesEmPortugues import (CAMINHO_DO_MAPA, sem_o_envelope,
+                                         serve_como_nome_pt)
 from config_api.textsearch import normalize_text
 
 GEONAMES = 'https://download.geonames.org/export/dump'
@@ -204,56 +205,9 @@ PISO_DE_HOMONIMO = 15_000
 PARECENCA_MINIMA = 0.78
 
 
-#: O INVÓLUCRO ADMINISTRATIVO EM INGLÊS — o que sobra depois da fonte.
-#:
-#: Boa parte dos estados do catálogo não é um nome em inglês: é um nome próprio
-#: dentro de uma embalagem inglesa. "Barcelona Province", "County Cork",
-#: "Metropolitan City of Bari", "Bolívar Department", "Larissa Prefecture" — o
-#: nome do lugar ali é Barcelona, Cork, Bari, Bolívar, Larissa. O GeoNames não
-#: tem nome em português para esses (são 638 sem par e 293 sem tradução), e não
-#: precisa ter: tirar a embalagem não depende de fonte nenhuma.
-#:
-#: E é o que deixa o catálogo COERENTE. A fonte já entregou "Adana" para "Adana
-#: Province" e "Aichi" para "Aichi Prefecture"; sem esta regra, a Turquia
-#: ficaria com 78 províncias limpas e duas em inglês, e a Espanha com
-#: "Andaluzia" ao lado de "Barcelona Province".
-_ENVELOPES_NO_FIM = (
-    ' City Municipality', ' Province', ' County', ' District', ' Governorate', ' Prefecture',
-    ' Regional Unit', ' Autonomous Region', ' Metropolitan Region',
-    ' Voivodeship', ' Municipality', ' Division', ' Department', ' Region',
-)
-_ENVELOPES_NO_COMECO = (
-    'Metropolitan City of ', 'Autonomous City Of ', 'Province of ', 'Canton of ',
-    'County of ', 'Governorate of ', 'District of ', 'Department of ',
-    'Prefecture of ', 'Region of ', 'City of ', 'County ', 'Department de ',
-)
-
-
-def sem_o_envelope(nome):
-    """O nome próprio, sem a embalagem administrativa inglesa. '' se não há.
-
-    Uma embalagem por vez e só se sobrar nome: "Free State" (África do Sul) não
-    é um "State" chamado "Free", e é justamente por isso que o que sobra tem de
-    ser um nome de verdade — a curadoria cuida do resto (ver
-    `curadoria_pt.BLOQUEIOS`).
-    """
-    t = original = ' '.join(str(nome or '').split())
-    # Embalagem dupla existe: "Akmenė District Municipality" tem duas, e tirar
-    # uma só deixaria "Akmenė District" — inglês do mesmo jeito.
-    for _ in range(3):
-        antes = t
-        for fim in _ENVELOPES_NO_FIM:
-            if t.endswith(fim) and len(t) > len(fim) + 2:
-                t = t[:-len(fim)].strip(' ,-')
-                break
-        else:
-            for comeco in _ENVELOPES_NO_COMECO:
-                if t.startswith(comeco) and len(t) > len(comeco) + 2:
-                    t = t[len(comeco):].strip(' ,-')
-                    break
-        if t == antes:
-            break
-    return t if t != original else ''
+#: A regra da embalagem inglesa mora em `nomesEmPortugues` porque a IMPORTAÇÃO
+#: também precisa dela: o estado criado no servidor pode não existir no mapa, e
+#: mesmo assim não pode nascer com "Province" no nome.
 
 
 def _curado(tabela, sigla, nome):

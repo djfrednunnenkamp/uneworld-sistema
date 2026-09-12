@@ -88,6 +88,55 @@ def carregar_mapa(caminho=None):
     return {n: list(dados.get(n) or []) for n in NIVEIS}
 
 
+#: O INVÓLUCRO ADMINISTRATIVO EM INGLÊS que o GeoNames põe no nome da divisão.
+#: "Barcelona Province", "County Cork", "Metropolitan City of Bari", "Bolívar
+#: Department" — o nome do lugar ali é Barcelona, Cork, Bari, Bolívar. Tirar a
+#: embalagem não depende de fonte nenhuma, e é o que faz o estado criado no
+#: servidor (que pode não existir no mapa) nascer sem uma palavra em inglês no
+#: meio do cadastro.
+#:
+#: Note que ' State' NÃO está na lista, de propósito: "Free State" (África do
+#: Sul) não é um "State" chamado "Free".
+ENVELOPES_NO_FIM = (
+    ' City Municipality', ' Province', ' County', ' District', ' Governorate',
+    ' Prefecture', ' Regional Unit', ' Autonomous Region', ' Metropolitan Region',
+    ' Voivodeship', ' Municipality', ' Division', ' Department', ' Region',
+)
+ENVELOPES_NO_COMECO = (
+    'Metropolitan City of ', 'Autonomous City Of ', 'Province of ', 'Canton of ',
+    'County of ', 'Governorate of ', 'District of ', 'Department of ',
+    'Prefecture of ', 'Region of ', 'City of ', 'County ', 'Department de ',
+)
+
+
+def sem_o_envelope(nome):
+    """O nome próprio, sem a embalagem administrativa inglesa. '' se não há.
+
+    Uma embalagem por vez, até três (existe embalagem dupla: "Akmenė District
+    Municipality"), e só se sobrar nome de verdade.
+    """
+    t = original = ' '.join(str(nome or '').split())
+    for _ in range(3):
+        antes = t
+        baixo = t.lower()
+        # A comparação ignora a CAIXA: o GeoNames escreve "Nyamira county" com
+        # 'c' minúsculo ao lado de "Nairobi County", e a regra tem de pegar os
+        # dois — senão sobra uma palavra em inglês no cadastro por causa de uma
+        # letra.
+        for fim in ENVELOPES_NO_FIM:
+            if baixo.endswith(fim.lower()) and len(t) > len(fim) + 2:
+                t = t[:-len(fim)].strip(' ,-')
+                break
+        else:
+            for comeco in ENVELOPES_NO_COMECO:
+                if baixo.startswith(comeco.lower()) and len(t) > len(comeco) + 2:
+                    t = t[len(comeco):].strip(' ,-')
+                    break
+        if t == antes:
+            break
+    return t if t != original else ''
+
+
 def mapa_para_quem_importa(caminho=None):
     """O mapa em forma de consulta rápida, para a IMPORTAÇÃO usar na criação.
 

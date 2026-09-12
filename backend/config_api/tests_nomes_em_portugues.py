@@ -472,3 +472,39 @@ class PaisDuplicadoTest(TestCase):
         outro = ConfigCountry.objects.create(name='França', code='FR')
         self._rodar_a_migracao()
         self.assertEqual(ConfigCountry.objects.filter(id__in=[um.id, outro.id]).count(), 2)
+
+
+class EnvelopeInglesTest(TestCase):
+    """TIRAR A EMBALAGEM INGLÊSA do nome da divisão não depende de fonte
+    nenhuma — e é o que o servidor usa quando cria um estado que o mapa não
+    conhece (o mapa nasceu do catálogo de quem o gerou)."""
+
+    def test_tira_a_embalagem_do_fim_e_do_comeco(self):
+        from .nomesEmPortugues import sem_o_envelope
+        self.assertEqual(sem_o_envelope('Barcelona Province'), 'Barcelona')
+        self.assertEqual(sem_o_envelope('County Cork'), 'Cork')
+        self.assertEqual(sem_o_envelope('Metropolitan City of Bari'), 'Bari')
+        self.assertEqual(sem_o_envelope('Bolívar Department'), 'Bolívar')
+        self.assertEqual(sem_o_envelope('Nairobi County'), 'Nairobi')
+
+    def test_a_caixa_da_palavra_nao_importa(self):
+        """O GeoNames escreve "Nyamira county" com 'c' minúsculo ao lado de
+        "Nairobi County" — e foi assim que sobrou um estado em inglês no meio
+        de sessenta traduzidos."""
+        from .nomesEmPortugues import sem_o_envelope
+        self.assertEqual(sem_o_envelope('Nyamira county'), 'Nyamira')
+        self.assertEqual(sem_o_envelope('Kisumu COUNTY'), 'Kisumu')
+
+    def test_tira_embalagem_dupla(self):
+        from .nomesEmPortugues import sem_o_envelope
+        self.assertEqual(sem_o_envelope('Akmenė District Municipality'), 'Akmenė')
+
+    def test_nao_mexe_no_que_nao_tem_embalagem(self):
+        from .nomesEmPortugues import sem_o_envelope
+        self.assertEqual(sem_o_envelope('Baviera'), '')
+        self.assertEqual(sem_o_envelope('Flandres'), '')
+
+    def test_State_nao_e_embalagem(self):
+        """"Free State" (África do Sul) não é um "State" chamado "Free"."""
+        from .nomesEmPortugues import sem_o_envelope
+        self.assertEqual(sem_o_envelope('Free State'), '')

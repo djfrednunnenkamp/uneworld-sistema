@@ -259,3 +259,58 @@ class CriarEstadosTest(TestCase):
         self.CRUAS = {'CW.00': ''}
         self._rodar()
         self.assertEqual([e.name for e in ConfigState.objects.filter(country__code='CW')], ['Curaçao'])
+
+    def test_o_PLANETA_tambem_cria_o_estado_que_falta(self):
+        """`--criar-estados` chegava ao caminho do planeta e não era usado: a
+        cidade cujo estado não existe era pulada. Foram 721.482 cidades perdidas
+        assim no catálogo deste projeto — países inteiros sem uma linha. Quem
+        pede o planeta está pedindo o mundo, e o estado que falta é parte do
+        pedido."""
+        from unittest.mock import patch
+
+        from django.core.management import call_command
+        from .management.commands.importar_cidades_do_mundo import Command
+        ConfigCountry.objects.create(name='Quênia', code='KE')   # sem estado nenhum
+
+        # As colunas do `allCountries`: nome, ascii, …, lat, lon, …, classe,
+        # código, país, …, divisão, …, população.
+        linha = [''] * 19
+        linha[1], linha[2] = 'Nairobi', 'Nairobi'
+        linha[4], linha[5] = '-1.28', '36.81'
+        linha[6], linha[7], linha[8] = 'P', 'PPLC', 'KE'
+        linha[10], linha[14] = '30', '2750547'
+
+        with patch.object(Command, '_linhas', lambda cmd, fonte: iter([linha])), \
+             patch.object(Command, '_mapa_de_divisoes', lambda cmd: (
+                 setattr(cmd, '_divisoes_cruas', {'KE.30': 'Nairobi County'})
+                 or {'KE.30': 'nairobi county'})), \
+             patch('config_api.nomesEmPortugues.carregar_mapa', lambda *a, **k: self.MAPA):
+            call_command('importar_cidades_do_mundo', planeta=True, criar_estados=True, verbosity=0)
+
+        # E nasce SEM a embalagem inglesa: o estado criado no servidor pode não
+        # existir no mapa, e mesmo assim não pode ficar com "County" no nome.
+        self.assertEqual([e.name for e in ConfigState.objects.filter(country__code='KE')],
+                         ['Nairobi'])
+        self.assertEqual([c.name for c in ConfigCity.objects.filter(state__country__code='KE')],
+                         ['Nairobi'])
+
+    def test_o_planeta_SEM_criar_estados_continua_pulando(self):
+        """A opção existe justamente para quem não quer estado inventado."""
+        from unittest.mock import patch
+
+        from django.core.management import call_command
+        from .management.commands.importar_cidades_do_mundo import Command
+        ConfigCountry.objects.create(name='Quênia', code='KE')
+        linha = [''] * 19
+        linha[1], linha[2] = 'Nairobi', 'Nairobi'
+        linha[4], linha[5] = '-1.28', '36.81'
+        linha[6], linha[7], linha[8] = 'P', 'PPLC', 'KE'
+        linha[10], linha[14] = '30', '2750547'
+        with patch.object(Command, '_linhas', lambda cmd, fonte: iter([linha])), \
+             patch.object(Command, '_mapa_de_divisoes', lambda cmd: (
+                 setattr(cmd, '_divisoes_cruas', {'KE.30': 'Nairobi County'})
+                 or {'KE.30': 'nairobi county'})), \
+             patch('config_api.nomesEmPortugues.carregar_mapa', lambda *a, **k: self.MAPA):
+            call_command('importar_cidades_do_mundo', planeta=True, verbosity=0)
+        self.assertFalse(ConfigState.objects.filter(country__code='KE').exists())
+        self.assertFalse(ConfigCity.objects.filter(state__country__code='KE').exists())
