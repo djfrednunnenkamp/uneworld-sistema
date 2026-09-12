@@ -599,6 +599,14 @@ class ConfigCity(models.Model):
     # a segunda vez (e a de todo mundo) não depende de ninguém.
     latitude   = models.FloatField('Latitude',  null=True, blank=True)
     longitude  = models.FloatField('Longitude', null=True, blank=True)
+    # QUANTA GENTE MORA — o desempate da busca.
+    #
+    # Com o catálogo do mundo inteiro (3,4 milhões de lugares), procurar
+    # "munique" passou a devolver Muñique, um povoado espanhol de trezentos
+    # habitantes cujo nome, sem acento, é exatamente isso — e Munich ficava
+    # atrás, porque o desempate era alfabético. Nome igual acontece o tempo
+    # todo; o que separa um lugar do outro é o tamanho dele.
+    populacao  = models.PositiveIntegerField('População', default=0, db_index=True)
 
     def save(self, *args, **kwargs):
         from .textsearch import normalize_text

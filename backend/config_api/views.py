@@ -2042,36 +2042,59 @@ class CitySerializer(serializers.ModelSerializer):
 
 @api_view(['POST'])
 @permission_classes([IsSuperUser])
-def importar_nomes_dos_lugares(request):
-    """O BOTÃO que vai buscar os outros nomes na internet.
+def importar_catalogo_de_lugares(request):
+    """O BOTÃO QUE TRAZ O MUNDO — cidades e os outros nomes delas.
 
-    É o mesmo trabalho do comando `importar_nomes_de_lugares` — está aqui para
-    não obrigar ninguém a abrir um terminal no servidor. Roda como tarefa de
-    fundo (a barra lateral acompanha), porque são uns 210 MB de arquivos
-    públicos e alguns minutos de banco.
+    É o trabalho dos dois comandos (`importar_cidades_do_mundo` e
+    `importar_nomes_de_lugares`) numa tarefa de fundo só, para não precisar de
+    terminal no servidor. A barra da lateral mostra porcentagem e tempo
+    estimado, como em toda importação do sistema.
 
-    **Não mexe no catálogo**: só insere linhas de nome. Pode rodar com o
-    sistema em uso — nenhum roteiro, hotel ou lista perde a cidade dele.
+    `escopo`:
+      · `nomes`   — só os outros nomes (traduções e grafias). Minutos.
+      · `planeta` — o arquivo completo do GeoNames: 5,1 milhões de lugares
+        habitados, país a país, e depois os nomes. Horas, e é para rodar fora
+        do horário de pico — não por risco, mas porque o banco fica ocupado.
+
+    **Não altera nem apaga nada**: só insere cidade que falta e nome que falta.
+    Nenhum roteiro muda de destino por causa disto.
     """
     from io import StringIO
 
     from django.core.management import call_command
 
-    alvos = request.data.get('alvos') or ['paises', 'estados', 'cidades']
-    fonte = (request.data.get('fonte') or 'cities500').strip()
+    escopo = (request.data.get('escopo') or 'nomes').strip()
+    so = (request.data.get('so') or '').strip()
 
     def task(progress):
-        progress(0, len(alvos))
         saida = StringIO()
-        for i, alvo in enumerate(alvos, 1):
-            opcoes = {alvo: True, 'stdout': saida}
-            if alvo == 'cidades':
-                opcoes['fonte'] = fonte
-            call_command('importar_nomes_de_lugares', **opcoes)
-            progress(i, len(alvos))
-        return {'detalhe': saida.getvalue()[-2000:]}
+        if escopo == 'planeta':
+            """O planeta tem duas metades, e a primeira é muito maior: as
+            cidades (um país por passo) e depois os nomes. A barra anda pelos
+            países; os nomes entram como os últimos passos."""
+            from config_api.management.commands.importar_cidades_do_mundo import Command as Cidades
+            comando = Cidades()
+            comando.stdout = saida
+            # Reserva os 4 últimos passos para a etapa dos nomes, para a barra
+            # não parar em 100% e continuar trabalhando.
+            # A régua é de mil passos: a leitura do arquivo ocupa os primeiros
+            # 20%, os países vão até 980, e os nomes fecham os últimos 20.
+            comando.importar_planeta(
+                tuple(x.strip().upper() for x in so.split(',') if x.strip()),
+                False, lambda feito, total: progress(feito, 1000))
+            base = 980
+        else:
+            base = 0
+            progress(0, 1000)
 
-    job_id = run_job('place_names', 'Outros nomes dos lugares', task)
+        for i, alvo in enumerate(('paises', 'estados', 'cidades'), 1):
+            call_command('importar_nomes_de_lugares', **{alvo: True, 'stdout': saida})
+            progress(base + int(i / 3 * (1000 - base)), 1000)
+        progress(1000, 1000)
+        return {'detalhe': saida.getvalue()[-3000:]}
+
+    rotulo = 'Cidades do mundo + outros nomes' if escopo == 'planeta' else 'Outros nomes dos lugares'
+    job_id = run_job('place_names', rotulo, task)
     return Response({'job_id': job_id})
 
 
@@ -2166,9 +2189,12 @@ class CityViewSet(viewsets.ModelViewSet):
             def onde(t):
                 """Um termo pode ser a cidade, o apelido dela, o estado (nome ou
                 sigla) ou o país (nome ou sigla) — quem digita não separa."""
-                return (Q(name_ascii__icontains=t) | Q(aliases__icontains=t)
-                        | Q(state__name_ascii__icontains=t) | Q(state__code__iexact=t)
-                        | Q(state__country__name_ascii__icontains=t)
+                # Sem o `i`: as colunas de nome já são normalizadas, e é assim
+                # que o índice de trigramas do Postgres entra (ver
+                # `buscaDeLugar._casa`). As SIGLAS não são normalizadas.
+                return (Q(name_ascii__contains=t) | Q(aliases__contains=t)
+                        | Q(state__name_ascii__contains=t) | Q(state__code__iexact=t)
+                        | Q(state__country__name_ascii__contains=t)
                         | Q(state__country__code__iexact=t))
 
             def buscar(lista):
@@ -2209,10 +2235,10 @@ class CityViewSet(viewsets.ModelViewSet):
                 # O nome é exatamente o que se procurou ("são paulo" → São Paulo).
                 _exato=Case(When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
-                _cidade=Case(When(Q(name_ascii__icontains=principal) | Q(aliases__icontains=principal),
+                _cidade=Case(When(Q(name_ascii__contains=principal) | Q(aliases__contains=principal),
                                   then=Value(0)),
                              default=Value(1), output_field=IntegerField()),
-                _alias=Case(When(aliases__icontains=principal, then=Value(0)),
+                _alias=Case(When(aliases__contains=principal, then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
                 _rank=Case(When(comeca, then=Value(0)),
                            default=Value(1), output_field=IntegerField()))

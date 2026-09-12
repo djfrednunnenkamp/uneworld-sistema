@@ -160,3 +160,49 @@ class PortaDosNomesTest(TestCase):
         self.cli.delete(f"/api/config/place-names/{r.json()['id']}/")
         self.assertTrue(ConfigCity.objects.filter(id=self.cidade.id).exists())
         self.assertEqual(ConfigPlaceName.objects.count(), 0)
+
+
+class PortaDaImportacaoTest(TestCase):
+    """O BOTÃO que traz o mundo é só do superusuário.
+
+    A ação roda por horas, baixa centenas de megabytes e multiplica o catálogo
+    que o sistema inteiro usa para achar lugar. Quem a dispara tem de ser quem
+    responde pelo sistema — não quem recebeu a permissão de mexer em
+    Configurações."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        U = get_user_model()
+        self.su = U.objects.create_user(username='zz_su', email='zz_su@x.com', password='x',
+                                        is_superuser=True, is_staff=True)
+        self.comum = U.objects.create_user(username='zz_comum', email='zz_comum@x.com', password='x')
+        self.cli = APIClient()
+
+    def test_usuario_comum_nao_pode(self):
+        self.cli.force_authenticate(self.comum)
+        r = self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'nomes'})
+        self.assertEqual(r.status_code, 403)
+
+    def test_sem_entrar_nao_pode(self):
+        r = self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'nomes'})
+        self.assertIn(r.status_code, (401, 403))
+
+    def test_superusuario_dispara_a_tarefa(self):
+        """A resposta é o id da tarefa — o trabalho corre no servidor e a barra
+        da lateral acompanha, mesmo se a pessoa fechar o navegador."""
+        from unittest.mock import patch
+        self.cli.force_authenticate(self.su)
+        with patch('config_api.views.run_job', return_value='abc123') as run:
+            r = self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'nomes'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {'job_id': 'abc123'})
+        self.assertTrue(run.called)
+
+    def test_o_planeta_avisa_no_rotulo_o_que_vai_fazer(self):
+        """A barra fica horas na tela: ela tem de dizer o que está rodando."""
+        from unittest.mock import patch
+        self.cli.force_authenticate(self.su)
+        with patch('config_api.views.run_job', return_value='x') as run:
+            self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'planeta'})
+        self.assertIn('Cidades do mundo', run.call_args[0][1])

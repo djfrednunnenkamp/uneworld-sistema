@@ -111,11 +111,13 @@ def ids_que_casam(termo, tipo):
     t = normalize_text(termo)
     if not t:
         return []
+    # Sem o `i`: a coluna já é normalizada, e é assim que o índice de trigramas
+    # do Postgres entra na jogada (ver `buscaDeLugar._casa`).
     if len(t) <= 2:
-        cond = (Q(name_ascii__istartswith=t) | Q(name_ascii__icontains=f' {t} ')
-                | Q(name_ascii__iendswith=f' {t}'))
+        cond = (Q(name_ascii__startswith=t) | Q(name_ascii__contains=f' {t} ')
+                | Q(name_ascii__endswith=f' {t}'))
     else:
-        cond = Q(name_ascii__icontains=t)
+        cond = Q(name_ascii__contains=t)
     return list(ConfigPlaceName.objects.filter(cond, **{f'{campo}__isnull': False})
                 .values_list(campo, flat=True)[:4000])
 

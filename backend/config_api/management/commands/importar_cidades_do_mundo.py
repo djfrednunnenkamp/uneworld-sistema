@@ -55,6 +55,11 @@ GEONAMES = 'https://download.geonames.org/export/dump'
 #: Códigos de "lugar habitado" do GeoNames. PPLX é bairro, PPLL é povoado sem
 #: administração, PPLA* são capitais de divisão. Fora daqui ficam montanha,
 #: rio, fazenda e ruína — que não são cidade.
+#: Quantas linhas tem o `allCountries` (medido: 13.464.117). Serve só para a
+#: barra andar enquanto o arquivo é separado — errar um pouco aqui atrasa ou
+#: adianta a porcentagem, não quebra nada.
+LINHAS_DO_ARQUIVO = 13_500_000
+
 CODIGOS_DE_CIDADE = {
     'PPL', 'PPLA', 'PPLA2', 'PPLA3', 'PPLA4', 'PPLA5', 'PPLC', 'PPLG', 'PPLS', 'PPLX', 'PPLL',
 }
@@ -73,6 +78,8 @@ class Command(BaseCommand):
                        help='Só o relatório do que falta, sem gravar nada.')
         p.add_argument('--limite', type=int, default=0,
                        help='Para depois de N cidades novas (para experimentar).')
+        p.add_argument('--planeta', action='store_true',
+                       help='O arquivo completo, país a país (o jeito de trazer o mundo inteiro).')
 
     # ── infra ────────────────────────────────────────────────────────────────
     def _baixar(self, url, binario=False):
@@ -114,11 +121,134 @@ class Command(BaseCommand):
                 mapa[cols[0]] = normalize_text(cols[2] or cols[1])
         return mapa
 
+    # ── o planeta, país a país ───────────────────────────────────────────────
+    def importar_planeta(self, so=(), criar_estados=False, progresso=None):
+        """O arquivo completo do GeoNames — 5,1 milhões de lugares habitados.
+
+        Não dá para fazer isso numa passada só: o conjunto do "que já existe"
+        precisaria das 5 milhões de chaves na memória, e um servidor que está
+        atendendo gente não tem um giga sobrando para isso.
+
+        Então o arquivo é baixado UMA vez, separado em um balde por país no
+        disco (que é barato), e cada país é processado sozinho: carrega as
+        cidades DAQUELE país, insere as que faltam, esquece tudo e passa para o
+        próximo. A memória fica do tamanho do maior país (a China, com 881 mil)
+        e não do mundo.
+
+        `progresso(feito, 1000)` anda numa régua de mil passos, e não de país em
+        país: só a separação do arquivo leva uns dez minutos, e uma barra parada
+        em 0% por dez minutos é indistinguível de uma barra travada. A leitura
+        do arquivo ocupa os primeiros 20%%; os países, o resto.
+        """
+        import os
+        import shutil
+        import tempfile
+
+        divisoes = self._mapa_de_divisoes()
+        paises = {(c.code or '').upper(): c for c in ConfigCountry.objects.exclude(code='')}
+        pasta = tempfile.mkdtemp(prefix='uneworld-geonames-')
+        try:
+            # 1. baixa e separa por país
+            self.stdout.write('  separando o arquivo por país…')
+            abertos = {}
+            lidas = 0
+            try:
+                for cols in self._linhas('allCountries'):
+                    lidas += 1
+                    if progresso and lidas % 200000 == 0:
+                        progresso(min(int(lidas / LINHAS_DO_ARQUIVO * 200), 199), 1000)
+                    if cols[6] != 'P' or cols[7] not in CODIGOS_DE_CIDADE:
+                        continue
+                    sigla = (cols[8] or '').upper()
+                    if sigla not in paises or (so and sigla not in so):
+                        continue
+                    fh = abertos.get(sigla)
+                    if fh is None:
+                        fh = abertos[sigla] = open(os.path.join(pasta, f'{sigla}.txt'), 'w', encoding='utf-8')
+                    fh.write('\t'.join((cols[1], cols[2], cols[4], cols[5], cols[10], cols[14])) + '\n')
+            finally:
+                for fh in abertos.values():
+                    fh.close()
+
+            siglas = sorted(abertos)
+            self.stdout.write(f'  {len(siglas)} países para percorrer.')
+            total_novas = total_pulou = 0
+            for i, sigla in enumerate(siglas, 1):
+                novas, pulou = self._um_pais(sigla, os.path.join(pasta, f'{sigla}.txt'),
+                                             divisoes, paises, criar_estados)
+                total_novas += novas
+                total_pulou += pulou
+                self.stdout.write(f'  [{i}/{len(siglas)}] {sigla}: +{novas}')
+                if progresso:
+                    progresso(200 + int(i / len(siglas) * 780), 1000)
+            return total_novas, total_pulou
+        finally:
+            shutil.rmtree(pasta, ignore_errors=True)
+
+    def _um_pais(self, sigla, caminho, divisoes, paises, criar_estados):
+        """Um país por vez: carrega o que ele já tem, insere o que falta."""
+        do_pais = {}
+        for s in ConfigState.objects.filter(country__code=sigla).select_related('country'):
+            do_pais[normalize_text(s.name)] = s
+        from config_api.models import ConfigPlaceName
+        for nome_ascii, estado_id in (ConfigPlaceName.objects.filter(state__country__code=sigla)
+                                      .values_list('name_ascii', 'state_id')):
+            do_pais.setdefault(nome_ascii, ConfigState(id=estado_id))
+
+        existentes = set()
+        for estado, nome in (ConfigCity.objects.filter(state__country__code=sigla)
+                             .values_list('state__name_ascii', 'name_ascii').iterator(chunk_size=10000)):
+            existentes.add((estado or '', nome))
+
+        novas = pulou = 0
+        lote = []
+        with open(caminho, encoding='utf-8') as fh:
+            for linha in fh:
+                nome, ascii_, lat, lon, div, pop = linha.rstrip('\n').split('\t')
+                estado = casar_estado(divisoes.get(f'{sigla}.{div}', ''), do_pais)
+                if estado is None:
+                    pulou += 1
+                    continue
+                if not getattr(estado, 'name', ''):
+                    estado = ConfigState.objects.get(id=estado.id)
+                    do_pais[normalize_text(estado.name)] = estado
+                chave_estado = normalize_text(estado.name)
+                if ((chave_estado, normalize_text(nome)) in existentes
+                        or (chave_estado, normalize_text(ascii_)) in existentes):
+                    continue
+                existentes.add((chave_estado, normalize_text(nome)))
+                cidade = ConfigCity(state=estado, name=nome.strip()[:150])
+                cidade.name_ascii = normalize_text(cidade.name)
+                try:
+                    cidade.latitude, cidade.longitude = float(lat), float(lon)
+                except (TypeError, ValueError):
+                    pass
+                # A população vem de graça na mesma linha, e é ela que faz
+                # "munique" achar Munich e não um povoado espanhol homônimo.
+                cidade.populacao = int(pop) if pop.isdigit() else 0
+                lote.append(cidade)
+                novas += 1
+                if len(lote) >= 2000:
+                    with transaction.atomic():
+                        ConfigCity.objects.bulk_create(lote, batch_size=1000, ignore_conflicts=True)
+                    lote = []
+        if lote:
+            with transaction.atomic():
+                ConfigCity.objects.bulk_create(lote, batch_size=1000, ignore_conflicts=True)
+        return novas, pulou
+
     # ── o trabalho ───────────────────────────────────────────────────────────
     def handle(self, *a, **o):
         so = tuple(s.strip().upper() for s in (o['so'] or '').split(',') if s.strip())
         fonte = o['fonte']
         conferir = o['conferir']
+        if o['planeta'] and not conferir:
+            antes = ConfigCity.objects.count()
+            novas, pulou = self.importar_planeta(so, o['criar_estados'])
+            self.stdout.write(self.style.SUCCESS(
+                f'  {novas} cidades novas ({pulou} puladas por estado) — '
+                f'catálogo de {antes} para {ConfigCity.objects.count()}.'))
+            return
         divisoes = self._mapa_de_divisoes()
 
         # O catálogo na memória: uma consulta contra 138 mil idas ao banco.
@@ -202,11 +332,13 @@ class Command(BaseCommand):
                 cidade = ConfigCity(state=estado, name=nome.strip()[:150])
                 cidade.name_ascii = normalize_text(cidade.name)
                 # A coordenada vem de graça na mesma linha, e é ela que põe a
-                # cidade no mapa do roteiro sem precisar perguntar a ninguém.
+                # cidade no mapa do roteiro sem precisar perguntar a ninguém. A
+                # população, ao lado, é o desempate da busca.
                 try:
                     cidade.latitude, cidade.longitude = float(cols[4]), float(cols[5])
                 except (TypeError, ValueError):
                     pass
+                cidade.populacao = int(cols[14]) if len(cols) > 14 and cols[14].isdigit() else 0
                 lote.append(cidade)
                 if len(lote) >= 2000:
                     gravar(lote); lote = []

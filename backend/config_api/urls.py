@@ -51,7 +51,7 @@ router.register('terrestre-companies',   views.TerrestreCompanyViewSet,   basena
 urlpatterns = [
     path('', include(router.urls)),
     path('geo/busca/',        views.geo_busca,         name='geo-busca'),
-    path('geo/nomes/importar/', views.importar_nomes_dos_lugares),
+    path('geo/nomes/importar/', views.importar_catalogo_de_lugares),
     path('geo/export/',       views.geo_export,        name='geo-export'),
     path('geo/import/',       views.geo_import,         name='geo-import'),
     path('geo/analyze/',      views.geo_analyze,        name='geo-analyze'),

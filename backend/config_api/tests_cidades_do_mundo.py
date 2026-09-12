@@ -79,3 +79,39 @@ class CidadeNovaNaoMexeNasAntigasTest(TestCase):
             por_nome[nome_ascii] = ConfigState(id=estado_id)
         achado = casar_estado('Normandie', por_nome)
         self.assertEqual(achado.id, self.estado.id)
+
+
+class DesempateDaBuscaTest(TestCase):
+    """COM O MUNDO INTEIRO NO CATÁLOGO, NOME IGUAL DEIXOU DE SER EXCEÇÃO.
+
+    "Paris" existe no Canadá e nos Estados Unidos; "Roma" na Austrália;
+    "Muñique" é um povoado espanhol de trezentos habitantes cujo nome, sem
+    acento, é exatamente "munique". Com desempate alfabético, procurar por uma
+    cidade famosa passou a devolver o homônimo minúsculo — a importação do
+    planeta PIOROU a busca até isto entrar.
+    """
+
+    def setUp(self):
+        from .buscaDeLugar import buscar_lugares
+        self.buscar = buscar_lugares
+        fr = ConfigCountry.objects.create(name='França', code='FR')
+        ca = ConfigCountry.objects.create(name='Canadá', code='CA')
+        self.grande = ConfigCity.objects.create(
+            state=ConfigState.objects.create(country=fr, name='Île-de-France'),
+            name='Paris', populacao=2138551)
+        self.pequena = ConfigCity.objects.create(
+            state=ConfigState.objects.create(country=ca, name='Ontario'),
+            name='Paris', populacao=12310)
+
+    def test_entre_duas_de_mesmo_nome_vem_a_maior(self):
+        achados = [a['pais'] for a in self.buscar('paris', ('cidade',))]
+        self.assertEqual(achados[0], 'França', f'ordem saiu {achados}')
+        self.assertIn('Canadá', achados, 'a pequena continua alcançável')
+
+    def test_sem_populacao_a_ordem_continua_valendo(self):
+        """Cidade que o catálogo não sabe o tamanho não pode sumir da busca —
+        ela só fica atrás de quem tem número."""
+        sem = ConfigCity.objects.create(state=self.pequena.state, name='Paris Township')
+        nomes = [a['cidade'] for a in self.buscar('paris', ('cidade',))]
+        self.assertIn(sem.name, nomes)
+        self.assertEqual(nomes[0], 'Paris')

@@ -41,18 +41,31 @@ def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
     # A SIGLA escrita por inteiro é o casamento mais forte que existe: quem
     # digita "RS" quer o Rio Grande do Sul, não a primeira cidade do alfabeto
     # num estado qualquer da Sérvia (cujo código de país também é RS).
-    exatos = [When(**{f'{campo}__iexact': inteiro}, then=Value(0)),
-              When(**{f'{campo}__iexact': primeiro}, then=Value(0))]
+    exatos = [When(**{f'{campo}__exact': inteiro}, then=Value(0)),
+              When(**{f'{campo}__exact': primeiro}, then=Value(0))]
     exatos += [When(**{f'{c}__iexact': primeiro}, then=Value(0)) for c in campos_de_sigla]
     # Nome ALTERNATIVO exato vale tanto quanto o principal: quem escreve
     # "Colônia" quer Köln, não a Colonia do Uruguai (ver `ids_com_nome_exato`).
     if ids_exatos:
         exatos.append(When(id__in=list(ids_exatos), then=Value(0)))
+    ordem = ['_exato', '_comeca']
+    # O DESEMPATE É O TAMANHO DO LUGAR, e não o alfabeto.
+    #
+    # Com o catálogo do mundo (3,4 milhões de lugares), nome igual deixou de ser
+    # exceção: "munique" bate exatamente em Muñique, um povoado espanhol de
+    # trezentos habitantes, e Munich ficava atrás porque "Munich" vem depois de
+    # "Muñique" no alfabeto. Quem escreve o nome de uma cidade quer a cidade —
+    # e, entre duas de mesmo nome, quase sempre a maior.
+    if hasattr(achados.model, 'populacao'):
+        achados = achados.order_by()
+        ordem.append('-populacao')
+    ordem.append(campo[:-6] if campo.endswith('_ascii') else campo)
     return achados.annotate(
         _exato=Case(*exatos, default=Value(1), output_field=IntegerField()),
-        _comeca=Case(When(**{f'{campo}__istartswith': primeiro}, then=Value(0)),
+        _comeca=Case(*([When(id__in=list(ids_exatos), then=Value(0))] if ids_exatos else []),
+                     When(**{f'{campo}__startswith': primeiro}, then=Value(0)),
                      default=Value(1), output_field=IntegerField()),
-    ).order_by('_exato', '_comeca', campo[:-6] if campo.endswith('_ascii') else campo)
+    ).order_by(*ordem)
 
 
 def _casa_com_nomes(t, tipo, campos_do_nome, campos_de_sigla):
@@ -70,6 +83,14 @@ def _casa_com_nomes(t, tipo, campos_do_nome, campos_de_sigla):
 def _casa(t, campos_do_nome, campos_de_sigla):
     """Onde um termo pode bater.
 
+    O casamento é SEM o `i` de "insensível a maiúscula" de propósito: as colunas
+    de nome já são normalizadas (minúsculas, sem acento) quando gravadas, então
+    `contains` devolve exatamente o mesmo que `icontains` — e é a forma que o
+    índice de trigramas do Postgres consegue usar. Com `icontains` o banco
+    escreve `UPPER(coluna) LIKE …`, que não casa com índice nenhum e obriga a
+    varrer a tabela inteira a cada tecla. As SIGLAS continuam com `iexact`:
+    elas não são normalizadas ("BR", "SP").
+
     Termo CURTO (uma ou duas letras) não pode ser procurado no meio das
     palavras: "rs" traria "Ilhas Marshall". Mas ele também não pode exigir o
     começo do nome — "do", "da", "de" são palavras inteiras no meio de "Rio
@@ -80,11 +101,11 @@ def _casa(t, campos_do_nome, campos_de_sigla):
     cond = Q()
     for c in campos_do_nome:
         if len(t) <= 2:
-            cond |= (Q(**{f'{c}__istartswith': t})
-                     | Q(**{f'{c}__icontains': f' {t} '})
-                     | Q(**{f'{c}__iendswith': f' {t}'}))
+            cond |= (Q(**{f'{c}__startswith': t})
+                     | Q(**{f'{c}__contains': f' {t} '})
+                     | Q(**{f'{c}__endswith': f' {t}'}))
         else:
-            cond |= Q(**{f'{c}__icontains': t})
+            cond |= Q(**{f'{c}__contains': t})
     for c in campos_de_sigla:
         cond |= Q(**{f'{c}__iexact': t})
     return cond
