@@ -35,7 +35,7 @@ class ListaEnxutaDoSeletorTest(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         linha = (r.data['results'] if 'results' in r.data else r.data)[0]
         self.assertEqual(set(linha.keys()), {'id', 'full_name', 'cpf', 'email'})
-        self.assertEqual(linha['full_name'], 'Fred Nunnenkamp')
+        self.assertEqual(linha['full_name'], 'FRED NUNNENKAMP')  # o nome é gravado em maiúsculas
 
     def test_a_listagem_normal_continua_completa(self):
         r = self.client.get('/api/passengers/')

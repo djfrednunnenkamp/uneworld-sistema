@@ -132,8 +132,19 @@ class Passenger(models.Model):
         ordering            = ['full_name']
 
     def save(self, *args, **kwargs):
+        """O NOME É GRAVADO EM MAIÚSCULAS, venha de onde vier.
+
+        Aqui e não no serializer de propósito: a tela, a importação de planilha
+        e a API passam todas por este ponto, e o que não passar por ele não
+        grava passageiro nenhum. Fazer isso só na tela deixaria a importação
+        entrar por baixo — e são justamente as importações que trazem nome
+        digitado por outra pessoa, em outro lugar, com outra convenção."""
+        from core.nomeDePassageiro import nome_de_passageiro
+        self.first_name = nome_de_passageiro(self.first_name)
+        self.last_name = nome_de_passageiro(self.last_name)
         if self.first_name or self.last_name:
             self.full_name = f"{self.first_name} {self.last_name}".strip()
+        self.full_name = nome_de_passageiro(self.full_name)
         super().save(*args, **kwargs)
 
     def __str__(self):
