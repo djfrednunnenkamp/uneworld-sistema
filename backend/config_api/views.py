@@ -29,6 +29,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ReservationSettings, PaymentSettings, PricingSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
+from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
 from users_api.permissions import IsSuperUser, RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
 from dashboard.jobs import run_job
@@ -2187,15 +2188,25 @@ class CityViewSet(viewsets.ModelViewSet):
                 return base.order_by('name')[:200]
 
             def onde(t):
-                """Um termo pode ser a cidade, o apelido dela, o estado (nome ou
-                sigla) ou o país (nome ou sigla) — quem digita não separa."""
+                """Um termo pode ser a cidade, QUALQUER outro nome dela, o estado
+                (nome ou sigla) ou o país (nome ou sigla) — quem digita não separa.
+
+                Os outros nomes vêm da tabela (`ConfigPlaceName`), a mesma que a
+                busca de lugar usa. Enquanto este campo olhava só a coluna
+                `aliases`, ele conhecia os 78 apelidos escritos à mão de anos
+                atrás e ignorava os 341 mil que a importação trouxe — escrever
+                "Munique" achava a cidade na tela de documento e não achava no
+                roteiro. Mesmo catálogo, duas respostas diferentes.
+                """
                 # Sem o `i`: as colunas de nome já são normalizadas, e é assim
                 # que o índice de trigramas do Postgres entra (ver
                 # `buscaDeLugar._casa`). As SIGLAS não são normalizadas.
-                return (Q(name_ascii__contains=t) | Q(aliases__contains=t)
+                cond = (Q(name_ascii__contains=t) | Q(aliases__contains=t)
                         | Q(state__name_ascii__contains=t) | Q(state__code__iexact=t)
                         | Q(state__country__name_ascii__contains=t)
                         | Q(state__country__code__iexact=t))
+                ids = ids_que_casam(t, 'cidade')
+                return (cond | Q(id__in=ids)) if ids else cond
 
             def buscar(lista):
                 # TODOS os termos precisam bater em alguma coisa: "porto portugal"
@@ -2231,18 +2242,33 @@ class CityViewSet(viewsets.ModelViewSet):
             # "porto portugal", Porto vem antes de Lisboa/Portugal. Depois o
             # apelido em português (ex.: 'roma'→Roma/Itália), depois quem COMEÇA
             # com o termo, depois o nome.
+            # Ids cujo OUTRO NOME é exatamente o que se escreveu: "Munique" é o
+            # nome de Munich tanto quanto "Munich" — e sem isto ele perdia para
+            # quem apenas COMEÇA com aquelas letras no nome principal.
+            exatos_por_nome = ids_com_nome_exato(q, 'cidade')
+            # Quem casou pelo termo principal por um outro nome — a mesma lista
+            # que o filtro usou, reaproveitada para a ordem.
+            ids_do_termo = ids_que_casam(principal, 'cidade')
             qs = qs.annotate(
                 # O nome é exatamente o que se procurou ("são paulo" → São Paulo).
-                _exato=Case(When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
+                _exato=Case(*([When(id__in=exatos_por_nome, then=Value(0))] if exatos_por_nome else []),
+                            When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
-                _cidade=Case(When(Q(name_ascii__contains=principal) | Q(aliases__contains=principal),
+                # "A CIDADE EM SI" inclui quem casou por OUTRO NOME: Munich
+                # casa "munique" pela tabela de nomes, e sem isto perdia para
+                # Muñique — que casa no nome principal e tem 300 habitantes.
+                _cidade=Case(*([When(id__in=ids_do_termo, then=Value(0))] if ids_do_termo else []),
+                             When(Q(name_ascii__contains=principal) | Q(aliases__contains=principal),
                                   then=Value(0)),
                              default=Value(1), output_field=IntegerField()),
                 _alias=Case(When(aliases__contains=principal, then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
-                _rank=Case(When(comeca, then=Value(0)),
+                _rank=Case(*([When(id__in=exatos_por_nome, then=Value(0))] if exatos_por_nome else []),
+                           When(comeca, then=Value(0)),
                            default=Value(1), output_field=IntegerField()))
-            order += ['_exato', '_cidade', '_alias', '_rank', 'name']
+            # E o DESEMPATE é o tamanho do lugar, não o alfabeto: com o catálogo
+            # do mundo, "paris" bate em oito Paris e a que se procura é a maior.
+            order += ['_exato', '_cidade', '_alias', '_rank', '-populacao', 'name']
             # `distinct`: casar por estado E por país pode repetir a linha na junção.
             return qs.order_by(*order).distinct()[:200]
 
