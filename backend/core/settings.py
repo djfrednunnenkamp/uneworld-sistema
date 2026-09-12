@@ -370,6 +370,34 @@ ONLYOFFICE_DS_URL      = config('ONLYOFFICE_DS_URL', default='')       # URL pú
 ONLYOFFICE_JWT_SECRET  = config('ONLYOFFICE_JWT_SECRET', default='')   # segredo compartilhado com o DS
 ONLYOFFICE_BACKEND_URL = config('ONLYOFFICE_BACKEND_URL', default='')  # URL do Django alcançável PELO container do DS
 
+# O host do ONLYOFFICE_BACKEND_URL entra sozinho no ALLOWED_HOSTS.
+#
+# ===== POR QUE ISTO NÃO PODE FICAR A CARGO DO .env =====
+# O Document Server chama o Django pelo NOME DO SERVIÇO do compose
+# ("http://backend:8000"), então o cabeçalho Host das requisições dele é
+# "backend:8000". Se "backend" não estiver no ALLOWED_HOSTS, o Django responde
+# 400 (DisallowedHost) ANTES de qualquer view — e todas as pontas caem juntas:
+#
+#   GET  /api/drive/oo-download/  -> 400  → o editor mostra "Erro ao baixar arquivo"
+#   POST /api/drive/<id>/callback/ -> 400 → "O documento não pode ser gravado"
+#
+# Foi exatamente o que aconteceu na produção da UneWorld em 10/09/2026: o
+# ALLOWED_HOSTS tinha os domínios públicos, "localhost" e "127.0.0.1", e o
+# editor abria sem nunca carregar nem salvar. Nada no .env sugeria que o nome
+# interno do serviço também precisava estar lá — quem escreve ALLOWED_HOSTS
+# pensa em quem acessa DE FORA, e este é um chamador de dentro da rede do
+# compose.
+#
+# Derivar o host de uma URL que o próprio administrador já configurou não afrouxa
+# nada: é o mesmo endereço que o Django manda o DS usar. Se aquela URL está
+# errada, a integração já não funciona por outros motivos.
+if ONLYOFFICE_BACKEND_URL:
+    from urllib.parse import urlparse as _urlparse
+
+    _oo_host = (_urlparse(ONLYOFFICE_BACKEND_URL).hostname or '').strip()
+    if _oo_host and _oo_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_oo_host)
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Cache — usado pelo rate limiting (A-04). Com Redis (produção/multi-worker) o

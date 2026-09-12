@@ -57,6 +57,42 @@ class ConfigJobRole(models.Model):
         return self.name
 
 
+class ConfigTeam(models.Model):
+    """GRUPO (time) da pessoa na operadora — "Time de FIT", "Time Comercial",
+    "Cruzeiros", "Gestores".
+
+    ===== POR QUE ISTO EXISTE =====
+    O grupo é o que a página pública `/contato` do site usa para separar as
+    pessoas: ela não mostra uma lista corrida, mostra cada time com a sua
+    gente. Até 10/09/2026 essa informação morava numa tela paralela — o
+    cadastro de Contatos (app `contacts`) —, que duplicava a pessoa: foto,
+    cargo, telefone e o "aparece no site" já vinham do cadastro de Usuários, e
+    o grupo era a única coisa que só existia lá.
+
+    O cliente pediu para remover aquela tela. Para isso o grupo precisava de
+    outro lugar, e o lugar é aqui: catálogo em Configurações, escolhido no
+    perfil de cada usuário (`UserPermissions.team`) — exatamente como o CARGO.
+
+    ===== POR QUE NÃO SAI DO CARGO =====
+    Cargo e grupo respondem coisas diferentes e não se deduzem um do outro: o
+    Fabiano é "Vendas - Nacional e Internacional" (cargo) e está no "Time de
+    FIT" (grupo). Cargos diferentes convivem no mesmo grupo, e o mesmo cargo
+    aparece em grupos diferentes.
+    """
+    name = models.CharField('Nome', max_length=120, unique=True)
+    # A ordem em que os grupos aparecem na página do site. Empate resolve pelo
+    # nome — sem isso a lista pública mudaria de ordem a cada consulta.
+    order = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Grupo'
+        verbose_name_plural = 'Grupos'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigSpecialNeed(models.Model):
     """Catálogo de necessidades especiais dos passageiros (ex.: Cadeirante, Cego,
     Autista). O passageiro referencia N destes (M2M)."""

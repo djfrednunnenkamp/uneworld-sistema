@@ -270,6 +270,74 @@ docker compose -f docker-compose.prod.yml down
 docker compose -f docker-compose.prod.yml exec backend python manage.py shell
 ```
 
+## Word, Excel e PowerPoint não abrem (ou não gravam)
+
+O editor do navegador é o **OnlyOffice Document Server**, que sobe junto no
+compose. Quando algo está errado na ligação com ele, o editor mostra sempre a
+mesma frase — *"O documento não pode ser gravado. Verifique as configurações de
+conexão ou entre em contato com o administrador"* — e às vezes também *"Erro ao
+baixar arquivo"*. Ela não diz o que é. Este comando diz:
+
+```bash
+docker compose -f docker-compose.prod.yml exec backend python manage.py conferir_onlyoffice
+```
+
+Ele confere as três variáveis e os **dois sentidos** da ligação, e aponta o
+culpado. As três variáveis ficam no `.env`:
+
+| Variável | O que é | Valor típico |
+|---|---|---|
+| `ONLYOFFICE_DS_URL` | endereço **público** do Document Server (é por onde o **navegador** o acessa) | `https://office-intranet.uneworld.com.br` |
+| `ONLYOFFICE_BACKEND_URL` | endereço deste backend alcançável **de dentro** do container do DS | `http://backend:8000` |
+| `ONLYOFFICE_JWT_SECRET` | segredo compartilhado entre o backend e o DS (a **mesma** variável alimenta os dois) | `openssl rand -hex 32` |
+
+Os erros mais comuns, na ordem em que aparecem na vida real:
+
+- **o nome do serviço não está no `ALLOWED_HOSTS`** — foi a causa na produção da
+  UneWorld em 10/09/2026, e é a mais traiçoeira. O DS chama o Django como
+  `http://backend:8000`, então o cabeçalho `Host` das requisições dele é
+  `backend:8000`. Sem `backend` no `ALLOWED_HOSTS`, o Django responde **400
+  (DisallowedHost) antes de qualquer view** — e as duas pontas caem juntas: o
+  download do documento ("Erro ao baixar arquivo") e o callback de salvar ("O
+  documento não pode ser gravado"). Nada no `.env` sugeria isso: quem escreve
+  `ALLOWED_HOSTS` pensa em quem acessa de fora, e este é um chamador de dentro
+  da rede do compose. **Desde 10/09/2026 o `settings.py` acrescenta esse host
+  sozinho**, derivado do próprio `ONLYOFFICE_BACKEND_URL` — mas num servidor com
+  imagem antiga o sintoma é este, e a saída é acrescentar `backend` à lista;
+- **`ONLYOFFICE_BACKEND_URL` com `localhost` ou `host.docker.internal`** — de
+  dentro do container do DS, `localhost` é ele mesmo, e `host.docker.internal`
+  só existe no Docker Desktop (Windows/Mac). Num servidor Linux, use o nome do
+  serviço: `http://backend:8000`;
+- **segredo vazio** — o editor abre, o documento não carrega e o salvamento é
+  recusado. Desde 10/09/2026 o sistema recusa antes: a tela diz "a edição no
+  navegador ainda não está configurada neste servidor" e oferece o download, em
+  vez de abrir um editor que não funciona;
+- **segredo diferente dos dois lados** — o `JWT_SECRET` do serviço `onlyoffice`
+  lê a mesma variável do `.env`, então isso só acontece se o container do DS não
+  foi recriado depois de trocar o segredo (`up -d` resolve).
+
+Depois de mexer no `.env`, recrie os dois containers:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d backend onlyoffice
+```
+
+Quando o problema é de outra natureza, o motivo da recusa agora fica no log do
+backend (`logs -f backend`, procure por "OnlyOffice: salvamento recusado").
+
+### As miniaturas dos documentos não aparecem
+
+Miniatura é o único recurso que usa o sentido **Django → Document Server** (o
+Django pede a conversão da primeira página). A edição não passa por ele, então
+o `conferir_onlyoffice` separa os dois: se só esse sentido falhar, ele diz "a
+edição funciona, o que falhou afeta só as miniaturas".
+
+O caso conhecido é a **Cloudflare na frente do domínio do DS**: ela recusa com
+403 (`error code: 1010`) quem chega sem `User-Agent` de cliente conhecido, e o
+pedido de conversão saía com o padrão do Python. O sintoma era invisível — o
+código engole a exceção e devolve "sem miniatura". Corrigido em 10/09/2026: as
+chamadas ao DS se identificam como `UneWorld-Intranet/1.0`.
+
 ## Vídeos da Galeria (FFmpeg)
 
 Todo vídeo enviado à Galeria gera **duas versões** para tocar em qualquer navegador,

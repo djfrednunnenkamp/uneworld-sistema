@@ -8,18 +8,58 @@ O Document Server roda à parte (Docker). O Django só:
 Variáveis de ambiente (core/settings.py):
   ONLYOFFICE_DS_URL       URL pública do Document Server (ex.: http://localhost:8080)
   ONLYOFFICE_JWT_SECRET   segredo compartilhado com o DS (assina/valida os tokens)
-  ONLYOFFICE_BACKEND_URL  URL do Django alcançável PELO container do DS
-                          (ex.: http://host.docker.internal:8000). O DS usa essa
-                          base para baixar o arquivo e chamar o callback.
+  ONLYOFFICE_BACKEND_URL  URL do Django alcançável PELO container do DS. No
+                          compose (DS e backend na mesma rede) é o nome do
+                          serviço: http://backend:8000. NUNCA localhost — e
+                          `host.docker.internal` só existe no Docker Desktop
+                          (Windows/Mac); num servidor Linux ele não resolve, e o
+                          DS responde -4 ("não consegui baixar o arquivo").
+                          O DS usa essa base para baixar o arquivo e chamar o
+                          callback.
 """
 import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
+
+# Cabeçalho de identificação nas chamadas ao Document Server.
+#
+# ===== POR QUE UM User-Agent EXPLÍCITO É OBRIGATÓRIO =====
+# O DS da UneWorld fica atrás da Cloudflare, e ela RECUSA com 403 ("error code:
+# 1010" — assinatura de navegador banida) quem chega com o User-Agent padrão do
+# Python. O efeito era invisível: `render_thumbnail` engole qualquer exceção e
+# devolve None, então as MINIATURAS dos documentos simplesmente não apareciam,
+# sem erro em lugar nenhum. Conferido em produção em 10/09/2026: sem cabeçalho,
+# 403; com este, 200.
+#
+# Um nome honesto passa — não é preciso fingir ser um navegador.
+AGENTE_HTTP = 'UneWorld-Intranet/1.0'
+
+
+def recusar_callback(motivo, **contexto):
+    """Recusa o callback de salvamento REGISTRANDO o motivo.
+
+    O protocolo do OnlyOffice espera `{"error": 1}` e mais nada — qualquer que
+    seja a razão. O editor então mostra sempre a mesma frase ("O documento não
+    pode ser gravado. Verifique as configurações de conexão ou entre em contato
+    com o administrador"), e quem administra não tinha o que verificar: a razão
+    não ficava em lugar nenhum.
+
+    São quatro razões possíveis (documento inexistente, OnlyOffice sem
+    configuração, JWT inválido, falha ao baixar o arquivo editado) e o log é o
+    único lugar onde elas podem existir. `manage.py conferir_onlyoffice` confere
+    as de configuração sem precisar esperar o próximo relato.
+    """
+    extra = ' '.join(f'{k}={v}' for k, v in contexto.items())
+    logger.warning('OnlyOffice: salvamento recusado — %s%s', motivo, f' ({extra})' if extra else '')
+    return {'error': 1}
 
 
 # ── Mapeamento de extensão → tipo de documento do OnlyOffice ──
@@ -66,7 +106,27 @@ def is_editable(name):
 
 
 def is_configured():
-    return bool(getattr(settings, 'ONLYOFFICE_DS_URL', '') and getattr(settings, 'ONLYOFFICE_BACKEND_URL', ''))
+    """A edição no navegador tem tudo de que precisa para FUNCIONAR?
+
+    O segredo JWT entra nesta conta desde 10/09/2026, e a razão é um relato do
+    cliente: o editor abria, o documento não carregava ("Erro ao baixar
+    arquivo") e o salvamento era recusado ("O documento não pode ser gravado").
+    Faltava só o `ONLYOFFICE_JWT_SECRET`, e sem ele as duas pontas caem:
+
+      · o download do documento é assinado (`ds_file_url`). Sem segredo, ele
+        devolve None e o chamador cai na URL crua em /media/ — que NÃO é servida
+        em produção (A-11). Daí "erro ao baixar arquivo";
+      · o callback de salvar exige o JWT (fail-closed). Daí "não pode ser
+        gravado".
+
+    Abrir um editor que não consegue nem ler nem gravar é pior que não abrir:
+    recusando aqui, a tela mostra "a edição no navegador ainda não está
+    configurada neste servidor" com o botão de baixar — que é a verdade, e é
+    acionável. `manage.py conferir_onlyoffice` diz o que falta.
+    """
+    return bool(getattr(settings, 'ONLYOFFICE_DS_URL', '')
+                and getattr(settings, 'ONLYOFFICE_BACKEND_URL', '')
+                and getattr(settings, 'ONLYOFFICE_JWT_SECRET', ''))
 
 
 # ── JWT HS256 (sem dependência externa) ──
@@ -107,7 +167,8 @@ def fetch_saved_file(url: str, timeout: int = 30) -> bytes:
 
     if urlparse(url).scheme not in ('http', 'https'):
         raise ValueError('Esquema de URL não permitido no callback.')
-    r = requests.get(url, timeout=timeout, allow_redirects=False)
+    r = requests.get(url, timeout=timeout, allow_redirects=False,
+                     headers={'User-Agent': AGENTE_HTTP})
     r.raise_for_status()
     return r.content
 
@@ -179,7 +240,8 @@ def render_thumbnail(*, file_url, ext, doc_key, title, width=480, height=360):
     }
     secret = getattr(settings, 'ONLYOFFICE_JWT_SECRET', '')
     body = dict(payload)
-    headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json',
+               'User-Agent': AGENTE_HTTP}
     if secret:
         body['token'] = jwt_encode(payload, secret)
         headers['Authorization'] = 'Bearer ' + jwt_encode({'payload': payload}, secret)
@@ -191,7 +253,8 @@ def render_thumbnail(*, file_url, ext, doc_key, title, width=480, height=360):
         out_url = result.get('fileUrl')
         if not out_url:
             return None
-        with urllib.request.urlopen(out_url, timeout=30) as r2:
+        pedido = urllib.request.Request(out_url, headers={'User-Agent': AGENTE_HTTP})
+        with urllib.request.urlopen(pedido, timeout=30) as r2:
             return r2.read()
     except Exception:
         return None

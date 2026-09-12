@@ -847,7 +847,7 @@ def document_callback(request, pk):
     """Callback do OnlyOffice: ao salvar, o DS envia o arquivo editado aqui."""
     doc = ItineraryDocument.objects.filter(pk=pk).first()
     if not doc:
-        return Response({'error': 1})
+        return Response(onlyoffice.recusar_callback('documento não encontrado', documento=pk))
     payload = request.data or {}
 
     # Fail-closed: este endpoint é AllowAny (o DS chama sem sessão), então sem o
@@ -856,13 +856,17 @@ def document_callback(request, pk):
     # Exigimos o JWT: sem ele, recusamos em vez de "pular a validação".
     secret = getattr(settings, 'ONLYOFFICE_JWT_SECRET', '')
     if not onlyoffice.is_configured() or not secret:
-        return Response({'error': 1})
+        return Response(onlyoffice.recusar_callback(
+            'OnlyOffice sem configuração completa no servidor — rode '
+            '"manage.py conferir_onlyoffice"', documento=pk))
     token = payload.get('token') or (request.headers.get('Authorization', '').replace('Bearer ', '') or '')
     try:
         decoded = onlyoffice.jwt_decode(token, secret)
         payload = decoded.get('payload', decoded)
     except Exception:
-        return Response({'error': 1})
+        return Response(onlyoffice.recusar_callback(
+            'JWT do callback inválido — o segredo do Django e o do Document Server '
+            'são diferentes?', documento=pk))
 
     # status 2 = pronto para salvar; 6 = force save (salvamento manual/intermediário).
     if payload.get('status') in (2, 6):
@@ -875,8 +879,10 @@ def document_callback(request, pk):
                 doc.save(update_fields=['file', 'edit_key', 'updated_at'])
                 _audit(request, 'update', doc, model_name='ItineraryDocument', model_label='Documento do roteiro',
                        changes={'Conteúdo': {'antes': '—', 'depois': 'editado no editor'}})
-            except Exception:
-                return Response({'error': 1})
+            except Exception as e:
+                return Response(onlyoffice.recusar_callback(
+                    f'falha ao baixar do Document Server o arquivo já editado: {e}',
+                    documento=pk))
     return Response({'error': 0})
 
 
