@@ -1,0 +1,463 @@
+"""O QUE A FONTE AUTOMÁTICA ERRA — a curadoria dos nomes em português.
+
+Os nomes em português vêm de fora (ver `management/commands/gerar_nomes_em_portugues.py`):
+do GeoNames para estados e cidades, do padrão pt-BR para países. As duas fontes
+são boas no geral e erradas em casos específicos, e o erro sempre tem a mesma
+cara: **português de Portugal** ("Vietname", "Irão", "Quinxassa") ou **nome que
+não é tradução nenhuma** (o GeoNames devolve "Victoria" como nome português de
+Hong Kong e "Chaozhou" para Maoming — outra cidade).
+
+Quem vende viagem escreve "Pequim", "Istambul" e "Nova York". Não escreve
+"Pionguiangue" nem "Fuquiém". Por isso esta tabela existe e por isso ela manda:
+é ela que decide nos casos em que a fonte automática não serve.
+
+COMO ISTO É USADO
+
+Só na GERAÇÃO do mapa de nomes (`config_api/data/nomes_pt.json`). Quem aplica a
+renomeação lê o arquivo pronto, e o arquivo já vem curado — assim o servidor de
+produção aplica exatamente o mesmo resultado que o desenvolvimento, sem
+internet e sem depender de nada que possa mudar de resposta amanhã.
+
+COMO ACRESCENTAR UM CASO
+
+  · nome ruim que deve ficar como está → `BLOQUEIOS`
+  · nome ruim que deve virar outro     → `TROCAS`
+  · país                               → `PAISES`
+
+Depois rode `python manage.py gerar_nomes_em_portugues` e confira o diff do
+arquivo gerado.
+"""
+
+#: PAÍSES — o nome novo, por sigla ISO.
+#:
+#: O catálogo de países já nasceu em português (veio do `mledoze/countries`, que
+#: traz a tradução), mas em português de PORTUGAL: "Vietname", "Irão",
+#: "Polónia". Esta tabela é a passada de pt-BR, e nela entram três tipos de
+#: caso — a variante brasileira, o erro de digitação que estava no catálogo
+#: ("Azerbeijão", "São Vincente") e a ambiguidade que atrapalha de verdade
+#: (havia "Ilhas Virgens" e "Ilhas Virgens dos Estados Unidos": qual é a
+#: britânica?).
+#:
+#: O que NÃO está aqui ficou de fora de propósito: "Holanda" (é como se vende,
+#: e é português), "Palestina", "Hong Kong", "Macau", "Bahrein", "Kiribati",
+#: "Burkina Faso" e "República Democrática do Congo" — o padrão pt-BR sugere
+#: outro nome para cada um ("Países Baixos", "Territórios palestinos",
+#: "Hong Kong, RAE da China", "Barein", "Quiribati", "Burquina Faso",
+#: "Congo - Kinshasa"), e nenhum deles é o nome que alguém usa aqui.
+PAISES = {
+    # ── o acento é o de Portugal: ó/é onde aqui se escreve ô/ê ──────────────
+    'AM': 'Armênia',                      # estava "Arménia"
+    'EE': 'Estônia',                      # estava "Estónia"
+    'KE': 'Quênia',                       # estava "Quénia"
+    'LV': 'Letônia',                      # estava "Letónia"
+    'MC': 'Mônaco',                       # estava "Mónaco"
+    'MK': 'Macedônia do Norte',           # estava "Macedónia do Norte"
+    'NC': 'Nova Caledônia',               # estava "Nova Caledónia"
+    'PL': 'Polônia',                      # estava "Polónia"
+    'RO': 'Romênia',                      # estava "Roménia"
+    'SI': 'Eslovênia',                    # estava "Eslovénia"
+    'YE': 'Iêmen',                        # estava "Iémen"
+    'MG': 'Madagascar',                   # estava "Madagáscar"
+    'PE': 'Peru',                         # estava "Perú", que não é português
+    # ── o resto ─────────────────────────────────────────────────────────────
+    'AX': 'Ilhas Aland',                  # "Alândia" é a forma portuguesa
+    'AZ': 'Azerbaijão',                   # estava "Azerbeijão"
+    'BW': 'Botsuana',
+    'BY': 'Bielorrússia',                 # estava com um r só
+    'CG': 'República do Congo',           # "Congo" sozinho confunde com a RDC
+    'CW': 'Curaçao',                      # estava "ilha da Curação"
+    'CZ': 'República Tcheca',             # "Chéquia"/"Tchéquia" ninguém usa aqui
+    'DJ': 'Djibuti',                      # "Djibouti" é francês
+    'GL': 'Groenlândia',                  # "Gronelândia" é de Portugal
+    'HM': 'Ilhas Heard e McDonald',
+    'IR': 'Irã',                          # "Irão" é de Portugal
+    'KY': 'Ilhas Cayman',
+    'MM': 'Mianmar',
+    'MP': 'Ilhas Marianas do Norte',
+    'MW': 'Malaui',
+    'PG': 'Papua-Nova Guiné',
+    'PM': 'São Pedro e Miquelão',
+    'SJ': 'Svalbard e Jan Mayen',
+    'SX': 'Sint Maarten',                 # o lado holandês; o francês (MF) é São Martinho
+    'TC': 'Ilhas Turcas e Caicos',
+    'TJ': 'Tadjiquistão',
+    'TM': 'Turcomenistão',
+    'TT': 'Trinidad e Tobago',
+    'TW': 'Taiwan',                       # estava "Ilha Formosa"
+    'VC': 'São Vicente e Granadinas',     # estava "São Vincente"
+    'VG': 'Ilhas Virgens Britânicas',     # estava "Ilhas Virgens", sem dizer quais
+    'VI': 'Ilhas Virgens Americanas',
+    'VN': 'Vietnã',                       # "Vietname" é de Portugal
+    'ZW': 'Zimbábue',
+}
+
+#: NOMES QUE NÃO ENTRAM — a cidade/estado fica com o nome que já tem.
+#:
+#: A chave é o nome ATUAL (como está no catálogo) e o valor é o nome recusado
+#: (ou a lista deles, quando a fonte tem mais de uma proposta ruim para o mesmo
+#: lugar). O nome recusado fica escrito aqui para a recusa ser auditável:
+#: quem ler a tabela vê o que a fonte propôs e por que não serviu. Se amanhã o GeoNames propuser outro nome para a
+#: mesma cidade, ele passa — o bloqueio é do nome, não da cidade.
+BLOQUEIOS = {
+    # Não é tradução: é outra cidade, ou o nome antigo, ou a capital de dentro.
+    'Hong Kong':        'Victoria',
+    'Maoming':          'Chaozhou',
+    'Chattogram':       'Chittagong',
+    'Prayagraj':        'Allahabad',
+    'Gqeberha':         'Porto Elizabeth',
+    'Ciudad Juárez':    'Juárez',
+    'Callao':           'El Callao',
+    'Yekaterinburg':    'Ekaterinburg',
+    'Sholapur':         'Solapur',
+    'Bordeaux':         'Bordéus',        # aqui se vende Bordeaux
+    # Transliteração portuguesa que aqui ninguém escreve.
+    'Karachi':          'Carachi',
+    'Kinshasa':         'Quinxassa',
+    'Pyongyang':        'Pionguiangue',
+    'Yangon':           'Rangum',
+    'Mashhad':          'Mexed',
+    'Peshawar':         'Pexauar',
+    'Fuzhou':           'Fucheu',
+    'Tbilisi':          'Tiblíssi',
+    'Ghāziābād':        'Gaziabade',
+    'Kazan':            'Cazã',
+    'Kharkiv':          'Carcóvia',
+    'Surat':            'Surate',
+    'Navi Mumbai':      'Nova Bombaim',
+    'New Taipei City':  'Nova Taipé',
+    'Córdoba':          'Córdova',        # a de Argentina se vende como Córdoba
+    # ── Estados: transliteração que aqui ninguém escreve ────────────────────
+    # Os estados americanos são o caso mais claro: "Connecticut" se escreve
+    # Connecticut, e o roteiro que diga "Coneticute" perde a confiança de quem
+    # lê. Os que o Brasil REALMENTE traduz (Alasca, Havaí, Carolina do Norte,
+    # Nova York…) passam normalmente — não estão aqui.
+    'Connecticut':      'Coneticute',
+    'Delaware':         'Delauare',
+    'Illinois':         'Ilinóis',
+    'Iowa':             'Iova',
+    'Kansas':           'Cansas',
+    'Louisiana':        'Luisiana',
+    'Michigan':         'Michigão',
+    'Minnesota':        'Minesota',
+    'Mississippi':      'Mississípi',
+    'Missouri':         'Missúri',
+    'Nebraska':         'Nebrasca',
+    'Oklahoma':         'Oclaoma',
+    'Tennessee':        'Tenessi',
+    'Utah':             'Utá',
+    'Vermont':          'Vermonte',
+    'Rhode Island':     'Ilha de Rodes',      # Rodes é outra ilha, na Grécia
+    # Índia, sudeste asiático e Oriente Médio: a fonte transliterou.
+    'Andhra Pradesh':   'Andra Pradexe',
+    'Arunachal Pradesh': 'Arunachal Pradexe',
+    'Bihar':            'Biar',
+    'Gujarat':          'Gujarate',
+    'Himachal Pradesh': 'Himachal Pradexe',
+    'Madhya Pradesh':   'Madia Pradexe',
+    'Maharashtra':      'Maarastra',
+    'Uttar Pradesh':    'Utar Pradexe',
+    'Sindh':            'Sind',
+    'Johor':            'Jor',
+    'Kedah':            'Quedá',
+    'Sabah':            'Sabá',
+    'Bengkulu':         'Benculu',
+    'Maluku':           'Maluco',
+    'Central Sulawesi': 'Celebes Central',    # Celebes é o nome antigo da ilha
+    'North Sulawesi':   'Celebes Setentrional',
+    'Isfahan Province': 'Ispaão',
+    'Kerman Province':  'Carmânia',
+    # "Khorasan" virou "Coração" — a fonte traduziu o que não era tradução.
+    'North Khorasan Province':  'Coração do Norte',
+    'South Khorasan Province':  'Coração do Sul',
+    'Razavi Khorasan Province': 'Coração Razavi',
+    # ── Nome próprio que a fonte traduziu palavra por palavra ───────────────
+    'La Libertad':      'Liberdade',
+    'Madre de Dios':    'Madre de Deus',
+    'Free State':       'Estado Livre',
+    'Centre-Val de Loire': 'Centro',
+    'Grand Est':        'Grande Leste',
+    'Hauts-de-France':  'Altos da França',
+    'Pays de la Loire': 'País do Loire',
+    'Île-de-France':    'Ilha de França',
+    'Rhône-Alpes':      'Auvérnia-Ródano-Alpes',   # é a região fundida, outro recorte
+    'Oriental':         'A Oriental',
+    # ── Nome que INCHA em vez de traduzir ───────────────────────────────────
+    'Madeira':          'Região Autônoma da Madeira',
+    'Phuket':           'Ilhas Phuket',
+    'Coahuila':         'Coahuila de Zaragoza',
+    'Nakhon Si Thammarat': 'Província de Nakhon Si Thammarat',
+    'Nghệ An':          'Província de Nghe An',
+    'Điện Biên':        'Província de Điện Biên',
+    'Harghita County':  'Condado de Harghita',
+    'Vaslui County':    'Condado de Vaslui',
+    'Moquegua':         'Departamento de Moquegua',
+    'Tacna':            'Departamento de Tacna',
+    # ── Junta/separa a palavra sem traduzir nada ────────────────────────────
+    'Bueng Kan':        'Bungkan',
+    'Lopburi':          'Lop Buri',
+    'Phang Nga':        'Phangnga',
+    # ── Português de Portugal ───────────────────────────────────────────────
+    'Autonomous Region in Muslim Mindanao': 'Região Autónoma do Mindanau Muçulmano',
+    'Chernivtsi Oblast': 'Oblast de Čėrnivci',
+    # ── O oblast não é a cidade ─────────────────────────────────────────────
+    'Kyiv Oblast':      ('Kiev', 'Cidade de Kyiv'),
+    'Nayarit':          'Naiarite',
+    'Yucatán':          'Iucatã',
+    'Aydın Province':   'Aidim',
+    'Fujian':           'Fuquiém',
+    'Sichuan':          'Sujuão',
+    'Tianjin':          'Tianjim',
+}
+
+#: OS EXÔNIMOS QUE NINGUÉM RECONHECE — a cidade fica com o nome que tem.
+#:
+#: O português tem nome próprio para meia Europa, e boa parte dele saiu de uso:
+#: "Edelberga" é Heidelberg, "Ratisbona" é Regensburg, "Aquisgrão" é Aachen,
+#: "Oxónia" é Oxford, "Ruão" é Rouen. Estão corretos e estão em dicionário —
+#: e um roteiro que diga "Edelberga" não é encontrado por ninguém. A régua aqui
+#: é o RECONHECIMENTO: "Munique", "Colônia" e "Estrasburgo" passam porque são
+#: como se vende; estes não.
+EXONIMOS_FORA_DE_USO = {
+    'DE|Heidelberg':    'Edelberga',
+    'DE|Regensburg':    'Ratisbona',
+    'DE|Aachen':        'Aquisgrão',
+    'DE|Trier':         'Tréveris',
+    'DE|Leipzig':       'Lípsia',
+    'DE|Stuttgart':     'Estugarda',
+    'DE|Nuremberg':     'Nuremberga',       # aqui se escreve Nuremberg
+    'DE|Meissen':       'Meißen',
+    'DE|Gotha':         'Gota',
+    'FR|Orléans':       'Orleães',
+    'FR|Rouen':         'Ruão',
+    'FR|Perpignan':     'Perpinhã',
+    'FR|Besançon':      'Besanção',
+    'FR|Bédarieux':     'Bedarius',
+    'FR|Val Thorens':   'Vale Thorens',
+    'GB|Oxford':        'Oxónia',
+    'NL|Maastricht':    'Mastrique',
+    'NL|Dordrecht':     'Dordreque',
+    'NL|Utrecht':       'Utreque',
+    'NL|Arnhem':        'Arnhemia',
+    'NL|Leiden':        'Leida',
+    'HR|Dubrovnik':     'Dubrovnique',
+    'KG|Bishkek':       'Bisqueque',
+    'LA|Vientiane':     'Vienciana',
+    'MM|Nay Pyi Taw':   'Naipidau',
+    'JP|Nagasaki':      'Nangasaque',
+    'JP|Hiroshima':     'Hiroxima',         # os dois existem; aqui se vende Hiroshima
+    'IT|Alessandria':   'Alexandria',       # confunde com a do Egito
+    'IT|Assisi':        'Assis',
+    'IT|Cascia':        'Cássia',
+    'IT|Pantelleria':   'Pantelária',
+}
+
+#: NOME QUE NÃO É TRADUÇÃO: é outra cidade, o nome oficial estendido, o nome
+#: colonial de volta, um bairro, ou simplesmente erro de digitação da fonte.
+RUIDO_DA_FONTE = {
+    'IT|Lavello':               'Lavelo',
+    'IT|Terento':               'Terenten',
+    'IT|Moio Alcantara':        'Mojo Alcantara',
+    'IT|Castello Lavazzo':      'Castellavazzo',
+    'IT|Castel Vittorio':       'Castelvittorio',
+    'IT|Belvedere Spinello':    'Belvedere di Spinello',
+    'IT|Montegrosso':           "Montegrosso d'Asti",
+    'IT|Fiumefreddo Sicilia':   'Fiumefreddo di Sicilia',
+    'IT|Borgonovo Valtidone':   'Borgonovo Val Tidone',
+    'IT|Reggio Calabria':       'Reggio di Calabria',
+    'IT|Cantagallo':            'Cantagalo',
+    'FR|Patrimonio':            'Patrimônio',
+    'FR|Marchiennes':           'Marchienne',
+    'FR|Vivario':               'Vivariu',
+    'FR|Tiffauges':             'Tifauges',
+    'FR|Saint-Yvi':             'Saint-Yvy',
+    'FR|Bassillac':             'Bassilac',
+    'DE|Freiburg':              'Freiburg im Breisgau',
+    'DE|Halle (Saale)':         'Halle an der Saale',
+    'DE|Sulzemoos':             'Sulzermoos',
+    'DE|Rotenburg an der Fulda': 'Rotemburgo do Fulda',
+    'GB|Sutton Coldfield':      'Royal Sutton Coldfield',
+    'NL|Witmarsum':             'Wytmarsum',
+    'IE|South Dublin':          'Condado de South Dublin',
+    'IE|Portlaoise':            'Port Laoise',
+    'RU|Velikiy Novgorod':      'Novgorod',            # é outra cidade
+    'RU|Makhachkala':           'Mahackala',
+    'RU|Bryansk':               'Brianski',
+    'MD|Bender':                'Tighina',
+    'MY|George Town':           'Penang',              # Penang é o estado
+    'BZ|Belize City':           'Belize',              # Belize é o país
+    'RW|Musanze':               'Ruhengeri',
+    'ZA|Kariega':               'Uitenhage',
+    'CI|Séguéla':               'Segu',
+    'PK|Bahawalnagar':          'Bahawalpur',          # é outra cidade
+    'LK|Sri Jayewardenepura Kotte': 'Kotte',
+    'CN|Tongshan':              'Xuzhou',
+    'CN|Lijiang':               'Cidade Antiga de Lijiang',
+    'JP|Ichinomiya':            'Owari-ichinomiya',
+    'JP|Honchō':                'Funabashi',
+    'JP|Kakogawachō-honmachi':  'Kakogawa',
+    'VN|Bà Ria':                'Thanh Pho Ba Ria',
+    'VN|Trà Vinh':              'Thanh pho Tra Vinh',
+    'VN|Đồng Xoài':             'Gjong Xoai',
+    'PH|Magugpo Poblacion':     'Tagum',
+    'MM|Pyay':                  'Prome',
+    'MM|Taungoo':               'Taungû',
+    'BB|Greenland':             'Groenlândia',         # é uma paróquia de Barbados
+    "GD|Saint George's":        'Saint George.s',
+    'HT|Jérémie':               'Jeremias',
+    'KG|Manas':                 'Jalal-Abad',          # é outra cidade
+    'CA|Greater Sudbury':       'Sudbury',
+    'NG|Benin City':            'Benim',               # Benim é o país vizinho
+    'PL|Wrocław':               'Breslávia',           # o nome alemão/antigo
+    'PL|Szczecin':              'Estetino',
+    'SD|Ad Dabbah':             'Al Dabbah',
+    'BS|Port Nelson':           'Porto Nelson',
+    'GE|Sokhumi':               'Sukhumi',
+    'GE|Mtskheta':              'Mtscheta',
+    'FR|Le Lardin-Saint-Lazare': 'Lardin-Saint-Lazare',  # tira o artigo, não traduz
+    'FR|Champlitte':            'Champlite',
+    # ── Grafia que PIORA: o sinal se perde ou vira duas letras ──────────────
+    'AT|Güssing':               'Guessing',
+    'AT|Schärding':             'Schaerding',
+    'CH|Vandœuvres':            'Vendoeuvres',
+    'DK|Åbybro':                'Aabybro',
+    'TM|Änew':                  'Aenew',
+    'CN|Xi’an':                 'Xian',
+    'GR|Kalýves':               'Kalives',
+    'GR|Pélla':                 'Pela',
+    'GR|Sitia':                 'Siteía',
+    'IL|Eilat':                 'Éilat',
+    'IL|Qiryat Shmona':         'Qiryat-Chemoná',
+    'AL|Laç':                   'Lach',
+    'ET|Jijiga':                'Djidjiga',
+    'UZ|Bukhara':               'Bucara',
+    'NA|Windhoek':              'Vinduque',
+    'CA|Vancouver':             'Vancôver',
+    'CA|Ottawa':                'Otava',
+    'CA|New Glasgow':           'Nova Glasgow',
+    'AU|Central Coast':         'Costa Central',
+    'AU|Sunshine Coast':        'Costa do Sunshine',   # traduziu metade
+    'NG|Awka':                  'Avka',
+    'IR|Shiraz':                'Xiraz',
+    'LK|Puttalam':              'Putalão',
+    'LK|Negombo':               'Negumbo',
+    'KE|Siakago':               'Siacago',
+    'KE|Mweiga':                'Mueiga',
+    'KE|Masalani':              'Massalani',
+    'NR|Baiti':                 'Baitsi',
+    'ML|Ménaka':                'Menaca',
+    'MR|Nouadhibou':            'Nouadibou',
+    # ── Espanha: a fonte troca de língua (castelhano ↔ catalão ↔ basco) ────
+    #
+    # As cidades espanholas têm exônimo português de uso corrente — Sevilha,
+    # Saragoça, Corunha, Valência, Múrcia, Palência, Tordesilhas — e é por isso
+    # que a Espanha entra pela fonte automática. O preço é este: para as
+    # cidades pequenas, o que a fonte chama de "português" é o nome na OUTRA
+    # língua oficial da região ("Elche" → "Elx", "Calp" → "Calpe") ou uma
+    # tradução ao pé da letra do nome próprio ("Tres Cantos" → "Três Cantos").
+    'ES|Bilbao':                'Bilbau',
+    'ES|Donostia / San Sebastián': 'São Sebastião',
+    'ES|Gasteiz / Vitoria':     'Vitória',
+    'ES|La Laguna':             'San Cristóbal de La Laguna',
+    'ES|Las Palmas de Gran Canaria': 'Las Palmas',
+    'ES|Elche':                 'Elx',
+    'ES|Calp':                  'Calpe',
+    'ES|Alcoy':                 'Alcoi',
+    'ES|Alicante':              'Alacante',
+    'ES|Crevillente':           'Crevillent',
+    'ES|Castelló de la Plana':  'Castellón de la Plana',
+    'ES|Peníscola':             'Penhíscola',
+    'ES|Tres Cantos':           'Três Cantos',
+    'ES|Ciudad Rodrigo':        'Cidade Rodrigo',
+    'ES|Benquerencia':          'Bona Querencia',
+    'ES|Alcañices':             'Alcanizes',
+    'ES|Aldeadávila de la Ribera': 'Aldeiadávila da Ribera',
+    'ES|Villarino de los Aires': 'Villarino dos Ares',
+    'ES|Santa Eulària des Riu': 'Santa Eulalia del Río',
+    "ES|Caldes d'Estrac":       'Caldas de Estrach',
+    'ES|Sant Pere de Ribes':    'San Pedro de Ribas',
+    "ES|Santa Cristina d'Aro":  'Santa Cristina de Aro',
+    'ES|Markina-Xemein':        'Marquina-Jeméin',
+    'ES|Vallehermosa':          'Vallehermoso',
+    'ES|Valencia de Alcántara': 'Valência de Alcântara',
+    'ES|Molina de Aragón':      'Molina de Aragão',
+    'ES|Laujar de Andarax':     'Láujar de Andarax',
+    # ── "State" que é parte do nome, não a palavra "estado" ────────────────
+    'ZA|Free State':            ('Estado Livre', 'Free'),
+}
+
+#: A soma das três tabelas de recusa — é ela que o gerador consulta.
+BLOQUEIOS = {**BLOQUEIOS, **EXONIMOS_FORA_DE_USO, **RUIDO_DA_FONTE}
+
+#: NOMES ESCRITOS À MÃO — estes valem mais do que qualquer fonte.
+#:
+#: A chave é o nome ATUAL no catálogo. Serve para dois casos: o nome que a fonte
+#: dá em português de Portugal e tem forma brasileira ("Salónica" →
+#: "Tessalônica"), e o destino conhecido que a fonte não alcança.
+TROCAS = {
+    # ── o que a fonte escreve em português de Portugal ──────────────────────
+    'GR|Thessaloníki':  'Tessalônica',    # a fonte diz "Salónica"
+    'DK|Copenhagen':    'Copenhague',     # a fonte diz "Copenhaga"
+    'FI|Helsinki':      'Helsinque',      # a fonte diz "Helsínquia"
+    'NL|Rotterdam':     'Roterdã',        # a fonte diz "Roterdão"
+    'IT|Genoa':         'Gênova',         # a fonte diz "Génova"
+    'KH|Phnom Penh':    'Pnom Penh',      # a fonte diz "Pnom Pene"
+    'US|New York City': 'Nova York',      # a fonte diz "Nova Iorque"
+    'US|New York':      'Nova York',      # o estado
+    'US|New Jersey':    'Nova Jersey',    # a fonte diz "Nova Jérsei"
+    'US|New Orleans':   'Nova Orleans',   # a fonte diz "Nova Orleães"
+    'ES|Galicia':       'Galícia',        # "Galiza" é de Portugal
+    # ── o que a fonte erra ──────────────────────────────────────────────────
+    'AT|Vienna':        'Viena',          # a fonte diz "Viana", que é outra cidade
+    'EG|Giza Governorate': 'Gizé',        # a fonte diz "Guizé"
+    'MD|Chișinău Municipality': 'Chișinău',   # a fonte perde os sinais
+    'ES|Cadiz':         'Cádiz',          # falta o acento; "Cádis" é de Portugal
+    # ── o que a exclusão por país deixaria de fora ──────────────────────────
+    # Estes países não entram pela fonte automática (ver
+    # `PAISES_SO_CURADOS` no gerador), e é aqui que o nome em português deles
+    # é escrito, um por um.
+    'PT|Lisbon':        'Lisboa',
+    'US|Philadelphia':  'Filadélfia',
+    'IN|Kolkata':       'Calcutá',
+    'IN|New Delhi':     'Nova Delhi',
+    'MX|Mexico City':   'Cidade do México',
+    'UY|Montevideo':    'Montevidéu',
+    'UY|Colonia del Sacramento': 'Colônia do Sacramento',
+    'GT|Guatemala City': 'Cidade da Guatemala',
+    'PA|Panama City':   'Cidade do Panamá',
+    'CL|Santiago':      'Santiago do Chile',
+    # ── destino conhecido que o corte de população deixaria de fora ─────────
+    'CH|Luzern':        'Lucerna',
+    'ES|Madrid':        'Madri',
+    # ── estados que nem a fonte nem a regra da embalagem alcançam ──────────
+    'BE|Brussels-Capital Region': 'Região de Bruxelas-Capital',
+    'BE|East Flanders': 'Flandres Oriental',
+    'BE|West Flanders': 'Flandres Ocidental',
+    'CA|Ontario':       'Ontário',
+    'CA|British Columbia': 'Colúmbia Britânica',
+    'CA|Nova Scotia':   'Nova Escócia',
+    'CA|Newfoundland and Labrador': 'Terra Nova e Labrador',
+    'CA|Prince Edward Island': 'Ilha do Príncipe Eduardo',
+    'CA|Northwest Territories': 'Territórios do Noroeste',
+    'AU|New South Wales': 'Nova Gales do Sul',
+    'AU|Western Australia': 'Austrália Ocidental',
+    'AU|South Australia': 'Austrália Meridional',
+    'AU|Northern Territory': 'Território do Norte',
+    'AU|Tasmania':      'Tasmânia',
+    'NZ|North Island':  'Ilha do Norte',
+    'NZ|South Island':  'Ilha do Sul',
+    'ZA|Free State':    'Estado Livre do Orange',
+    'AR|Autonomous City Of Buenos Aires': 'Cidade de Buenos Aires',
+    'AR|Buenos Aires Province': 'Buenos Aires',
+    'CL|Magellan and the Chilean Antarctic Region': 'Magalhães e Antártica Chilena',
+    'CN|Guangxi Zhuang Autonomous Region': 'Guangxi',
+    'CN|Ningxia Hui Autonomous Region': 'Ningxia',
+    'KR|North Gyeongsang Province': 'Gyeongsang do Norte',
+    'KR|South Gyeongsang Province': 'Gyeongsang do Sul',
+    'KR|North Jeolla Province': 'Jeolla do Norte',
+    'KR|South Jeolla Province': 'Jeolla do Sul',
+    'KR|South Chungcheong Province': 'Chungcheong do Sul',
+    'UY|Montevideo Department': 'Montevidéu',   # a fonte diz "Department de Montevidéu"
+    'BG|Sofia City Province': 'Cidade de Sófia',
+    'SI|Ig Municipality': 'Ig',
+    'ZA|KwaZulu-Natal': 'KwaZulu-Natal',
+}

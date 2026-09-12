@@ -152,6 +152,10 @@ class ConfigPlaceName(models.Model):
         ('manual', 'Escrito à mão'),
         ('geonames', 'GeoNames'),
         ('paises', 'Catálogo de países'),
+        # O nome que o lugar TINHA antes de o catálogo passar para português
+        # (ver `config_api/nomesEmPortugues.py`): "Brussels" continua achando
+        # Bruxelas, e é por esta linha que se sabe como o lugar se chamava.
+        ('renomeacao', 'Nome anterior do lugar'),
     ]
 
     country = models.ForeignKey('ConfigCountry', null=True, blank=True, on_delete=models.CASCADE,
