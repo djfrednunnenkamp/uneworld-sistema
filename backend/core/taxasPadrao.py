@@ -28,14 +28,20 @@ def taxas_do_roteiro(modalidade, origem):
 def custo_da_taxa(taxa, itinerary, ordem=0):
     """Os campos do item de custo que esta taxa vira no roteiro.
 
-    `included_in_price=True`: a taxa padrão é custo que ENTRA no preço de venda
-    (a "Taxa" por fora do preço é outra coisa na aba Valores — `is_fee` —, e não
-    é o que este cadastro faz).
+    `is_fee` decide EM QUE ABA ela cai e como ela é cobrada: ligado (o padrão),
+    o custo vai para a aba **Taxas** e fica fora do preço net, virando valor
+    separado na coluna Taxas da acomodação — taxa é isso, cobrada à parte.
+    Desligado, é um custo comum dentro do preço, na aba do custo.
+
+    `fee_capacities` vazio = vale para todas as acomodações; escolher capacidade
+    é decisão de dentro do roteiro, que ainda não tem acomodação nenhuma.
     """
     return dict(
         itinerary=itinerary,
         description=(taxa.name or '').strip(),
-        category=(taxa.category or '').strip() or 'Outros',
+        category=(taxa.category or '').strip() or 'Taxas',
+        is_fee=bool(taxa.is_fee),
+        fee_capacities=[],
         supplier=(taxa.supplier or '').strip(),
         cost_type=taxa.cost_type,
         # 'Por pessoa' não se divide; só o custo DO GRUPO tem rateio.
@@ -43,6 +49,8 @@ def custo_da_taxa(taxa, itinerary, ordem=0):
         currency=(taxa.currency or '').strip(),
         unit_value=taxa.unit_value,
         notes=(taxa.notes or ''),
+        # Vale para o custo comum; a taxa à parte já é excluída do net pelo
+        # `is_fee` (itineraries/pricing.py).
         included_in_price=True,
         is_active=True,
         order=ordem,

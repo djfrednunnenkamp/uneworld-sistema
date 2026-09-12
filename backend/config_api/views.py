@@ -1756,7 +1756,7 @@ class PaymentPlanViewSet(viewsets.ModelViewSet):
 class ItineraryFeeSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigItineraryFee
-        fields = ['id', 'name', 'category', 'supplier', 'cost_type', 'rateio_rule',
+        fields = ['id', 'name', 'is_fee', 'category', 'supplier', 'cost_type', 'rateio_rule',
                   'currency', 'unit_value', 'notes', 'is_active', 'order',
                   'product_kinds', 'product_origins']
 

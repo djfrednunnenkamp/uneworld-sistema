@@ -63,19 +63,30 @@ class TaxaPadraoNoRoteiroTest(APITestCase):
         self.assertEqual(self._custos(it), [])
 
     # ── como o custo nasce ──
-    def test_o_custo_entra_no_preco_e_nao_e_taxa_por_fora(self):
+    def test_a_taxa_cai_na_ABA_TAXAS_e_e_cobrada_a_parte(self):
+        """O padrão: taxa é taxa — vai para a aba Taxas (`is_fee`), fica fora do
+        preço net e vira valor separado na coluna Taxas da acomodação. Nascendo
+        como custo comum, ela caía na aba Terrestre, que não é o lugar dela."""
         self._taxa('ZZ Emissão', unit_value=Decimal('120.50'), currency='USD', cost_type='group',
                    rateio_rule='base', supplier='ZZ Fornecedor')
         it = self._criar_roteiro()
         c = it.cost_items.get()
-        self.assertTrue(c.included_in_price, 'a taxa padrão é custo que entra no preço de venda')
-        self.assertFalse(c.is_fee, 'não é a "Taxa" por fora do preço da aba Valores')
+        self.assertTrue(c.is_fee, 'a taxa padrão nasce na aba Taxas')
+        self.assertEqual(c.fee_capacities, [], 'vale para todas as acomodações até alguém escolher no roteiro')
         self.assertEqual((c.unit_value, c.currency, c.cost_type, c.rateio_rule, c.supplier),
                          (Decimal('120.500000'), 'USD', 'group', 'base', 'ZZ Fornecedor'))
         self.assertEqual(c.category, 'Taxas')
         self.assertTrue(c.is_active)
         # Nada de escopo: o roteiro novo não tem saída, acomodação nem cabine.
         self.assertEqual((c.flight_departure_id, c.accommodation_type_id, c.ship_cabin_id), (None, None, None))
+
+    def test_quem_quiser_dentro_do_preco_desliga_a_chave(self):
+        self._taxa('ZZ Dentro do preço', is_fee=False, category='Seguro')
+        it = self._criar_roteiro()
+        c = it.cost_items.get()
+        self.assertFalse(c.is_fee, 'desligada, ela é um custo comum')
+        self.assertTrue(c.included_in_price, 'e entra no preço de venda')
+        self.assertEqual(c.category, 'Seguro')
 
     def test_por_pessoa_nao_rateia(self):
         """'Por pessoa' já é por passageiro — rateio é coisa de custo do grupo."""

@@ -1325,7 +1325,13 @@ class ConfigItineraryFee(models.Model):
     RATEIO_CHOICES = [('base', 'Quantidade-base'), ('none', 'Sem divisão')]
 
     name         = models.CharField('Nome da taxa', max_length=200)
-    category     = models.CharField('Categoria', max_length=60, blank=True, default='Outros')
+    # ONDE ELA ENTRA NO ROTEIRO. Taxa é cobrada À PARTE: vai para a aba Taxas da
+    # aba Valores (`ItineraryCostItem.is_fee`), fica fora do preço net e vira
+    # valor separado na coluna Taxas da acomodação — é assim que a operadora
+    # vende (preço + taxas) e é o padrão daqui. Desligado, a mesma linha vira um
+    # custo comum, dentro do preço, na aba do custo.
+    is_fee       = models.BooleanField('Cobrada à parte (aba Taxas)', default=True)
+    category     = models.CharField('Categoria', max_length=60, blank=True, default='Taxas')
     supplier     = models.CharField('Fornecedor', max_length=160, blank=True, default='')
     cost_type    = models.CharField('Tipo de custo', max_length=12, choices=COST_TYPE_CHOICES, default='per_person')
     rateio_rule  = models.CharField('Regra de rateio', max_length=14, choices=RATEIO_CHOICES, default='base')
