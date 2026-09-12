@@ -83,6 +83,30 @@ class Command(BaseCommand):
                        help='Para depois de N cidades novas (para experimentar).')
         p.add_argument('--planeta', action='store_true',
                        help='O arquivo completo, país a país (o jeito de trazer o mundo inteiro).')
+        p.add_argument('--painel', action='store_true',
+                       help='Publica o andamento na barra lateral do sistema (usado pelo preparo).')
+
+    def _barra(self):
+        """A régua fina do planeta na barra da lateral.
+
+        A etapa leva HORAS e não nasce de um clique — ela roda no
+        `entrypoint.sh` quando o sistema sobe. Sem isto, quem abre o sistema no
+        meio não tem como saber que as cidades do mundo estão entrando; com
+        isto, vê a mesma barra de qualquer importação, andando país a país.
+
+        O trabalho é o mesmo do preparo, então o id é o dele: duas barras para
+        um trabalho só seria pior que nenhuma.
+        """
+        from .preparar_catalogo_de_lugares import Command as Preparo
+
+        def progresso(feito, total):
+            try:
+                from dashboard.jobs import publicar_progresso
+                publicar_progresso(Preparo.JOB_ID, 'catalogo_lugares',
+                                   'As cidades do mundo inteiro', feito, total)
+            except Exception:      # noqa: BLE001 — barra é conforto, não função
+                pass
+        return progresso
 
     # ── infra ────────────────────────────────────────────────────────────────
     def _baixar(self, url, binario=False, tentativas=4):
@@ -344,7 +368,8 @@ class Command(BaseCommand):
         conferir = o['conferir']
         if o['planeta'] and not conferir:
             antes = ConfigCity.objects.count()
-            novas, pulou = self.importar_planeta(so, o['criar_estados'])
+            novas, pulou = self.importar_planeta(so, o['criar_estados'],
+                                                 progresso=self._barra() if o['painel'] else None)
             self.stdout.write(self.style.SUCCESS(
                 f'  {novas} cidades novas ({pulou} puladas por estado) — '
                 f'catálogo de {antes} para {ConfigCity.objects.count()}.'))

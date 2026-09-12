@@ -7,7 +7,8 @@ convidando a ser apertado de novo, e obriga alguém a lembrar de apertá-lo no
 servidor novo. Os botões saíram; este comando é o que ficou no lugar deles, e o
 `entrypoint.sh` o chama a cada subida.
 
-    python manage.py preparar_catalogo_de_lugares --conferir   # só diz o que faria
+    python manage.py preparar_catalogo_de_lugares --status     # como está o catálogo
+    python manage.py preparar_catalogo_de_lugares --conferir   # o que ele faria
     python manage.py preparar_catalogo_de_lugares
 
 O QUE FAZ ELE RODAR UMA VEZ SÓ NÃO É UMA MARCA, É O PRÓPRIO CATÁLOGO.
@@ -34,6 +35,20 @@ AS ETAPAS, na ordem em que precisam acontecer
   4. **o português** — o nome principal em pt-BR, pelo mapa versionado. É a
      única etapa que não depende de internet, e a única que MUDA nome: as três
      de cima só inserem.
+
+COMO SE ACOMPANHA O ANDAMENTO
+
+Não há botão, mas há três janelas para o mesmo trabalho:
+
+  · **a barra da lateral**, como em qualquer importação do sistema. Ele publica
+    o progresso no mesmo canal dos outros trabalhos
+    (`dashboard.jobs.publicar_progresso`), e em produção isso atravessa
+    processos porque o canal é o Redis. A etapa do planeta manda a régua fina
+    (país a país); as outras, a etapa em que está.
+  · **`--status`**, que diz o tamanho do catálogo e o que ainda falta, sem
+    baixar nada.
+  · **o log do container** (`docker logs`), onde cada país do planeta sai numa
+    linha `[37/249] BR: +12345`.
 
 O QUE ELE NÃO PODE FAZER, NUNCA
 
@@ -77,6 +92,8 @@ class Command(BaseCommand):
     help = 'Enche o catálogo de lugares (cidades, nomes alternativos) e o põe em português. Roda sozinho no deploy.'
 
     def add_arguments(self, p):
+        p.add_argument('--status', action='store_true',
+                       help='Diz como está o catálogo e o que ainda falta. Não baixa nada.')
         p.add_argument('--conferir', action='store_true',
                        help='Só diz o que faria, sem baixar nem gravar nada.')
         p.add_argument('--sem-planeta', action='store_true',
@@ -87,7 +104,7 @@ class Command(BaseCommand):
     def handle(self, *a, **o):
         from config_api.models import ConfigCity, ConfigCountry, ConfigPlaceName
 
-        conferir = o['conferir']
+        conferir = o['conferir'] or o['status']
         sem_planeta = o['sem_planeta'] or os.environ.get('PREPARAR_CATALOGO_SEM_PLANETA') == '1'
         forcar = o['forcar']
 
@@ -112,6 +129,22 @@ class Command(BaseCommand):
         # internet e é o que põe em português o que as etapas de cima trouxeram.
         etapas.append(('os nomes em português', self._portugues))
 
+        if o['status']:
+            # O retrato do catálogo: o que já está lá e o que ainda falta. É a
+            # resposta à pergunta "como sei se o planeta já entrou?".
+            pendentes = [nome for nome, _ in etapas if nome != 'os nomes em português']
+            self.stdout.write(f"  planeta: {'ENTROU' if cidades >= PISO_DO_PLANETA else 'FALTA'} "
+                              f'({cidades} cidades; o mundo inteiro passa de {PISO_DO_PLANETA})')
+            self.stdout.write(f"  outros nomes: {'ENTRARAM' if nomes >= PISO_DOS_NOMES else 'FALTAM'} "
+                              f'({nomes})')
+            self.stdout.write(f"  países: {'ok' if paises >= PISO_DOS_PAISES else 'FALTAM'} ({paises})")
+            self.stdout.write(f'  países sem cidade nenhuma: {len(vazios)}'
+                              + (f" ({', '.join(vazios[:12])}…)" if vazios else ''))
+            self.stdout.write(self.style.SUCCESS('  nada pendente — o catálogo está completo.')
+                              if not pendentes else
+                              self.style.WARNING('  pendente: ' + ' · '.join(pendentes)))
+            return
+
         if conferir:
             self.stdout.write('  faria, nesta ordem:')
             for nome, _ in etapas:
@@ -120,8 +153,9 @@ class Command(BaseCommand):
                 self.stdout.write('    (o planeta foi pulado a pedido)')
             return
 
-        for nome, fazer in etapas:
+        for i, (nome, fazer) in enumerate(etapas):
             self.stdout.write(self.style.MIGRATE_HEADING(f'→ {nome}'))
+            self._na_barra(nome, i, len(etapas))
             try:
                 fazer()
             except Exception as e:      # noqa: BLE001 — nenhuma etapa pode derrubar as outras
@@ -132,9 +166,32 @@ class Command(BaseCommand):
                     f'  {nome}: {type(e).__name__}: {e}\n'
                     '  (segue para a próxima etapa; esta tenta de novo na próxima subida)'))
 
+        self._na_barra('pronto', len(etapas), len(etapas), status='done')
         self.stdout.write(self.style.SUCCESS(
             f'  pronto — {ConfigCity.objects.count()} cidades, '
             f'{ConfigPlaceName.objects.count()} outros nomes.'))
+
+    # ── a barra da lateral ───────────────────────────────────────────────────
+    #: Um id FIXO para o trabalho. Ele é um só, é do sistema e ninguém o dispara
+    #: duas vezes de propósito — um id novo a cada subida deixaria barras
+    #: fantasmas na tela de quem estivesse com o sistema aberto.
+    JOB_ID = 'preparo-do-catalogo'
+
+    def _na_barra(self, etapa, feito, total, status='running'):
+        """Põe o andamento na barra da lateral, como em qualquer importação.
+
+        O RÓTULO É CURTO de propósito: a barra corta o texto em uns 130 pixels,
+        e um prefixo comum a todas as etapas ("Catálogo de lugares — …") comia
+        justamente a parte que muda, que é a única informação ali.
+
+        Nunca derruba nada: sem Redis (desenvolvimento) ou sem canal, isto é um
+        silêncio, e o trabalho segue igual."""
+        try:
+            from dashboard.jobs import publicar_progresso
+            rotulo = etapa[:1].upper() + etapa[1:]
+            publicar_progresso(self.JOB_ID, 'catalogo_lugares', rotulo, feito, total, status)
+        except Exception:      # noqa: BLE001
+            pass
 
     # ── as perguntas ao banco ────────────────────────────────────────────────
     def _paises_sem_cidade(self, ConfigCountry, ConfigCity):
@@ -158,7 +215,8 @@ class Command(BaseCommand):
         call_command('importar_cidades_do_mundo', so=','.join(vazios), criar_estados=True)
 
     def _planeta(self):
-        call_command('importar_cidades_do_mundo', planeta=True, criar_estados=True)
+        # : esta é a etapa de HORAS, e é a que precisa de barra.
+        call_command('importar_cidades_do_mundo', planeta=True, criar_estados=True, painel=True)
 
     def _outros_nomes(self):
         call_command('importar_nomes_de_lugares', tudo=True)

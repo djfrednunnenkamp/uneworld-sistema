@@ -114,3 +114,72 @@ class PreparoDoCatalogoTest(TestCase):
              patch.object(preparo.Command, '_paises_sem_cidade', lambda self, a, b: []):
             chamadas, _ = self._rodar()
         self.assertEqual(chamadas, ['nomes_em_portugues'])
+
+
+class BarraDoPreparoTest(TestCase):
+    """A BARRA DA LATERAL é a única janela que sobrou para acompanhar.
+
+    Os botões saíram, então o trabalho não nasce mais de um clique — e, sem
+    barra, quem abre o sistema no meio das horas do planeta não tem como saber
+    que as cidades do mundo estão entrando. Em produção isso atravessa
+    processos porque o canal é o Redis.
+    """
+
+    def test_cada_etapa_aparece_na_barra_e_o_fim_tambem(self):
+        eventos = []
+
+        def anotar(job_id, kind, label, done, total, status='running', **e):
+            eventos.append((job_id, label, done, total, status))
+
+        with patch('dashboard.jobs.publicar_progresso', anotar), \
+             patch.object(preparo, 'call_command', lambda *a, **k: None):
+            call_command('preparar_catalogo_de_lugares', stdout=StringIO(), stderr=StringIO())
+
+        self.assertTrue(eventos, 'nada foi publicado na barra')
+        ids = {e[0] for e in eventos}
+        self.assertEqual(len(ids), 1, f'um trabalho só, um id só — vieram {ids}')
+        # O rótulo é curto e diz a ETAPA: a barra corta em ~130px, e um prefixo
+        # comum comeria justamente a parte que muda.
+        self.assertIn('Os países', [e[1] for e in eventos])
+        self.assertTrue(all(len(e[1]) < 40 for e in eventos), eventos)
+        self.assertEqual(eventos[-1][4], 'done', 'a barra ficaria girando para sempre')
+        # E o progresso anda: a primeira etapa em 0, a última no total.
+        self.assertEqual(eventos[0][2], 0)
+        self.assertEqual(eventos[-1][2], eventos[-1][3])
+
+    def test_a_barra_nunca_derruba_o_preparo(self):
+        """Sem Redis, sem canal, com o dashboard quebrado: o catálogo continua
+        sendo preenchido."""
+        def explodir(*a, **k):
+            raise RuntimeError('sem canal')
+
+        chamadas = []
+        with patch('dashboard.jobs.publicar_progresso', explodir), \
+             patch.object(preparo, 'call_command', lambda nome, *a, **k: chamadas.append(nome)):
+            call_command('preparar_catalogo_de_lugares', stdout=StringIO(), stderr=StringIO())
+        self.assertIn('nomes_em_portugues', chamadas)
+
+    def test_o_planeta_publica_a_regua_fina(self):
+        """A etapa de horas precisa de progresso país a país — a barra parada
+        por horas é indistinguível de barra travada."""
+        from unittest.mock import patch as p2
+
+        from .management.commands.importar_cidades_do_mundo import Command
+        eventos = []
+        cmd = Command()
+        with p2('dashboard.jobs.publicar_progresso',
+                lambda *a, **k: eventos.append(a)):
+            cmd._barra()(370, 1000)
+        self.assertEqual(len(eventos), 1)
+        self.assertEqual(eventos[0][0], preparo.Command.JOB_ID, 'a barra do planeta é a mesma do preparo')
+        self.assertEqual(eventos[0][2], 'As cidades do mundo inteiro')
+
+    def test_status_nao_baixa_nada_e_diz_o_que_falta(self):
+        saida = StringIO()
+        chamadas = []
+        with patch.object(preparo, 'call_command', lambda nome, *a, **k: chamadas.append(nome)):
+            call_command('preparar_catalogo_de_lugares', status=True, stdout=saida, stderr=saida)
+        self.assertEqual(chamadas, [], '--status não pode baixar nem gravar nada')
+        texto = saida.getvalue()
+        self.assertIn('planeta: FALTA', texto)
+        self.assertIn('pendente:', texto)
