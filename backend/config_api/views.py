@@ -2144,12 +2144,61 @@ def importar_catalogo_de_lugares(request):
 
 
 class PlaceNameSerializer(serializers.ModelSerializer):
-    """UM NOME A MAIS de um país, estado ou cidade."""
+    """UM NOME A MAIS de um país, estado ou cidade.
+
+    A VALIDAÇÃO ESTÁ AQUI PORQUE O BANCO NÃO PODE SER A PRIMEIRA A RECUSAR.
+
+    O que protege esta tabela são uma restrição de unicidade por lugar
+    (`nome_unico_por_cidade` e as irmãs) e uma de "exatamente um dono"
+    (`nome_de_lugar_tem_um_dono`). Nenhuma das duas é declarada em
+    `unique_together`, então o DRF não monta validador para elas sozinho: o
+    nome repetido descia até o banco e voltava como **erro 500**.
+
+    E repetir nome é o erro mais comum de quem usa esta tela — mais ainda desde
+    que o catálogo passou para português, porque o nome ANTIGO do lugar já está
+    na lista ("Brussels" em Bruxelas), e é justamente o nome que a pessoa
+    conhece e tenta escrever. A tela distingue os dois casos: 400 ela explica
+    ("já está na lista"), 500 ela só diz que não deu.
+    """
     class Meta:
         from .models import ConfigPlaceName
         model = ConfigPlaceName
         fields = ['id', 'name', 'idioma', 'fonte', 'country', 'state', 'city']
         read_only_fields = ['fonte']
+
+    def validate(self, dados):
+        from .models import ConfigPlaceName
+        from .nomesDeLugar import serve_como_nome
+        from .textsearch import normalize_text
+
+        atual = self.instance
+        donos = {c: dados.get(c, getattr(atual, c, None) if atual else None)
+                 for c in ('country', 'state', 'city')}
+        cheios = [c for c, v in donos.items() if v]
+        if len(cheios) != 1:
+            raise serializers.ValidationError(
+                {'name': 'Diga de QUAL lugar é este nome — de um país, de um estado ou de '
+                         'uma cidade, e de um só.'})
+        campo = cheios[0]
+        dono = donos[campo]
+        # `serve_como_nome` é a mesma régua da importação: recusa o vazio, o
+        # grande demais, o que não tem letra nenhuma e o que é igual ao nome
+        # principal — este último porque a busca já o encontra, e a linha não
+        # mudaria nada.
+        limpo = serve_como_nome(dados.get('name'), getattr(dono, 'name', ''))
+        if not limpo:
+            raise serializers.ValidationError(
+                {'name': f'"{dados.get("name")}" não serve como outro nome: ou está vazio, ou é '
+                         f'longo demais, ou é igual ao nome principal do lugar.'})
+        dados['name'] = limpo
+        repetido = ConfigPlaceName.objects.filter(name_ascii=normalize_text(limpo),
+                                                  **{campo: dono})
+        if atual is not None:
+            repetido = repetido.exclude(id=atual.id)
+        if repetido.exists():
+            raise serializers.ValidationError(
+                {'name': f'"{limpo}" já está na lista deste lugar.'})
+        return dados
 
 
 class PlaceNameViewSet(viewsets.ModelViewSet):

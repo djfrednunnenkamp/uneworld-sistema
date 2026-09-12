@@ -40,6 +40,7 @@ ser **pulada** — a não ser com `--criar-estados`, que o cria. Preferir pular 
 deliberado: cidade pendurada no estado errado é pior que cidade faltando,
 porque ninguém percebe.
 """
+import collections
 import io
 import zipfile
 
@@ -48,6 +49,7 @@ from django.db import transaction
 
 from config_api.models import ConfigCity, ConfigCountry, ConfigState
 from config_api.nomesDeLugar import casar_estado
+from config_api.nomesEmPortugues import em_portugues_na_criacao, mapa_para_quem_importa
 from config_api.textsearch import normalize_text
 
 GEONAMES = 'https://download.geonames.org/export/dump'
@@ -82,13 +84,32 @@ class Command(BaseCommand):
                        help='O arquivo completo, país a país (o jeito de trazer o mundo inteiro).')
 
     # ── infra ────────────────────────────────────────────────────────────────
-    def _baixar(self, url, binario=False):
+    def _baixar(self, url, binario=False, tentativas=4):
+        """Baixa, e TENTA DE NOVO quando a rede tropeça.
+
+        O GeoNames recusa conexão de vez em quando, e a importação leva
+        minutos: perder tudo por um tropeço de um segundo no meio do caminho é
+        o tipo de falha que faz alguém desistir de rodar o comando. Quatro
+        tentativas, esperando um pouco mais a cada vez.
+        """
+        import time
+
         import requests
         self.stdout.write(f'  baixando {url.split("/")[-1]}…')
-        r = requests.get(url, timeout=600, stream=binario,
-                         headers={'User-Agent': 'UneWorld/1.0 (catalogo de lugares)'})
-        r.raise_for_status()
-        return r.content if binario else r.text
+        for tentativa in range(1, tentativas + 1):
+            try:
+                r = requests.get(url, timeout=600, stream=binario,
+                                 headers={'User-Agent': 'UneWorld/1.0 (catalogo de lugares)'})
+                r.raise_for_status()
+                return r.content if binario else r.text
+            except requests.RequestException as e:
+                if tentativa == tentativas:
+                    raise
+                espera = 5 * tentativa
+                self.stdout.write(self.style.WARNING(
+                    f'  {type(e).__name__} — tentando de novo em {espera}s '
+                    f'({tentativa}/{tentativas - 1})'))
+                time.sleep(espera)
 
     def _linhas(self, fonte):
         """As linhas do arquivo do GeoNames, uma lista de colunas por vez.
@@ -113,12 +134,22 @@ class Command(BaseCommand):
             os.unlink(caminho)
 
     def _mapa_de_divisoes(self):
-        """'BR.27' → 'sao paulo'."""
+        """'BR.27' → 'sao paulo'. E guarda 'São Paulo' em `_divisoes_cruas`.
+
+        São dois usos e eles pedem formas diferentes, de um download só. Para
+        CASAR o estado do GeoNames com o do catálogo vale o normalizado, que é
+        como `casar_estado` compara. Para CRIAR o estado vale o nome como ele é
+        escrito — sem isto, `--criar-estados` deixava no cadastro estados
+        chamados "prague" e "south moravian region", em minúsculas e sem
+        acento, que é a forma de comparar e não a de mostrar a alguém.
+        """
         mapa = {}
+        self._divisoes_cruas = {}
         for linha in self._baixar(f'{GEONAMES}/admin1CodesASCII.txt').splitlines():
             cols = linha.split('\t')
             if len(cols) >= 3:
                 mapa[cols[0]] = normalize_text(cols[2] or cols[1])
+                self._divisoes_cruas[cols[0]] = cols[1] or cols[2]
         return mapa
 
     # ── o planeta, país a país ───────────────────────────────────────────────
@@ -217,7 +248,11 @@ class Command(BaseCommand):
                         or (chave_estado, normalize_text(ascii_)) in existentes):
                     continue
                 existentes.add((chave_estado, normalize_text(nome)))
-                cidade = ConfigCity(state=estado, name=nome.strip()[:150])
+                # NASCE EM PORTUGUÊS quando o mapa conhece a cidade: o catálogo
+                # já está em português, e cidade nova em inglês seria um remendo
+                # visível (ver `nomesEmPortugues.mapa_para_quem_importa`).
+                cidade = ConfigCity(state=estado, name=em_portugues_na_criacao(
+                    self._pt_cidades, sigla, nome.strip(), estado.name)[:150])
                 cidade.name_ascii = normalize_text(cidade.name)
                 try:
                     cidade.latitude, cidade.longitude = float(lat), float(lon)
@@ -239,6 +274,13 @@ class Command(BaseCommand):
 
     # ── o trabalho ───────────────────────────────────────────────────────────
     def handle(self, *a, **o):
+        # O mapa de nomes em português, lido UMA vez (ver
+        # `nomesEmPortugues.mapa_para_quem_importa`): é o que faz a cidade nova
+        # nascer "Praga" em vez de "Prague" num catálogo já em português.
+        self._pt_estados, self._pt_cidades = mapa_para_quem_importa()
+        # O nome CRU da divisão sai do mesmo download do mapa de divisões (ver
+        # `_mapa_de_divisoes`): o normalizado serve para casar, o cru para criar.
+        self._divisoes_cruas = {}
         so = tuple(s.strip().upper() for s in (o['so'] or '').split(',') if s.strip())
         fonte = o['fonte']
         conferir = o['conferir']
@@ -282,6 +324,14 @@ class Command(BaseCommand):
         for pais, estado, nome in de_quem.iterator(chunk_size=10000):
             existentes.add(((pais or '').upper(), estado or '', nome))
 
+        # Quantos estados DE VERDADE cada país tem. O `do_pais` acima também
+        # guarda os apelidos dos estados, então contar por ele daria número
+        # inflado — e é este número que decide o caso do território de divisão
+        # única (ver abaixo).
+        estados_reais = collections.Counter(
+            (sigla or '').upper() for sigla in
+            ConfigState.objects.values_list('country__code', flat=True))
+
         antes = ConfigCity.objects.count()
         novas = sem_estado = ja_tinha = 0
         por_pais = {}
@@ -303,6 +353,22 @@ class Command(BaseCommand):
                 continue
             do_pais = estados.get(sigla) or {}
             nome_do_estado = divisoes.get(f'{sigla}.{div}', '')
+            # TERRITÓRIO DE DIVISÃO ÚNICA: o estado se chama como o país.
+            #
+            # Aruba, Curaçao, Gibraltar, Ilhas Cayman, Vaticano, Turks e
+            # Caicos, Ilhas Virgens Britânicas, Sint Maarten, Malvinas, Niue —
+            # nesses o GeoNames marca a divisão como '00' (ou deixa em branco)
+            # e o `admin1CodesASCII` não lhe dá nome nenhum. Sem nome de
+            # divisão, toda cidade deles era pulada — para sempre, por mais
+            # vezes que alguém rodasse a importação. Era por isso que 64 países
+            # do catálogo não tinham cidade nenhuma.
+            #
+            # A condição é estreita de propósito: vale só onde o país tem no
+            # máximo UM estado. No Brasil, uma linha com divisão desconhecida
+            # continua sendo pulada — criar um estado "Brasil" ao lado dos 27
+            # seria estrago pior que a cidade faltando.
+            if not nome_do_estado and estados_reais[sigla] <= 1:
+                nome_do_estado = paises[sigla].name
             estado = casar_estado(nome_do_estado, do_pais)
             if not estado:
                 if not (o['criar_estados'] and nome_do_estado):
@@ -311,9 +377,16 @@ class Command(BaseCommand):
                 if conferir:
                     sem_estado += 1
                     continue
-                estado = ConfigState.objects.create(country=paises[sigla], name=(cols[10] or '').strip() or nome_do_estado)
+                # O NOME da divisão, nunca o CÓDIGO dela. `cols[10]` é '88',
+                # 'HEA', '00' — e era ele que virava o nome do estado, deixando
+                # no cadastro estados chamados "88" e "HEA".
+                bruto = self._divisoes_cruas.get(f'{sigla}.{div}') or nome_do_estado
+                estado = ConfigState.objects.create(
+                    country=paises[sigla],
+                    name=em_portugues_na_criacao(self._pt_estados, sigla, bruto)[:100])
                 do_pais[normalize_text(estado.name)] = estado
                 estados.setdefault(sigla, do_pais)
+                estados_reais[sigla] += 1
 
             # O estado pode ter vindo do mapa de apelidos (só com o id): buscar
             # o nome dele agora, uma vez, é o que fecha a chave de comparação.
@@ -329,7 +402,8 @@ class Command(BaseCommand):
             novas += 1
             por_pais[sigla] = por_pais.get(sigla, 0) + 1
             if not conferir:
-                cidade = ConfigCity(state=estado, name=nome.strip()[:150])
+                cidade = ConfigCity(state=estado, name=em_portugues_na_criacao(
+                    self._pt_cidades, sigla, nome.strip(), estado.name)[:150])
                 cidade.name_ascii = normalize_text(cidade.name)
                 # A coordenada vem de graça na mesma linha, e é ela que põe a
                 # cidade no mapa do roteiro sem precisar perguntar a ninguém. A

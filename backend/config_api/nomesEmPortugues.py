@@ -42,6 +42,8 @@ O QUE FAZ O PASSO SER REPETÍVEL E REVERSÍVEL
 import json
 from pathlib import Path
 
+from django.db import IntegrityError, transaction
+
 from .textsearch import normalize_text
 
 #: O mapa de renomeação, versionado no repositório. Gerado por
@@ -84,6 +86,47 @@ def carregar_mapa(caminho=None):
         return {n: [] for n in NIVEIS}
     dados = json.loads(caminho.read_text(encoding='utf-8'))
     return {n: list(dados.get(n) or []) for n in NIVEIS}
+
+
+def mapa_para_quem_importa(caminho=None):
+    """O mapa em forma de consulta rápida, para a IMPORTAÇÃO usar na criação.
+
+    Cidade criada DEPOIS da renomeação nasceria em inglês: a importação do
+    GeoNames grava o nome da fonte, e o mapa já foi aplicado. Foi o caso de
+    Praga — o catálogo não tinha cidade nenhuma na República Tcheca, e
+    completá-lo traria "Prague" para um cadastro onde tudo o mais já está em
+    português. Consultando o mapa na hora de criar, ela nasce "Praga".
+
+    Devolve (estados, cidades), cada um um dicionário de chaves para o nome
+    novo. A cidade é procurada de duas formas:
+
+      · (país, estado, nome) — a forma exata do mapa;
+      · (país, nome) — porque o `estado` do mapa é o nome que o estado tinha
+        ANTES de ele próprio ser renomeado, e no servidor ele já mudou. Esta
+        segunda forma só entra quando não é ambígua: nome de cidade que aparece
+        em dois estados do mesmo país com nomes novos diferentes fica de fora,
+        porque aí o atalho escolheria por sorteio.
+    """
+    mapa = carregar_mapa(caminho)
+    estados = {((x.get('sigla') or '').upper(), normalize_text(x['de'])): x['para']
+               for x in mapa['estados']}
+    exato, por_nome = {}, {}
+    for x in mapa['cidades']:
+        sigla = (x.get('sigla') or '').upper()
+        exato[(sigla, normalize_text(x.get('estado') or ''), normalize_text(x['de']))] = x['para']
+        por_nome.setdefault((sigla, normalize_text(x['de'])), set()).add(x['para'])
+    for chave, nomes in por_nome.items():
+        if len(nomes) == 1:
+            exato[chave] = next(iter(nomes))
+    return estados, exato
+
+
+def em_portugues_na_criacao(tabela, sigla, nome, estado=''):
+    """O nome com que o lugar deve NASCER: o do mapa, ou o que veio da fonte."""
+    sigla = (sigla or '').upper()
+    return (tabela.get((sigla, normalize_text(estado), normalize_text(nome)))
+            or tabela.get((sigla, normalize_text(nome)))
+            or nome)
 
 
 # ── achar o lugar ────────────────────────────────────────────────────────────
@@ -141,14 +184,35 @@ def _escopo_do_irmao(nivel, lugar):
 
 
 # ── guardar o nome antigo ────────────────────────────────────────────────────
-def guardar_apelido(modelos, nivel, lugar, nome_antigo):
+def guardar_apelido(modelos, nivel, lugar, nome_antigo, desfazendo=False):
     """O nome antigo passa a ser apelido do lugar. Devolve True se gravou algo.
 
     Duas frentes, porque há duas buscas — ver o cabeçalho deste arquivo.
+
+    `desfazendo=True` é a volta, e ali o "nome antigo" é o nome em PORTUGUÊS
+    (o lugar acabou de deixar de se chamar assim). Ele continua valendo como
+    apelido — quem digita "Bruxelas" tem de achar Brussels —, mas não é "o nome
+    anterior à renomeação": marcá-lo assim faria a marca de "este catálogo está
+    renomeado" sobreviver ao desfazer, e é essa marca que impede o mapa de ser
+    gerado de um catálogo já renomeado (ver
+    `gerar_nomes_em_portugues._catalogo_esta_original`).
     """
     Nome = modelos.get('nome_de_lugar')
     gravou = False
     campo = {'paises': 'country_id', 'estados': 'state_id', 'cidades': 'city_id'}[nivel]
+    marca = 'manual' if desfazendo else 'renomeacao'
+    # APELIDO IGUAL AO NOME PRINCIPAL NÃO SERVE PARA NADA: a busca já acha pelo
+    # principal, e na tela de "outros nomes" ele aparece como uma linha
+    # repetida, sem origem, que ninguém sabe de onde veio. Ele nasce quando o
+    # lugar volta ao nome que já era apelido dele (aplicar → desfazer →
+    # aplicar), e é aqui que sai de cena.
+    if Nome is not None:
+        Nome.objects.filter(name_ascii=normalize_text(lugar.name),
+                            **{campo: lugar.id}).filter(name=lugar.name).delete()
+    if desfazendo and Nome is not None:
+        # A volta apaga o próprio rastro: as linhas de "nome anterior" deste
+        # lugar deixam de existir, porque ele voltou a se chamar como antes.
+        Nome.objects.filter(fonte='renomeacao', **{campo: lugar.id}).delete()
     n = normalize_text(nome_antigo)
     if Nome is not None and n:
         # O lugar só pode ter UM apelido por nome normalizado (é o que o banco
@@ -161,11 +225,11 @@ def guardar_apelido(modelos, nivel, lugar, nome_antigo):
         ja = Nome.objects.filter(name_ascii=n, **{campo: lugar.id}).first()
         if ja is None:
             Nome.objects.create(**{campo: lugar.id}, name=nome_antigo[:150], name_ascii=n[:150],
-                                idioma='', fonte='renomeacao')
+                                idioma='', fonte=marca)
             gravou = True
-        elif ja.name != nome_antigo:
+        elif ja.name != nome_antigo or ja.fonte != marca:
             ja.name = nome_antigo[:150]
-            ja.fonte = 'renomeacao'
+            ja.fonte = marca
             ja.save(update_fields=['name', 'fonte'])
             gravou = True
     if nivel == 'cidades' and n:
@@ -224,15 +288,28 @@ def aplicar(modelos, mapa=None, conferir=False, desfazer=False, relatar=None):
             if irmao:
                 relatorio[nivel]['conflitos'].append(f"{linha.get('sigla','')} {de} → {para}")
                 continue
-            relatorio[nivel]['renomeados'].append((lugar.id, de, para))
             if conferir:
+                relatorio[nivel]['renomeados'].append((lugar.id, de, para))
                 continue
             antigo = lugar.name
             lugar.name = para[:MAX_TAMANHO if nivel != 'cidades' else 150]
             lugar.name_ascii = normalize_text(lugar.name)[:150]
-            guardar_apelido(modelos, nivel, lugar, antigo)
             campos = ['name', 'name_ascii'] + (['aliases'] if nivel == 'cidades' else [])
-            lugar.save(update_fields=campos)
+            # UM PONTO DE SALVAMENTO POR LUGAR. No PostgreSQL — que é o banco do
+            # servidor — um erro de integridade não fica contido: ele aborta a
+            # TRANSAÇÃO INTEIRA, e daí em diante toda consulta responde "current
+            # transaction is aborted". Numa migração, isso transformaria um
+            # tropeço numa cidade em nenhuma cidade renomeada. Com o savepoint, o
+            # tropeço é daquela linha: ela entra no relatório como conflito e a
+            # passada segue.
+            try:
+                with transaction.atomic():
+                    guardar_apelido(modelos, nivel, lugar, antigo, desfazendo=desfazer)
+                    lugar.save(update_fields=campos)
+            except IntegrityError:
+                relatorio[nivel]['conflitos'].append(f"{linha.get('sigla','')} {de} → {para}")
+                continue
+            relatorio[nivel]['renomeados'].append((lugar.id, de, para))
         if relatar:
             r = relatorio[nivel]
             relatar(f"  {nivel}: {len(r['renomeados'])} renomeados · {r['ja_aplicados']} já estavam · "
@@ -249,49 +326,75 @@ def desfazer_pelos_apelidos(modelos, conferir=False, relatar=None):
 
     Aqui o caminho de volta é o próprio banco. Cada renomeação deixou uma linha
     em `ConfigPlaceName` com `fonte='renomeacao'`, e essa linha diz como o lugar
-    se chamava. Voltar é reler essas linhas — e elas são exatamente as que
-    existem, nem uma a mais.
+    se chamava. Voltar é reler essas linhas.
 
-    A linha é apagada depois de usada: ela existia para dizer "este lugar já se
-    chamou assim", e depois de voltar quem está guardado como apelido é o nome
-    em português (que continua achando o lugar na busca, o que é o que se
-    quer).
+    O LUGAR PODE TER MAIS DE UMA. Renomear duas vezes — o que acontece quando
+    alguém gera o mapa com o catálogo já renomeado e aplica de novo — deixa um
+    rastro de dois nomes ("Aizkraukle Municipality" → "Aizkraukle" →
+    "Aizkraukle Municipality"), e voltar pelo rastro na ordem errada devolveria
+    o nome do MEIO. Por isso as linhas são agrupadas por lugar e vale a MAIS
+    ANTIGA, que é a única que guarda o nome original; as outras são rastro e
+    saem de cena.
+
+    A linha usada é apagada depois: ela existia para dizer "este lugar já se
+    chamou assim", e depois de voltar quem fica como apelido é o nome em
+    português — que continua achando o lugar na busca, o que é o que se quer.
     """
     Nome = modelos['nome_de_lugar']
-    voltados = 0
-    for linha in Nome.objects.filter(fonte='renomeacao').select_related().iterator():
+    # Os ids primeiro, e só depois o trabalho: a volta apaga a linha e muda a
+    # `fonte` dela, que é a coluna do filtro — não convém depender de como o
+    # cursor se comporta quando o conjunto muda embaixo dele.
+    linhas = list(Nome.objects.filter(fonte='renomeacao').order_by('id'))
+    por_lugar = {}
+    for linha in linhas:
         for campo, chave in (('country_id', 'pais'), ('state_id', 'estado'), ('city_id', 'cidade')):
             ident = getattr(linha, campo, None)
-            if not ident:
-                continue
-            lugar = modelos[chave].objects.filter(id=ident).first()
-            # Comparação do nome EXATO, pelo mesmo motivo de `aplicar`: "Padua"
-            # e "Pádua" têm o mesmo normalizado, e comparar por ele fazia o
-            # desfazer pular justamente as trocas de acento — que ficavam sem
-            # caminho de volta.
-            if lugar is None or lugar.name == linha.name:
-                continue
-            voltados += 1
-            if conferir:
-                continue
-            # O nome em português passa a ser o apelido, no lugar do antigo —
-            # quando ele ainda não for apelido. A importação da internet já
-            # trouxe "Bruxelas" como apelido de Brussels anos atrás, e nesse
-            # caso a linha da renomeação simplesmente sai de cena: guardá-la
-            # duas vezes é o que o banco proíbe.
-            em_pt = lugar.name
-            lugar.name = linha.name
-            lugar.name_ascii = normalize_text(linha.name)[:150]
-            lugar.save(update_fields=['name', 'name_ascii'])
-            ja_apelido = (Nome.objects.filter(name_ascii=normalize_text(em_pt), **{campo: ident})
-                          .exclude(id=linha.id).exists())
-            if ja_apelido:
-                linha.delete()
-            else:
-                linha.name = em_pt[:150]
-                linha.name_ascii = normalize_text(em_pt)[:150]
-                linha.fonte = 'manual'
-                linha.save(update_fields=['name', 'name_ascii', 'fonte'])
+            if ident:
+                por_lugar.setdefault((chave, campo, ident), []).append(linha)
+
+    voltados = 0
+    for (chave, campo, ident), doLugar in por_lugar.items():
+        # A mais antiga (menor id) é a que guarda o nome ORIGINAL.
+        original, rastro = doLugar[0], doLugar[1:]
+        lugar = modelos[chave].objects.filter(id=ident).first()
+        if lugar is None:
+            continue
+        if conferir:
+            voltados += 1 if lugar.name != original.name else 0
+            continue
+        # Savepoint pelo mesmo motivo de `aplicar`: no PostgreSQL um erro de
+        # integridade aborta a transação toda, e voltar 3 mil lugares não pode
+        # depender de nenhum deles dar certo.
+        try:
+            with transaction.atomic():
+                for sobra in rastro:
+                    sobra.delete()
+                em_pt = lugar.name
+                if lugar.name != original.name:
+                    # Comparação do nome EXATO, pelo mesmo motivo de `aplicar`:
+                    # "Padua" e "Pádua" têm o mesmo normalizado, e comparar por
+                    # ele fazia o desfazer pular justamente as trocas de acento.
+                    lugar.name = original.name
+                    lugar.name_ascii = normalize_text(original.name)[:150]
+                    lugar.save(update_fields=['name', 'name_ascii'])
+                    voltados += 1
+                # O nome em português passa a ser o apelido, no lugar do antigo —
+                # quando ele ainda não for apelido. A importação da internet já
+                # trouxe "Bruxelas" como apelido de Brussels anos atrás, e nesse
+                # caso a linha da renomeação simplesmente sai de cena: guardá-la
+                # duas vezes é o que o banco proíbe.
+                ja_apelido = (Nome.objects.filter(name_ascii=normalize_text(em_pt),
+                                                  **{campo: ident})
+                              .exclude(id=original.id).exists())
+                if ja_apelido or normalize_text(em_pt) == normalize_text(original.name):
+                    original.delete()
+                else:
+                    original.name = em_pt[:150]
+                    original.name_ascii = normalize_text(em_pt)[:150]
+                    original.fonte = 'manual'
+                    original.save(update_fields=['name', 'name_ascii', 'fonte'])
+        except IntegrityError:
+            continue
     if relatar:
         relatar(f'  {voltados} lugares voltaram ao nome anterior (pelo que está no banco)')
     return voltados

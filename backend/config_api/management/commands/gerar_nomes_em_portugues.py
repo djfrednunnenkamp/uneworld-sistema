@@ -104,7 +104,7 @@ PAISES_SO_CURADOS = {
     # português de uso corrente — Sevilha, Saragoça, Corunha, Valência —, o que
     # as da América espanhola não têm.)
     'AR', 'BO', 'CL', 'CO', 'CR', 'CU', 'DO', 'EC', 'GT', 'HN', 'MX',
-    'NI', 'PA', 'PE', 'PY', 'SV', 'UY', 'VE',
+    'NI', 'PA', 'PE', 'PR', 'PY', 'SV', 'UY', 'VE',
     # ruído de cadastro
     'US', 'IN',
 }
@@ -124,13 +124,53 @@ _LETRAS_TEIMOSAS = str.maketrans({'ø': 'o', 'Ø': 'o', 'đ': 'd', 'Đ': 'd', '�
                                   '.': ' ', '-': ' '})
 
 
+#: A OUTRA forma de escrever a mesma letra: em duas.
+#:
+#: Quem não tem o trema no teclado escreve "Eckeroe" por "Eckerö", "Gueessing"
+#: por "Güssing", "Aabybro" por "Åbybro" — é convenção alemã e escandinava, não
+#: é tradução. A fonte devolve essas formas na coluna `pt`, e elas passavam
+#: pelo teste de parecença (mesma inicial, letras quase iguais) como se fossem
+#: o nome português da cidade. Comparar com a expansão é o que as reconhece.
+_EXPANSOES = {'ä': 'ae', 'ö': 'oe', 'ü': 'ue', 'å': 'aa', 'ø': 'oe', 'æ': 'ae',
+              'œ': 'oe', 'ß': 'ss', 'Ä': 'ae', 'Ö': 'oe', 'Ü': 'ue', 'Å': 'aa'}
+
+
 def _so_as_letras(texto):
     return ' '.join(normalize_text(str(texto or '').translate(_LETRAS_TEIMOSAS)).split())
 
 
 def _mesma_palavra(a, b):
-    """É o mesmo nome, mudando só acento, hífen ou apóstrofo?"""
-    return bool(_so_as_letras(a)) and _so_as_letras(a) == _so_as_letras(b)
+    """É o mesmo nome, mudando só acento, hífen, apóstrofo — ou a letra de sinal
+    escrita em duas?
+
+    A expansão é letra a letra e OPCIONAL em cada uma: "Vårdö" aparece como
+    "Vardoe" (o å virou 'a' e o ö virou 'oe', na mesma palavra), e exigir a
+    expansão nas duas — ou em nenhuma — não reconheceria isso. Por isso a
+    comparação monta um molde em que cada letra de sinal aceita as duas formas.
+    """
+    import re
+    x = _so_as_letras(a)
+    if not x:
+        return False
+    y = _so_as_letras(b)
+    if x == y:
+        return True
+    molde = []
+    for c in _so_as_letras(str(a or '').lower()):
+        molde.append(c)
+    # O molde é construído sobre o texto ORIGINAL (é lá que as letras de sinal
+    # ainda existem), traduzindo cada uma para "uma forma ou a outra".
+    molde = []
+    for c in str(a or '').lower():
+        dupla = _EXPANSOES.get(c)
+        simples = _so_as_letras(c)
+        if dupla:
+            molde.append('(?:%s|%s)' % (re.escape(simples), re.escape(dupla)))
+        elif simples:
+            molde.append(re.escape(simples))
+        elif c in ' -\'’‘`´.':
+            molde.append(' ?')
+    return bool(re.fullmatch(''.join(molde), y))
 
 
 #: DE QUE TAMANHO A CIDADE PRECISA SER para aceitar um nome COMPLETAMENTE
@@ -258,6 +298,42 @@ class Command(BaseCommand):
         p.add_argument('--cache', default='',
                        help='Pasta onde guardar/reaproveitar os arquivos baixados (o alternateNamesV2 tem 204 MB).')
         p.add_argument('--saida', default='', help='Onde gravar o mapa (padrão: config_api/data/nomes_pt.json).')
+        p.add_argument('--mesmo-assim', action='store_true',
+                       help='Gera mesmo com o catálogo já renomeado (leia o aviso antes).')
+
+    # ── a trava ──────────────────────────────────────────────────────────────
+    def _catalogo_esta_original(self):
+        """O MAPA SÓ PODE SER GERADO COM O CATÁLOGO AINDA EM INGLÊS.
+
+        O mapa é uma lista de "de → para" lida pelo nome ATUAL do lugar. Gerado
+        depois da renomeação, ele sai errado de duas maneiras, e as duas são
+        silenciosas:
+
+          · **incompleto** — o que já está em português não entra, e o arquivo
+            deixa de servir para um banco novo (o do servidor, numa instalação
+            limpa);
+          · **perigoso** — com os nomes bons já ocupados, a fonte passa a casar
+            com o que sobrou. Medido, numa geração feita por engano: "Bru", um
+            vilarejo belga, virava "Bruxelas"; "Gamburg" virava "Hamburgo";
+            "Copenhague" voltava a "Copenhaga".
+
+        A marca de que a renomeação já aconteceu está no banco: as linhas de
+        nome anterior (`fonte='renomeacao'`). Havendo alguma, este comando para
+        e diz como voltar.
+        """
+        from config_api.models import ConfigPlaceName
+        quantas = ConfigPlaceName.objects.filter(fonte='renomeacao').count()
+        if not quantas:
+            return True
+        self.stderr.write(self.style.ERROR(
+            f'O catálogo JÁ ESTÁ RENOMEADO ({quantas} nomes anteriores guardados).\n'
+            'Gerar o mapa agora produziria um arquivo incompleto e com trocas erradas\n'
+            '("Bru" → "Bruxelas" foi uma delas). Volte o catálogo primeiro:\n\n'
+            '    python manage.py nomes_em_portugues --desfazer-do-banco\n'
+            '    python manage.py gerar_nomes_em_portugues\n'
+            '    python manage.py nomes_em_portugues --aplicar\n\n'
+            'Se souber o que está fazendo, repita com --mesmo-assim.'))
+        return False
 
     # ── download, com cache opcional ─────────────────────────────────────────
     def _arquivo(self, nome):
@@ -357,6 +433,8 @@ class Command(BaseCommand):
 
     # ── o mapa ───────────────────────────────────────────────────────────────
     def handle(self, *a, **o):
+        if not o['mesmo_assim'] and not self._catalogo_esta_original():
+            return
         self.cache = Path(o['cache']).expanduser() if o['cache'] else None
         fonte = o['fonte']
 

@@ -2537,6 +2537,12 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "BQ",
+   "de": "Sint Eustatius",
+   "para": "Santo Eustáquio",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "BS",
    "de": "Cat Island",
    "para": "Ilha Cat",
@@ -2867,6 +2873,60 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "CD",
+   "de": "Bas-Congo",
+   "para": "Baixo Congo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "Bas-Uele",
+   "para": "Baixo Uele",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "East Kasai",
+   "para": "Kasai-Oriental",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "Haut-Katanga",
+   "para": "Alto Katanga",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "Haut-Uele",
+   "para": "Alto Uele",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "Kasai-Central",
+   "para": "Lulua",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "North Kivu",
+   "para": "Quivu do Norte",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "South Kivu",
+   "para": "Quivu do Sul",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "de": "Tanganyika",
+   "para": "Tanganhica",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "CF",
    "de": "Bamingui-Bangoran Prefecture",
    "para": "Bamingui-Bangoran",
@@ -3127,8 +3187,8 @@
   {
    "sigla": "CH",
    "de": "canton of Zürich",
-   "para": "cantão Zurique",
-   "fonte": "geonames"
+   "para": "Cantão de Zurique",
+   "fonte": "curado"
   },
   {
    "sigla": "CI",
@@ -3759,6 +3819,78 @@
    "de": "Paphos District",
    "para": "Paphos",
    "fonte": "envelope"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Carlsbad Region",
+   "para": "Região de Carlsbad",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Central Bohemia",
+   "para": "Boêmia Central",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Hradec Králové Region",
+   "para": "Região de Hradec Králové",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Liberec Region",
+   "para": "Região de Liberec",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Moravian-Silesian Region",
+   "para": "Região de Morávia-Silésia",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Olomouc Region",
+   "para": "Região de Olomouc",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Pardubice Region",
+   "para": "Região de Pardubice",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Plzeň Region",
+   "para": "Região de Plzeň",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Prague",
+   "para": "Praga",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "South Bohemian Region",
+   "para": "Boêmia do Sul",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "South Moravian",
+   "para": "Morávia do Sul",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "de": "Ústí nad Labem Region",
+   "para": "Região de Ústí nad Labem",
+   "fonte": "geonames"
   },
   {
    "sigla": "DE",
@@ -5237,6 +5369,30 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "FJ",
+   "de": "Central",
+   "para": "Divisão Central",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "FJ",
+   "de": "Eastern",
+   "para": "Divisão do Leste",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "FJ",
+   "de": "Northern",
+   "para": "Divisão do Norte",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "FJ",
+   "de": "Western",
+   "para": "Divisão do Oeste",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "FM",
    "de": "Chuuk State",
    "para": "Chuuk",
@@ -5427,6 +5583,12 @@
    "de": "Senaki Municipality",
    "para": "Senaki",
    "fonte": "envelope"
+  },
+  {
+   "sigla": "GF",
+   "de": "Guyane",
+   "para": "Guiana Francesa",
+   "fonte": "geonames"
   },
   {
    "sigla": "GH",
@@ -5679,6 +5841,12 @@
    "de": "Yomou Prefecture",
    "para": "Yomou",
    "fonte": "envelope"
+  },
+  {
+   "sigla": "GP",
+   "de": "Guadeloupe",
+   "para": "Guadalupe",
+   "fonte": "geonames"
   },
   {
    "sigla": "GQ",
@@ -6152,6 +6320,78 @@
    "sigla": "GY",
    "de": "Upper Takutu-Upper Essequibo",
    "para": "Alto Tacutu-Alto Essequibo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Central and Western",
+   "para": "Central e Ocidental",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Eastern District",
+   "para": "Oriental",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Islands",
+   "para": "Ilhas",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Kowloon City",
+   "para": "Cidade de Kowloon",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Kwai Tsing District",
+   "para": "Kwai Tsing",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Kwun Tong District",
+   "para": "Kwun Tong",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "North District",
+   "para": "Norte",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "HK",
+   "de": "Sai Kung District",
+   "para": "Sai Kung",
+   "fonte": "envelope"
+  },
+  {
+   "sigla": "HK",
+   "de": "Sham Shui Po District",
+   "para": "Sham Shui Po",
+   "fonte": "envelope"
+  },
+  {
+   "sigla": "HK",
+   "de": "Southern District",
+   "para": "Southern",
+   "fonte": "envelope"
+  },
+  {
+   "sigla": "HK",
+   "de": "Wong Tai Sin District",
+   "para": "Wong Tai Sin",
+   "fonte": "envelope"
+  },
+  {
+   "sigla": "HK",
+   "de": "Yau Tsim Mong District",
+   "para": "Yau Tsim Mong",
    "fonte": "geonames"
   },
   {
@@ -10835,6 +11075,12 @@
    "fonte": "envelope"
   },
   {
+   "sigla": "MC",
+   "de": "Municipality of Monaco",
+   "para": "Município de Mônaco",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "MD",
    "de": "Anenii Noi District",
    "para": "Anenii Noi",
@@ -11207,6 +11453,114 @@
    "fonte": "envelope"
   },
   {
+   "sigla": "MK",
+   "de": "Bogdanci",
+   "para": "Município de Bogdanci",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Bosilovo",
+   "para": "Município de Bosilovo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Chashka",
+   "para": "Município de Čaška",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Debarca",
+   "para": "Município de Debarca",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Dolneni",
+   "para": "Município de Dolneni",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Gradsko",
+   "para": "Município de Gradsko",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Ilinden",
+   "para": "Município de Ilinden",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Karbinci",
+   "para": "Município de Karbinci",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Lozovo",
+   "para": "Município de Lozovo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Makedonska Kamenica",
+   "para": "Município de Makedonska Kamenica",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Mavrovo and Rostuša",
+   "para": "Município de Mavrovo e Rostuša",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Plasnica",
+   "para": "Município de Plasnica",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Resen",
+   "para": "Município de Resen",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Rosoman",
+   "para": "Município de Rosoman",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Sveti Nikole",
+   "para": "Município de Sveti Nikole",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Tearce",
+   "para": "Município de Tearce",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Valandovo",
+   "para": "Município de Valandovo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MK",
+   "de": "Zrnovci",
+   "para": "Município de Zrnovci",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "ML",
    "de": "Bamako",
    "para": "Bamaco",
@@ -11475,6 +11829,30 @@
    "de": "Övörkhangai Province",
    "para": "Övörkhangai",
    "fonte": "envelope"
+  },
+  {
+   "sigla": "MO",
+   "de": "Our Lady of Carmo",
+   "para": "Nossa Senhora do Carmo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MO",
+   "de": "Saint Francis Xavier",
+   "para": "São Francisco Xavier",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MP",
+   "de": "Saipan",
+   "para": "Saipã",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "MQ",
+   "de": "Martinique",
+   "para": "Martinica",
+   "fonte": "geonames"
   },
   {
    "sigla": "MR",
@@ -12005,6 +12383,24 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "NC",
+   "de": "Loyalty Islands",
+   "para": "Ilhas da Lealdade",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "NC",
+   "de": "North Province",
+   "para": "Província do Norte",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "NC",
+   "de": "South Province",
+   "para": "Província do Sul",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "NE",
    "de": "Agadez Region",
    "para": "Agadez",
@@ -12493,8 +12889,8 @@
   {
    "sigla": "NR",
    "de": "Denigomodu District",
-   "para": "distritos de Nauru",
-   "fonte": "geonames"
+   "para": "Denigomodu",
+   "fonte": "envelope"
   },
   {
    "sigla": "NR",
@@ -12782,6 +13178,30 @@
    "sigla": "PA",
    "de": "Veraguas Province",
    "para": "Veráguas",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PF",
+   "de": "Austral Islands",
+   "para": "Ilhas Australes",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PF",
+   "de": "Leeward Islands",
+   "para": "Ilhas de Sotavento",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PF",
+   "de": "Marquesas Islands",
+   "para": "Ilhas Marquesas",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PF",
+   "de": "Tuamotu-Gambier Islands",
+   "para": "Ilhas Tuamotu-Gambier",
    "fonte": "geonames"
   },
   {
@@ -13073,6 +13493,18 @@
    "fonte": "envelope"
   },
   {
+   "sigla": "PS",
+   "de": "Gaza Strip",
+   "para": "Faixa de Gaza",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PS",
+   "de": "West Bank",
+   "para": "Margem Ocidental",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "PT",
    "de": "Aveiro District",
    "para": "Distrito de Aveiro",
@@ -13280,6 +13712,12 @@
    "sigla": "QA",
    "de": "Umm Salal Municipality",
    "para": "Umm Salal",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "RE",
+   "de": "Reunion",
+   "para": "Reunião",
    "fonte": "geonames"
   },
   {
@@ -14408,6 +14846,24 @@
    "sigla": "SE",
    "de": "Östergötland County",
    "para": "Östergötland",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "SH",
+   "de": "Ascension",
+   "para": "Ascensão",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "SH",
+   "de": "Saint Helena",
+   "para": "Santa Helena",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "SH",
+   "de": "Tristan da Cunha",
+   "para": "Tristão da Cunha",
    "fonte": "geonames"
   },
   {
@@ -15851,6 +16307,18 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "ST",
+   "de": "Príncipe",
+   "para": "Ilha do Príncipe",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "ST",
+   "de": "São Tomé Island",
+   "para": "Ilha de São Tomé",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "SV",
    "de": "Ahuachapán Department",
    "para": "Ahuachapán",
@@ -15961,8 +16429,8 @@
   {
    "sigla": "SY",
    "de": "Damascus Governorate",
-   "para": "província de Damasco",
-   "fonte": "geonames"
+   "para": "Damasco",
+   "fonte": "curado"
   },
   {
    "sigla": "SY",
@@ -16016,6 +16484,24 @@
    "sigla": "SY",
    "de": "Tartus Governorate",
    "para": "Tartus",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "SZ",
+   "de": "Hhohho Region",
+   "para": "Hhohho",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "SZ",
+   "de": "Lubombo Region",
+   "para": "Lubombo",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "SZ",
+   "de": "Manzini Region",
+   "para": "Manzini",
    "fonte": "geonames"
   },
   {
@@ -16195,7 +16681,7 @@
   {
    "sigla": "TL",
    "de": "Cova Lima Municipality",
-   "para": "Covalima",
+   "para": "Cova Lima",
    "fonte": "geonames"
   },
   {
@@ -18377,9 +18863,21 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "VI",
+   "de": "Saint Thomas Island",
+   "para": "Ilha de São Tomás",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "VN",
    "de": "Hanoi",
    "para": "Hanói",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "XK",
+   "de": "Pec",
+   "para": "Peć",
    "fonte": "geonames"
   },
   {
@@ -18680,13 +19178,6 @@
   {
    "sigla": "AF",
    "estado": "Kabul",
-   "de": "Chandal Bā’ī",
-   "para": "Chandal Bai",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "AF",
-   "estado": "Kabul",
    "de": "Kabul",
    "para": "Cabul",
    "fonte": "geonames"
@@ -18696,13 +19187,6 @@
    "estado": "Kapisa",
    "de": "Sidqābād",
    "para": "Sidkabad",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "AF",
-   "estado": "Kunduz Province",
-   "de": "Dowlat Yār",
-   "para": "Dowlatyar",
    "fonte": "geonames"
   },
   {
@@ -19007,6 +19491,13 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "BL",
+   "estado": "São Bartolomeu",
+   "de": "Gustavia",
+   "para": "Gustávia",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "BY",
    "estado": "Gomel Region",
    "de": "Homyel'",
@@ -19018,6 +19509,13 @@
    "estado": "Mogilev Region",
    "de": "Mahilyow",
    "para": "Mogilev",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CD",
+   "estado": "Kwilu",
+   "de": "Bandundu Province",
+   "para": "Província de Bandundu",
    "fonte": "geonames"
   },
   {
@@ -19151,6 +19649,20 @@
    "estado": "Nicosia District",
    "de": "Nicosia",
    "para": "Nicósia",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "estado": "Central Bohemia",
+   "de": "Lidice",
+   "para": "Lídice",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "CZ",
+   "estado": "Prague",
+   "de": "Prague",
+   "para": "Praga",
    "fonte": "geonames"
   },
   {
@@ -19849,13 +20361,6 @@
   {
    "sigla": "IL",
    "estado": "Northern District",
-   "de": "Migdal Ha‘Emeq",
-   "para": "Migdal HaEmeq",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "IL",
-   "estado": "Northern District",
    "de": "Nahariyya",
    "para": "Nahariya",
    "fonte": "geonames"
@@ -20344,13 +20849,6 @@
    "fonte": "geonames"
   },
   {
-   "sigla": "KP",
-   "estado": "South Pyongan Province",
-   "de": "P’yŏngsŏng",
-   "para": "Pyongsong",
-   "fonte": "geonames"
-  },
-  {
    "sigla": "KR",
    "estado": "Jeju",
    "de": "Jeju City",
@@ -20596,6 +21094,13 @@
    "fonte": "geonames"
   },
   {
+   "sigla": "MC",
+   "estado": "Municipality of Monaco",
+   "de": "Monaco",
+   "para": "Mônaco",
+   "fonte": "curado"
+  },
+  {
    "sigla": "MD",
    "estado": "Chișinău Municipality",
    "de": "Chisinau",
@@ -20635,13 +21140,6 @@
    "estado": "Kaafu Atoll",
    "de": "Male",
    "para": "Malé",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "MV",
-   "estado": "Raa Atoll",
-   "de": "Un’goofaaru",
-   "para": "Ungoofaaru",
    "fonte": "geonames"
   },
   {
@@ -20778,6 +21276,13 @@
    "fonte": "curado"
   },
   {
+   "sigla": "PF",
+   "estado": "Leeward Islands",
+   "de": "Vaitape",
+   "para": "Vaitapé",
+   "fonte": "geonames"
+  },
+  {
    "sigla": "PH",
    "estado": "Central Visayas",
    "de": "Cebu City",
@@ -20831,6 +21336,34 @@
    "estado": "Silesian Voivodeship",
    "de": "Bielsko-Biala",
    "para": "Bielsko-Biała",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PM",
+   "estado": "Miquelon-Langlade",
+   "de": "Miquelon",
+   "para": "Miquelão",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PS",
+   "estado": "West Bank",
+   "de": "East Jerusalem",
+   "para": "Jerusalém Oriental",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PS",
+   "estado": "West Bank",
+   "de": "Hebron",
+   "para": "Hebrom",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "PS",
+   "estado": "West Bank",
+   "de": "Jericho",
+   "para": "Jericó",
    "fonte": "geonames"
   },
   {
@@ -21010,13 +21543,6 @@
   },
   {
    "sigla": "RU",
-   "estado": "Penza Oblast",
-   "de": "El’ton",
-   "para": "Elton",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "RU",
    "estado": "Republic of Bashkortostan",
    "de": "Blagoveshchensk",
    "para": "Blagoveschensk",
@@ -21136,13 +21662,6 @@
   },
   {
    "sigla": "SA",
-   "estado": "Ha'il Region",
-   "de": "Ha'il",
-   "para": "Hail",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "SA",
    "estado": "Makkah Region",
    "de": "Jeddah",
    "para": "Jidá",
@@ -21216,13 +21735,6 @@
    "estado": "Ljubljana City Municipality",
    "de": "Ljubljana",
    "para": "Liubliana",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "SM",
-   "estado": "Montegiardino",
-   "de": "Monte Giardino",
-   "para": "Montegiardino",
    "fonte": "geonames"
   },
   {
@@ -21300,13 +21812,6 @@
    "estado": "Damascus Governorate",
    "de": "Damascus",
    "para": "Damasco",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "SY",
-   "estado": "Daraa Governorate",
-   "de": "Dar‘ā",
-   "para": "Dara",
    "fonte": "geonames"
   },
   {
@@ -21612,13 +22117,6 @@
   },
   {
    "sigla": "VN",
-   "estado": "Da Nang",
-   "de": "Da Nang",
-   "para": "Danang",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "VN",
    "estado": "Hanoi",
    "de": "Hanoi",
    "para": "Hanói",
@@ -21668,13 +22166,6 @@
   },
   {
    "sigla": "YE",
-   "estado": "Ma'rib Governorate",
-   "de": "Ma'rib",
-   "para": "Marib",
-   "fonte": "geonames"
-  },
-  {
-   "sigla": "YE",
    "estado": "Saada Governorate",
    "de": "Sa'dah",
    "para": "Sadá",
@@ -21685,6 +22176,13 @@
    "estado": "Shabwah Governorate",
    "de": "Ataq",
    "para": "Ataque",
+   "fonte": "geonames"
+  },
+  {
+   "sigla": "YT",
+   "estado": "Mamoudzou",
+   "de": "Mamoudzou",
+   "para": "Mamudzu",
    "fonte": "geonames"
   },
   {

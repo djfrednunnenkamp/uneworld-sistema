@@ -304,6 +304,17 @@ RUIDO_DA_FONTE = {
     'BB|Greenland':             'Groenlândia',         # é uma paróquia de Barbados
     "GD|Saint George's":        'Saint George.s',
     'HT|Jérémie':               'Jeremias',
+    # ── a leva dos territórios que faltavam no catálogo ─────────────────────
+    'MK|Skopje':                'Escópia',             # aqui se escreve Skopje
+    'GG|Saint Peter Port':      'St Peter Port',       # abreviar não é traduzir
+    'AS|Eastern District':      'Eastern',             # sobra um adjetivo inglês
+    'AS|Western District':      'Western',
+    'XK|Gjakovë':               'Gjakova',
+    'XK|Mitrovicë':             'Mitrovica',
+    'XK|Podujeva':              'Podujevo',
+    'EH|Laayoune':              'El Aaiún',            # é o nome espanhol
+    'CZ|Pilsen':                'Plzeň',               # aqui se escreve Pilsen
+    'NR|Denigomodu District':   'distritos de Nauru',  # é a lista, não o distrito
     'KG|Manas':                 'Jalal-Abad',          # é outra cidade
     'CA|Greater Sudbury':       'Sudbury',
     'NG|Benin City':            'Benim',               # Benim é o país vizinho
@@ -459,5 +470,10 @@ TROCAS = {
     'UY|Montevideo Department': 'Montevidéu',   # a fonte diz "Department de Montevidéu"
     'BG|Sofia City Province': 'Cidade de Sófia',
     'SI|Ig Municipality': 'Ig',
+    'VA|Vatican City':  'Cidade do Vaticano',
+    'MC|Monaco':        'Mônaco',         # a fonte diz "Mónaco", de Portugal
+    # ── a fonte devolve o nome começando em minúscula ──────────────────────
+    'CH|canton of Zürich': 'Cantão de Zurique',   # a fonte diz "cantão Zurique"
+    'SY|Damascus Governorate': 'Damasco',         # a fonte diz "província de Damasco"
     'ZA|KwaZulu-Natal': 'KwaZulu-Natal',
 }

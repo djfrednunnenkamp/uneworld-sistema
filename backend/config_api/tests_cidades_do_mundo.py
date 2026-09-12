@@ -10,6 +10,7 @@ from django.test import TestCase
 from itineraries.models import Itinerary, ItineraryDay
 from .models import ConfigCity, ConfigCountry, ConfigPlaceName, ConfigState
 from .nomesDeLugar import acrescentar_nome, casar_estado, miolo_do_nome
+from .textsearch import normalize_text
 
 
 class CasarEstadoTest(TestCase):
@@ -115,3 +116,114 @@ class DesempateDaBuscaTest(TestCase):
         nomes = [a['cidade'] for a in self.buscar('paris', ('cidade',))]
         self.assertIn(sem.name, nomes)
         self.assertEqual(nomes[0], 'Paris')
+
+
+class CriarEstadosTest(TestCase):
+    """`--criar-estados`: o que faz 64 países terem, finalmente, cidade.
+
+    Eram dois defeitos somados. O estado novo nascia com o CÓDIGO da divisão no
+    lugar do nome ("88", "HEA"), e a cidade de um território cuja divisão o
+    GeoNames não nomeia — Aruba, Curaçao, Gibraltar, Cayman, Vaticano — era
+    pulada sempre, por mais vezes que a importação rodasse. Juntos, eles
+    deixavam Praga, Aruba e Hong Kong fora do sistema.
+    """
+
+    LINHAS = [
+        # geonameid, nome, ascii, alternativos, lat, lon, classe, código, país,
+        # cc2, admin1, …, população (coluna 14)
+        ['1', 'Prague', 'Prague', '', '50.08', '14.43', 'P', 'PPLC', 'CZ', '', '52'] + [''] * 3 + ['1300000'],
+        ['2', 'Oranjestad', 'Oranjestad', '', '12.52', '-70.02', 'P', 'PPLC', 'AW', '', '00'] + [''] * 3 + ['29998'],
+        ['3', 'Noord', 'Noord', '', '12.57', '-70.03', 'P', 'PPL', 'AW', '', ''] + [''] * 3 + ['5000'],
+        ['4', 'Cidade Perdida', 'Cidade Perdida', '', '-10', '-50', 'P', 'PPL', 'BR', '', '99'] + [''] * 3 + ['900'],
+    ]
+    DIVISOES = {'CZ.52': 'Prague', 'AW.00': ''}
+    #: O mesmo, como o GeoNames escreve — é este que batiza o estado novo.
+    CRUAS = {'CZ.52': 'Prague', 'AW.00': ''}
+
+    def setUp(self):
+        ConfigCountry.objects.create(name='República Tcheca', code='CZ')
+        ConfigCountry.objects.create(name='Aruba', code='AW')
+        br = ConfigCountry.objects.create(name='Brasil', code='BR')
+        # O Brasil tem estados: é o caso em que o atalho do território de
+        # divisão única NÃO pode valer.
+        for uf in ('São Paulo', 'Bahia', 'Paraná'):
+            ConfigState.objects.create(country=br, name=uf)
+
+    #: O mapa de nomes em português que o comando vai consultar. VAZIO por
+    #: padrão, de propósito: o comando lê o mapa DE VERDADE
+    #: (`config_api/data/nomes_pt.json`) para a cidade nova nascer em português
+    #: — e teste que depende do conteúdo daquele arquivo quebra quando alguém
+    #: acrescenta um nome nele. Foi o que aconteceu: a importação dos países que
+    #: faltavam pôs "Prague → Praga" no mapa e derrubou dois testes daqui, que
+    #: esperavam "Prague".
+    MAPA = {'paises': [], 'estados': [], 'cidades': []}
+
+    def _rodar(self, **extra):
+        from unittest.mock import patch
+
+        from django.core.management import call_command
+        from .management.commands.importar_cidades_do_mundo import Command
+
+        def divisoes(cmd):
+            # O comando guarda o nome CRU no mesmo passo (é o que batiza o
+            # estado novo); o normalizado é o que ele devolve.
+            cmd._divisoes_cruas = dict(self.CRUAS)
+            return {k: normalize_text(v) for k, v in self.DIVISOES.items()}
+
+        with patch.object(Command, '_linhas', lambda cmd, fonte: iter(self.LINHAS)), \
+             patch.object(Command, '_mapa_de_divisoes', divisoes), \
+             patch('config_api.nomesEmPortugues.carregar_mapa', lambda *a, **k: self.MAPA):
+            call_command('importar_cidades_do_mundo', criar_estados=True, verbosity=0, **extra)
+
+    def test_o_estado_novo_recebe_o_NOME_da_divisao_e_nao_o_codigo(self):
+        """`cols[10]` é o CÓDIGO da divisão ('52', 'HEA', '00'), e era ele que
+        virava o nome do estado."""
+        self._rodar()
+        self.assertEqual([s.name for s in ConfigState.objects.filter(country__code='CZ')], ['Prague'])
+
+    def test_o_estado_novo_nasce_com_a_GRAFIA_da_fonte_e_nao_a_normalizada(self):
+        """O mapa de divisões é normalizado (minúsculo, sem acento) porque é
+        assim que `casar_estado` compara. Usá-lo para CRIAR deixava no cadastro
+        estados chamados "prague" e "south moravian region"."""
+        self.DIVISOES = {'CZ.52': 'Hlavní město Praha'}
+        self.CRUAS = {'CZ.52': 'Hlavní město Praha'}
+        self._rodar()
+        self.assertEqual([s.name for s in ConfigState.objects.filter(country__code='CZ')],
+                         ['Hlavní město Praha'])
+
+    def test_territorio_sem_nome_de_divisao_ganha_estado_com_o_nome_do_pais(self):
+        """Aruba tem uma divisão só, e o GeoNames não a nomeia. Sem isto, as 14
+        cidades de Aruba eram puladas para sempre."""
+        self._rodar()
+        self.assertEqual([s.name for s in ConfigState.objects.filter(country__code='AW')], ['Aruba'])
+        cidades = ConfigCity.objects.filter(state__country__code='AW')
+        self.assertEqual(sorted(c.name for c in cidades), ['Noord', 'Oranjestad'])
+
+    def test_a_divisao_sem_nome_nao_inventa_estado_em_pais_que_tem_estados(self):
+        """No Brasil, linha com divisão desconhecida continua sendo pulada: um
+        estado "Brasil" ao lado dos 27 seria estrago pior que a cidade
+        faltando."""
+        self._rodar()
+        self.assertEqual(ConfigState.objects.filter(country__code='BR').count(), 3)
+        self.assertFalse(ConfigCity.objects.filter(name='Cidade Perdida').exists())
+
+    def test_cidade_nasce_em_portugues_quando_o_mapa_a_conhece(self):
+        """O catálogo já está em português; cidade nova em inglês seria um
+        remendo visível. O mapa é consultado na hora de criar."""
+        self.MAPA = {'paises': [], 'estados': [], 'cidades': [
+            {'sigla': 'CZ', 'estado': 'Prague', 'de': 'Prague', 'para': 'Praga'}]}
+        self._rodar()
+        self.assertTrue(ConfigCity.objects.filter(name='Praga').exists())
+        self.assertFalse(ConfigCity.objects.filter(name='Prague').exists())
+
+    def test_estado_novo_tambem_nasce_em_portugues_quando_o_mapa_o_conhece(self):
+        self.MAPA = {'paises': [], 'cidades': [], 'estados': [
+            {'sigla': 'CZ', 'de': 'Prague', 'para': 'Praga'}]}
+        self._rodar()
+        self.assertEqual([e.name for e in ConfigState.objects.filter(country__code='CZ')], ['Praga'])
+
+    def test_rodar_duas_vezes_nao_duplica_estado_nem_cidade(self):
+        self._rodar()
+        self._rodar()
+        self.assertEqual(ConfigState.objects.filter(country__code='AW').count(), 1)
+        self.assertEqual(ConfigCity.objects.filter(state__country__code='AW').count(), 2)
