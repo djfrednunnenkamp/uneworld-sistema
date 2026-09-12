@@ -227,3 +227,35 @@ class CriarEstadosTest(TestCase):
         self._rodar()
         self.assertEqual(ConfigState.objects.filter(country__code='AW').count(), 1)
         self.assertEqual(ConfigCity.objects.filter(state__country__code='AW').count(), 2)
+
+    def test_estado_criado_com_nome_novo_nao_e_criado_duas_vezes(self):
+        """O estado nasce com o nome do MAPA ("Prague" → "Praga"), mas a cidade
+        seguinte da mesma divisão chega perguntando pelo nome DA FONTE. Guardando
+        só o nome novo, a pergunta não achava nada e o comando tentava criar o
+        estado de novo — numa instalação do zero isso parava tudo com
+        "UNIQUE constraint failed" depois de criar os países e nenhuma cidade."""
+        self.MAPA = {'paises': [], 'cidades': [], 'estados': [
+            {'sigla': 'CZ', 'de': 'Prague', 'para': 'Praga'}]}
+        self.LINHAS = [
+            ['1', 'Prague', 'Prague', '', '50.08', '14.43', 'P', 'PPLC', 'CZ', '', '52'] + [''] * 3 + ['1300000'],
+            ['9', 'Kobylisy', 'Kobylisy', '', '50.1', '14.4', 'P', 'PPL', 'CZ', '', '52'] + [''] * 3 + ['12000'],
+        ]
+        self._rodar()
+        self.assertEqual([e.name for e in ConfigState.objects.filter(country__code='CZ')], ['Praga'])
+        self.assertEqual(sorted(c.name for c in ConfigCity.objects.filter(state__country__code='CZ')),
+                         ['Kobylisy', 'Prague'])
+
+    def test_territorio_de_uma_divisao_usa_o_nome_do_pais_EM_PORTUGUES(self):
+        """As cidades entram antes da tradução, então o estado que empresta o
+        nome do país precisa pegá-lo já traduzido — senão a instalação nova fica
+        com um estado chamado "ilha da Curação" para sempre."""
+        ConfigCountry.objects.create(name='ilha da Curação', code='CW')
+        self.MAPA = {'estados': [], 'cidades': [], 'paises': [
+            {'sigla': 'CW', 'de': 'ilha da Curação', 'para': 'Curaçao'}]}
+        self.LINHAS = [
+            ['7', 'Willemstad', 'Willemstad', '', '12.1', '-68.9', 'P', 'PPLC', 'CW', '', '00'] + [''] * 3 + ['136000'],
+        ]
+        self.DIVISOES = {'CW.00': ''}
+        self.CRUAS = {'CW.00': ''}
+        self._rodar()
+        self.assertEqual([e.name for e in ConfigState.objects.filter(country__code='CW')], ['Curaçao'])

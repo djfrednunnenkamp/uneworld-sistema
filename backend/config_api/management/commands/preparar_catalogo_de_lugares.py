@@ -1,0 +1,167 @@
+"""O CATÁLOGO DE LUGARES SE ENCHE SOZINHO — uma vez, quando o sistema sobe.
+
+Encher o catálogo era trabalho de BOTÃO: dois na aba Países & Estados
+("Importar tudo da internet" e "Trazer do GeoNames") e um globo por coluna.
+Botão de uso único é um mau lugar para isso — ele fica ali para sempre,
+convidando a ser apertado de novo, e obriga alguém a lembrar de apertá-lo no
+servidor novo. Os botões saíram; este comando é o que ficou no lugar deles, e o
+`entrypoint.sh` o chama a cada subida.
+
+    python manage.py preparar_catalogo_de_lugares --conferir   # só diz o que faria
+    python manage.py preparar_catalogo_de_lugares
+
+O QUE FAZ ELE RODAR UMA VEZ SÓ NÃO É UMA MARCA, É O PRÓPRIO CATÁLOGO.
+
+Cada etapa pergunta ao banco se ela ainda é necessária: país sem cidade nenhuma,
+catálogo menor que o do planeta, poucos nomes alternativos. Marca de "já rodei"
+mente — ela sobrevive a um banco restaurado de backup, e some quando alguém
+recria o volume. Olhar o dado não mente, e ainda dá retomada de graça: se a
+subida foi interrompida no meio do planeta, a próxima continua de onde parou
+(as importações só INSEREM o que falta).
+
+AS ETAPAS, na ordem em que precisam acontecer
+
+  0. **os países** — sem país não há estado, e sem estado a importação de
+     cidades pula tudo. Numa instalação nova é por aqui que o catálogo começa;
+     num servidor que já tem os 249, é uma consulta e nada mais.
+  1. **as cidades que faltam** — os 59 países que não tinham cidade nenhuma
+     (Praga, Aruba, Hong Kong, Macau, Cayman…). Rápido: 13 MB.
+  2. **o planeta** — os lugares habitados do GeoNames, país a país. É a etapa
+     CARA (horas, e multiplica o catálogo); ela roda depois das outras
+     justamente por isso.
+  3. **os outros nomes** — traduções e grafias de cada lugar ("Munique" para
+     Munich). Alguns minutos, 204 MB.
+  4. **o português** — o nome principal em pt-BR, pelo mapa versionado. É a
+     única etapa que não depende de internet, e a única que MUDA nome: as três
+     de cima só inserem.
+
+O QUE ELE NÃO PODE FAZER, NUNCA
+
+  · **derrubar a subida do sistema.** Ele não roda dentro do `migrate`, e o
+    `entrypoint.sh` o chama em segundo plano e com o erro engolido: sem
+    internet, com o GeoNames fora do ar ou com qualquer falha no meio, o
+    sistema sobe igual e a etapa tenta de novo na próxima subida.
+  · **mexer em vínculo.** As importações só inserem; a renomeação troca uma
+    coluna e guarda o nome antigo (ver `config_api/nomesEmPortugues.py`).
+"""
+import os
+
+from django.core.management import call_command
+from django.core.management.base import BaseCommand
+
+#: Os países que não tinham cidade nenhuma. Os quatro que ficaram de fora —
+#: Antártida, Bouvet, Heard e Ilhas Menores dos EUA — não têm cidade no
+#: GeoNames, então pedi-los seria pedir o que não existe.
+PAISES_SEM_CIDADE = (
+    'AI,AS,AW,AX,BL,BQ,CC,CD,CK,CW,CX,CZ,EH,FJ,FK,FO,GF,GG,GI,GL,GM,GP,GS,GU,'
+    'HK,IM,IO,JE,KY,MC,MH,MK,MO,MP,MQ,MS,NC,NF,NU,PF,PM,PN,PR,PS,RE,SH,SJ,ST,'
+    'SX,SZ,TC,TF,TK,VA,VG,VI,WF,XK,YT'
+)
+
+#: Quantos países bastam para o catálogo ter "os países". São 250 na fonte;
+#: abaixo de 200, alguém está com um catálogo pela metade (ou vazio).
+PISO_DOS_PAISES = 200
+
+#: De que tamanho o catálogo precisa ser para o planeta contar como importado.
+#: O arquivo do GeoNames tem 5,1 milhões de lugares habitados e 3,4 milhões
+#: deles encontram estado no catálogo (medido); abaixo de três milhões, o
+#: planeta claramente não está lá.
+PISO_DO_PLANETA = 3_000_000
+
+#: E de quantos nomes alternativos. A importação traz ~341 mil; abaixo de 200
+#: mil, ela não rodou (ou rodou pela metade).
+PISO_DOS_NOMES = 200_000
+
+
+class Command(BaseCommand):
+    help = 'Enche o catálogo de lugares (cidades, nomes alternativos) e o põe em português. Roda sozinho no deploy.'
+
+    def add_arguments(self, p):
+        p.add_argument('--conferir', action='store_true',
+                       help='Só diz o que faria, sem baixar nem gravar nada.')
+        p.add_argument('--sem-planeta', action='store_true',
+                       help='Pula a etapa das cidades do mundo inteiro (a que leva horas).')
+        p.add_argument('--forcar', action='store_true',
+                       help='Roda as etapas mesmo que o catálogo pareça pronto.')
+
+    def handle(self, *a, **o):
+        from config_api.models import ConfigCity, ConfigCountry, ConfigPlaceName
+
+        conferir = o['conferir']
+        sem_planeta = o['sem_planeta'] or os.environ.get('PREPARAR_CATALOGO_SEM_PLANETA') == '1'
+        forcar = o['forcar']
+
+        paises = ConfigCountry.objects.count()
+        cidades = ConfigCity.objects.count()
+        nomes = ConfigPlaceName.objects.count()
+        vazios = self._paises_sem_cidade(ConfigCountry, ConfigCity)
+        self.stdout.write(self.style.MIGRATE_HEADING('Catálogo de lugares'))
+        self.stdout.write(f'  {ConfigCountry.objects.count()} países · {cidades} cidades · '
+                          f'{nomes} outros nomes · {len(vazios)} países sem cidade')
+
+        etapas = []
+        if forcar or paises < PISO_DOS_PAISES:
+            etapas.append(('os países', self._paises))
+        if forcar or vazios:
+            etapas.append(('as cidades que faltam', self._cidades_que_faltam))
+        if not sem_planeta and (forcar or cidades < PISO_DO_PLANETA):
+            etapas.append(('as cidades do mundo inteiro', self._planeta))
+        if forcar or nomes < PISO_DOS_NOMES:
+            etapas.append(('os outros nomes de cada lugar', self._outros_nomes))
+        # O português é sempre a última e roda SEMPRE: é barata, não usa
+        # internet e é o que põe em português o que as etapas de cima trouxeram.
+        etapas.append(('os nomes em português', self._portugues))
+
+        if conferir:
+            self.stdout.write('  faria, nesta ordem:')
+            for nome, _ in etapas:
+                self.stdout.write(f'    · {nome}')
+            if sem_planeta:
+                self.stdout.write('    (o planeta foi pulado a pedido)')
+            return
+
+        for nome, fazer in etapas:
+            self.stdout.write(self.style.MIGRATE_HEADING(f'→ {nome}'))
+            try:
+                fazer()
+            except Exception as e:      # noqa: BLE001 — nenhuma etapa pode derrubar as outras
+                # Cada etapa é independente: a que falhou tenta de novo na
+                # próxima subida, e as seguintes continuam agora. É o que faz
+                # este comando ser seguro de chamar no `entrypoint.sh`.
+                self.stderr.write(self.style.ERROR(
+                    f'  {nome}: {type(e).__name__}: {e}\n'
+                    '  (segue para a próxima etapa; esta tenta de novo na próxima subida)'))
+
+        self.stdout.write(self.style.SUCCESS(
+            f'  pronto — {ConfigCity.objects.count()} cidades, '
+            f'{ConfigPlaceName.objects.count()} outros nomes.'))
+
+    # ── as perguntas ao banco ────────────────────────────────────────────────
+    def _paises_sem_cidade(self, ConfigCountry, ConfigCity):
+        """As siglas que este comando sabe encher e que estão vazias."""
+        pedidos = {s for s in PAISES_SEM_CIDADE.split(',') if s}
+        com_cidade = set(
+            ConfigCity.objects.filter(state__country__code__in=pedidos)
+            .values_list('state__country__code', flat=True).distinct())
+        return sorted(pedidos - {(c or '').upper() for c in com_cidade})
+
+    # ── as etapas ────────────────────────────────────────────────────────────
+    def _paises(self):
+        call_command('importar_paises')
+
+    def _cidades_que_faltam(self):
+        from config_api.models import ConfigCity, ConfigCountry
+        vazios = self._paises_sem_cidade(ConfigCountry, ConfigCity)
+        if not vazios:
+            self.stdout.write('  nada a fazer.')
+            return
+        call_command('importar_cidades_do_mundo', so=','.join(vazios), criar_estados=True)
+
+    def _planeta(self):
+        call_command('importar_cidades_do_mundo', planeta=True, criar_estados=True)
+
+    def _outros_nomes(self):
+        call_command('importar_nomes_de_lugares', tudo=True)
+
+    def _portugues(self):
+        call_command('nomes_em_portugues', aplicar=True)

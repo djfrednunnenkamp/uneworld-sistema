@@ -97,8 +97,8 @@ def mapa_para_quem_importa(caminho=None):
     completá-lo traria "Prague" para um cadastro onde tudo o mais já está em
     português. Consultando o mapa na hora de criar, ela nasce "Praga".
 
-    Devolve (estados, cidades), cada um um dicionário de chaves para o nome
-    novo. A cidade é procurada de duas formas:
+    Devolve (paises, estados, cidades): o primeiro é {sigla: nome}, e os outros
+    dois são dicionários de chaves para o nome novo. A cidade é procurada de duas formas:
 
       · (país, estado, nome) — a forma exata do mapa;
       · (país, nome) — porque o `estado` do mapa é o nome que o estado tinha
@@ -108,6 +108,12 @@ def mapa_para_quem_importa(caminho=None):
         porque aí o atalho escolheria por sorteio.
     """
     mapa = carregar_mapa(caminho)
+    # O país entra por SIGLA: é assim que a renomeação o acha, e é o nome que o
+    # território de divisão única empresta ao estado dele (ver
+    # `importar_cidades_do_mundo`). Sem isto, uma instalação nova ficava com um
+    # estado chamado "ilha da Curação" — o nome que o país tinha ANTES da
+    # tradução, porque as cidades entram antes dela.
+    paises = {(x.get('sigla') or '').upper(): x['para'] for x in mapa['paises']}
     estados = {((x.get('sigla') or '').upper(), normalize_text(x['de'])): x['para']
                for x in mapa['estados']}
     exato, por_nome = {}, {}
@@ -118,7 +124,7 @@ def mapa_para_quem_importa(caminho=None):
     for chave, nomes in por_nome.items():
         if len(nomes) == 1:
             exato[chave] = next(iter(nomes))
-    return estados, exato
+    return paises, estados, exato
 
 
 def em_portugues_na_criacao(tabela, sigla, nome, estado=''):

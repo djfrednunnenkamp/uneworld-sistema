@@ -163,46 +163,37 @@ class PortaDosNomesTest(TestCase):
 
 
 class PortaDaImportacaoTest(TestCase):
-    """O BOTÃO que traz o mundo é só do superusuário.
+    """A PORTA DE IMPORTAR O MUNDO NÃO EXISTE MAIS — e é isso que se cobra aqui.
 
-    A ação roda por horas, baixa centenas de megabytes e multiplica o catálogo
-    que o sistema inteiro usa para achar lugar. Quem a dispara tem de ser quem
-    responde pelo sistema — não quem recebeu a permissão de mexer em
-    Configurações."""
+    Ela atendia o botão "Trazer do GeoNames" da tela de Configurações: uma ação
+    de uso único, que rodava por horas e multiplicava o catálogo. O botão saiu e
+    a rota saiu com ele; encher o catálogo passou a acontecer sozinho quando o
+    sistema sobe (`manage.py preparar_catalogo_de_lugares`, chamado pelo
+    `entrypoint.sh`).
 
-    def setUp(self):
+    O teste ficou porque a rota que some tem de somar de verdade: uma rota
+    esquecida no roteador é uma ação de horas a um POST de distância."""
+
+    def test_a_rota_de_importar_o_mundo_nao_existe_mais(self):
         from django.contrib.auth import get_user_model
         from rest_framework.test import APIClient
-        U = get_user_model()
-        self.su = U.objects.create_user(username='zz_su', email='zz_su@x.com', password='x',
-                                        is_superuser=True, is_staff=True)
-        self.comum = U.objects.create_user(username='zz_comum', email='zz_comum@x.com', password='x')
-        self.cli = APIClient()
+        cli = APIClient()
+        cli.force_authenticate(get_user_model().objects.create_user(
+            username='zz_su', email='zz_su@x.com', password='x', is_superuser=True, is_staff=True))
+        r = cli.post('/api/config/geo/nomes/importar/', {'escopo': 'planeta'})
+        self.assertEqual(r.status_code, 404, 'a rota de importar o mundo ainda responde')
 
-    def test_usuario_comum_nao_pode(self):
-        self.cli.force_authenticate(self.comum)
-        r = self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'nomes'})
-        self.assertEqual(r.status_code, 403)
-
-    def test_sem_entrar_nao_pode(self):
-        r = self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'nomes'})
-        self.assertIn(r.status_code, (401, 403))
-
-    def test_superusuario_dispara_a_tarefa(self):
-        """A resposta é o id da tarefa — o trabalho corre no servidor e a barra
-        da lateral acompanha, mesmo se a pessoa fechar o navegador."""
-        from unittest.mock import patch
-        self.cli.force_authenticate(self.su)
-        with patch('config_api.views.run_job', return_value='abc123') as run:
-            r = self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'nomes'})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {'job_id': 'abc123'})
-        self.assertTrue(run.called)
-
-    def test_o_planeta_avisa_no_rotulo_o_que_vai_fazer(self):
-        """A barra fica horas na tela: ela tem de dizer o que está rodando."""
-        from unittest.mock import patch
-        self.cli.force_authenticate(self.su)
-        with patch('config_api.views.run_job', return_value='x') as run:
-            self.cli.post('/api/config/geo/nomes/importar/', {'escopo': 'planeta'})
-        self.assertIn('Cidades do mundo', run.call_args[0][1])
+    def test_as_acoes_de_importar_pais_estado_e_cidade_da_internet_tambem_sairam(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        cli = APIClient()
+        cli.force_authenticate(get_user_model().objects.create_user(
+            username='zz_su2', email='zz_su2@x.com', password='x', is_superuser=True, is_staff=True))
+        for rota in ('/api/config/countries/import/', '/api/config/countries/import-cascade/',
+                     '/api/config/states/import/', '/api/config/cities/import/'):
+            r = cli.post(rota, {})
+            # 404 quando o caminho sumiu; 405 quando o roteador ainda casa o
+            # caminho com a rota de UM registro ("import" no lugar do id) e
+            # recusa o POST. O que não pode é ele ser aceito e disparar a
+            # importação — por isso o que se cobra é não ser 2xx.
+            self.assertGreaterEqual(r.status_code, 400, f'{rota} ainda dispara a importação')

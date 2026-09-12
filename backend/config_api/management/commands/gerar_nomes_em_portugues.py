@@ -479,13 +479,18 @@ class Command(BaseCommand):
         # cidade-estado e a região em volta, por exemplo). A primeira vale.
         ja_no_mapa = set()
 
-        # ── países: a tabela curada, e só ela ───────────────────────────────
+        # ── países: a tabela inteira, não só o que muda ─────────────────────
+        #
+        # São os 249, inclusive os que já estão certos aqui. A renomeação acha o
+        # país pela SIGLA (o nome é o que se quer trocar), então o nome que está
+        # no servidor não importa: cada sigla recebe o nome da tabela venha de
+        # onde vier o catálogo. Um mapa com apenas o que muda AQUI deixaria um
+        # servidor que tenha "Netherlands" preso no inglês para sempre.
+        #
+        # `de` é o nome de agora e serve para ler o diff; quem manda é `para`.
         for pais in ConfigCountry.objects.exclude(code='').order_by('code'):
             novo = PAISES.get((pais.code or '').upper())
-            # Comparação exata: "Polónia" e "Polônia" têm o mesmo normalizado, e
-            # comparar por ele deixava de fora as onze correções de acento que
-            # são o motivo de a tabela de países existir.
-            if novo and novo != pais.name:
+            if novo:
                 saida['paises'].append({'sigla': pais.code.upper(), 'de': pais.name,
                                         'para': novo, 'fonte': 'curado'})
 
@@ -543,7 +548,16 @@ class Command(BaseCommand):
             if sigla in PAISES_SO_CURADOS and not _curado(TROCAS, sigla, atual):
                 contas['cidade de país só curado'] += 1
                 continue
-            novo, origem = self._decidir(atual, novo_bruto, populacao, sigla)
+            # O piso de homônimo (ver `PISO_DE_HOMONIMO`) só faz sentido quando
+            # existe homônimo: onde o país tem UMA cidade com aquele nome, não
+            # há o que confundir, e exigir tamanho ali só deixava de fora os
+            # lugares pequenos e únicos — a cidade do Vaticano, com oitocentos
+            # habitantes, ficava sem o nome em português por causa das quatro
+            # Philadelphias dos Estados Unidos.
+            quantas = len(achados) if len(achados) > 1 else len(
+                cidades.get((sigla, normalize_text(atual))) or [1])
+            novo, origem = self._decidir(atual, novo_bruto, populacao, sigla,
+                                         homonimos=quantas)
             if not novo:
                 contas[f'cidade {origem}'] += 1
                 continue
@@ -662,10 +676,14 @@ class Command(BaseCommand):
                                          'para': nome_novo, 'fonte': 'curado'})
                 curados += 1
                 continue
-            cidade = (ConfigCity.objects.filter(state__country__code__iexact=sigla,
-                                                name_ascii=normalize_text(atual),
-                                                populacao__gte=PISO_DE_HOMONIMO)
-                      .select_related('state').order_by('-populacao').first())
+            doNome = ConfigCity.objects.filter(state__country__code__iexact=sigla,
+                                               name_ascii=normalize_text(atual))
+            # Mesmo critério da passada das cidades: o piso só vale contra
+            # HOMÔNIMO. Cidade única no país entra pelo nome curado, por menor
+            # que ela seja.
+            if doNome.count() > 1:
+                doNome = doNome.filter(populacao__gte=PISO_DE_HOMONIMO)
+            cidade = doNome.select_related('state').order_by('-populacao').first()
             if cidade is None or cidade.name == nome_novo:
                 continue
             if (sigla, normalize_text(cidade.name)) in {
@@ -697,7 +715,7 @@ class Command(BaseCommand):
             self.stdout.write(f'  ({motivo}: {n})')
         self.stdout.write(self.style.SUCCESS(f'  gravado em {destino}'))
 
-    def _decidir(self, atual, doGeoNames, populacao=None, sigla=''):
+    def _decidir(self, atual, doGeoNames, populacao=None, sigla='', homonimos=1):
         """O nome que vale para este lugar, e de onde ele veio.
 
         A ordem é sempre a mesma: a mão humana primeiro (`TROCAS`), a recusa
@@ -706,7 +724,7 @@ class Command(BaseCommand):
         """
         mao = _curado(TROCAS, sigla, atual)
         if mao:
-            if populacao is not None and populacao < PISO_DE_HOMONIMO:
+            if homonimos > 1 and populacao is not None and populacao < PISO_DE_HOMONIMO:
                 return None, 'homônimo pequeno de nome curado'
             return (mao, 'curado') if mao != atual else (None, 'já em português')
         if not doGeoNames:

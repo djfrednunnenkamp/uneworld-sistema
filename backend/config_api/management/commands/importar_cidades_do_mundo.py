@@ -277,7 +277,7 @@ class Command(BaseCommand):
         # O mapa de nomes em português, lido UMA vez (ver
         # `nomesEmPortugues.mapa_para_quem_importa`): é o que faz a cidade nova
         # nascer "Praga" em vez de "Prague" num catálogo já em português.
-        self._pt_estados, self._pt_cidades = mapa_para_quem_importa()
+        self._pt_paises, self._pt_estados, self._pt_cidades = mapa_para_quem_importa()
         # O nome CRU da divisão sai do mesmo download do mapa de divisões (ver
         # `_mapa_de_divisoes`): o normalizado serve para casar, o cru para criar.
         self._divisoes_cruas = {}
@@ -368,7 +368,10 @@ class Command(BaseCommand):
             # continua sendo pulada — criar um estado "Brasil" ao lado dos 27
             # seria estrago pior que a cidade faltando.
             if not nome_do_estado and estados_reais[sigla] <= 1:
-                nome_do_estado = paises[sigla].name
+                # O nome do país JÁ EM PORTUGUÊS: as cidades entram antes da
+                # tradução, e sem isto a instalação nova ficava com um estado
+                # chamado "ilha da Curação" para sempre.
+                nome_do_estado = self._pt_paises.get(sigla) or paises[sigla].name
             estado = casar_estado(nome_do_estado, do_pais)
             if not estado:
                 if not (o['criar_estados'] and nome_do_estado):
@@ -381,10 +384,27 @@ class Command(BaseCommand):
                 # 'HEA', '00' — e era ele que virava o nome do estado, deixando
                 # no cadastro estados chamados "88" e "HEA".
                 bruto = self._divisoes_cruas.get(f'{sigla}.{div}') or nome_do_estado
-                estado = ConfigState.objects.create(
-                    country=paises[sigla],
-                    name=em_portugues_na_criacao(self._pt_estados, sigla, bruto)[:100])
-                do_pais[normalize_text(estado.name)] = estado
+                nome_novo = em_portugues_na_criacao(self._pt_estados, sigla, bruto)[:100]
+                # `get_or_create` e não `create`: dois caminhos podem chegar ao
+                # mesmo nome de estado (o nome da fonte e o nome em português
+                # apontando para a mesma divisão), e um erro de integridade aqui
+                # derrubaria a importação inteira — no PostgreSQL ele ainda
+                # aborta a transação e leva junto o lote de cidades.
+                estado, _ = ConfigState.objects.get_or_create(
+                    country=paises[sigla], name=nome_novo)
+                # O ESTADO FICA GUARDADO PELOS DOIS NOMES: o que a fonte usa e o
+                # que ele recebeu. Eles podem ser diferentes — o mapa de nomes
+                # em português batiza "Prague" como "Praga" na hora de criar —, e
+                # a próxima cidade da mesma divisão chega perguntando pelo nome
+                # DA FONTE. Guardando só o nome novo, a pergunta não achava nada
+                # e o comando tentava criar o estado outra vez: numa instalação
+                # do zero isso parava a importação inteira com
+                # "UNIQUE constraint failed: configstate.country_id, name" —
+                # 249 países criados e ZERO cidades.
+                for chave in (normalize_text(estado.name), normalize_text(bruto),
+                              normalize_text(nome_do_estado)):
+                    if chave:
+                        do_pais[chave] = estado
                 estados.setdefault(sigla, do_pais)
                 estados_reais[sigla] += 1
 

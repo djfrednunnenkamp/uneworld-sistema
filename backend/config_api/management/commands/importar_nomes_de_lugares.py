@@ -50,7 +50,10 @@ from config_api.nomesDeLugar import acrescentar_varios, casar_estado
 from config_api.textsearch import normalize_text
 
 GEONAMES = 'https://download.geonames.org/export/dump'
+#: O mesmo arquivo em dois endereços — o `raw.githubusercontent` devolve 503
+#: quando está congestionado, e a etapa inteira se perde por causa disso.
 PAISES_JSON = 'https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json'
+PAISES_JSON_ESPELHO = 'https://cdn.jsdelivr.net/gh/mledoze/countries@master/dist/countries.json'
 
 #: As traduções que valem a pena. Guardar chinês e russo em alfabeto próprio não
 #: ajuda quem digita aqui, e gastaria o teto de nomes por lugar.
@@ -91,12 +94,32 @@ class Command(BaseCommand):
                        help='Só a impressão digital do catálogo (para comparar antes e depois).')
 
     # ── infra ────────────────────────────────────────────────────────────────
-    def _baixar(self, url, binario=False):
+    def _baixar(self, url, binario=False, tentativas=4):
+        """Baixa, e TENTA DE NOVO quando a rede tropeça.
+
+        Não é hipótese: numa subida de teste o GitHub devolveu 503
+        ("Backend.max_conn reached") no arquivo de países e a etapa inteira se
+        perdeu. São minutos de download; perdê-los por um segundo ruim é o que
+        deixa o catálogo pela metade.
+        """
+        import time
+
         import requests
         self.stdout.write(f'  baixando {url.split("/")[-1]}…')
-        r = requests.get(url, timeout=180, headers={'User-Agent': 'UneWorld/1.0 (catalogo de lugares)'})
-        r.raise_for_status()
-        return r.content if binario else r.text
+        for tentativa in range(1, tentativas + 1):
+            try:
+                r = requests.get(url, timeout=180,
+                                 headers={'User-Agent': 'UneWorld/1.0 (catalogo de lugares)'})
+                r.raise_for_status()
+                return r.content if binario else r.text
+            except requests.RequestException as e:
+                if tentativa == tentativas:
+                    raise
+                espera = 5 * tentativa
+                self.stdout.write(self.style.WARNING(
+                    f'  {type(e).__name__} — tentando de novo em {espera}s '
+                    f'({tentativa}/{tentativas - 1})'))
+                time.sleep(espera)
 
     def _linhas_do_zip(self, url, nome_interno):
         dados = self._baixar(url, binario=True)
@@ -110,7 +133,11 @@ class Command(BaseCommand):
     def importar_paises(self):
         import json
         self.stdout.write(self.style.MIGRATE_HEADING('Países'))
-        dados = json.loads(self._baixar(PAISES_JSON))
+        try:
+            dados = json.loads(self._baixar(PAISES_JSON))
+        except Exception:                                # noqa: BLE001
+            self.stdout.write(self.style.WARNING('  tentando o espelho…'))
+            dados = json.loads(self._baixar(PAISES_JSON_ESPELHO))
         por_sigla = {c.code.upper(): c for c in ConfigCountry.objects.exclude(code='')}
         novos = 0
         for item in dados:

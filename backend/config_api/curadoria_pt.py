@@ -28,66 +28,284 @@ Depois rode `python manage.py gerar_nomes_em_portugues` e confira o diff do
 arquivo gerado.
 """
 
-#: PAÍSES — o nome novo, por sigla ISO.
+#: PAÍSES — O NOME QUE CADA SIGLA ISO DEVE TER. Os 249, não só os que mudam.
 #:
-#: O catálogo de países já nasceu em português (veio do `mledoze/countries`, que
-#: traz a tradução), mas em português de PORTUGAL: "Vietname", "Irão",
-#: "Polónia". Esta tabela é a passada de pt-BR, e nela entram três tipos de
-#: caso — a variante brasileira, o erro de digitação que estava no catálogo
+#: País é o único nível em que a renomeação acha o lugar pela SIGLA, e não pelo
+#: nome (ver `nomesEmPortugues.achar_lugar`) — o nome do país é o que se quer
+#: trocar, então procurar por ele seria circular. Isso tem uma consequência
+#: prática que só aparece em servidor: **o nome que está lá não importa**. Se o
+#: catálogo de um servidor tiver "Netherlands" onde este tem "Holanda", uma
+#: tabela com apenas os nomes que mudam NO DESENVOLVIMENTO não conserta aquele
+#: servidor — ele fica com o inglês para sempre. Com os 249 aqui, cada sigla
+#: recebe o nome certo venha de onde vier o catálogo.
+#:
+#: A lista nasceu do catálogo depois da passada de pt-BR. Os nomes vinham do
+#: `mledoze/countries`, que traz a tradução — em português de PORTUGAL:
+#: "Vietname", "Irão", "Polónia". A passada corrigiu 42, de três tipos: a
+#: variante brasileira, o erro de digitação que estava no catálogo
 #: ("Azerbeijão", "São Vincente") e a ambiguidade que atrapalha de verdade
 #: (havia "Ilhas Virgens" e "Ilhas Virgens dos Estados Unidos": qual é a
 #: britânica?).
 #:
-#: O que NÃO está aqui ficou de fora de propósito: "Holanda" (é como se vende,
-#: e é português), "Palestina", "Hong Kong", "Macau", "Bahrein", "Kiribati",
-#: "Burkina Faso" e "República Democrática do Congo" — o padrão pt-BR sugere
-#: outro nome para cada um ("Países Baixos", "Territórios palestinos",
-#: "Hong Kong, RAE da China", "Barein", "Quiribati", "Burquina Faso",
-#: "Congo - Kinshasa"), e nenhum deles é o nome que alguém usa aqui.
+#: O que foi DEIXADO como está, de propósito: "Holanda" (é como se vende, e é
+#: português), "Palestina", "Hong Kong", "Macau", "Bahrein", "Kiribati",
+#: "Burkina Faso", "Anguilla" e "República Democrática do Congo" — o padrão
+#: pt-BR sugere outro nome para cada um ("Países Baixos", "Territórios
+#: palestinos", "Hong Kong, RAE da China", "Barein", "Quiribati", "Burquina
+#: Faso", "Anguila", "Congo - Kinshasa"), e nenhum deles é o nome que alguém
+#: usa aqui.
+#:
+#: Mudou de nome de verdade (um país se renomeou)? Troque aqui e rode
+#: `gerar_nomes_em_portugues`.
 PAISES = {
-    # ── o acento é o de Portugal: ó/é onde aqui se escreve ô/ê ──────────────
-    'AM': 'Armênia',                      # estava "Arménia"
-    'EE': 'Estônia',                      # estava "Estónia"
-    'KE': 'Quênia',                       # estava "Quénia"
-    'LV': 'Letônia',                      # estava "Letónia"
-    'MC': 'Mônaco',                       # estava "Mónaco"
-    'MK': 'Macedônia do Norte',           # estava "Macedónia do Norte"
-    'NC': 'Nova Caledônia',               # estava "Nova Caledónia"
-    'PL': 'Polônia',                      # estava "Polónia"
-    'RO': 'Romênia',                      # estava "Roménia"
-    'SI': 'Eslovênia',                    # estava "Eslovénia"
-    'YE': 'Iêmen',                        # estava "Iémen"
-    'MG': 'Madagascar',                   # estava "Madagáscar"
-    'PE': 'Peru',                         # estava "Perú", que não é português
-    # ── o resto ─────────────────────────────────────────────────────────────
-    'AX': 'Ilhas Aland',                  # "Alândia" é a forma portuguesa
-    'AZ': 'Azerbaijão',                   # estava "Azerbeijão"
+    'AD': 'Andorra',
+    'AE': 'Emirados Árabes Unidos',
+    'AF': 'Afeganistão',
+    'AG': 'Antígua e Barbuda',
+    'AI': 'Anguilla',
+    'AL': 'Albânia',
+    'AM': 'Armênia',
+    'AO': 'Angola',
+    'AQ': 'Antártida',
+    'AR': 'Argentina',
+    'AS': 'Samoa Americana',
+    'AT': 'Áustria',
+    'AU': 'Austrália',
+    'AW': 'Aruba',
+    'AX': 'Ilhas Aland',
+    'AZ': 'Azerbaijão',
+    'BA': 'Bósnia e Herzegovina',
+    'BB': 'Barbados',
+    'BD': 'Bangladesh',
+    'BE': 'Bélgica',
+    'BF': 'Burkina Faso',
+    'BG': 'Bulgária',
+    'BH': 'Bahrein',
+    'BI': 'Burundi',
+    'BJ': 'Benin',
+    'BL': 'São Bartolomeu',
+    'BM': 'Bermudas',
+    'BN': 'Brunei',
+    'BO': 'Bolívia',
+    'BQ': 'Países Baixos Caribenhos',
+    'BR': 'Brasil',
+    'BS': 'Bahamas',
+    'BT': 'Butão',
+    'BV': 'Ilha Bouvet',
     'BW': 'Botsuana',
-    'BY': 'Bielorrússia',                 # estava com um r só
-    'CG': 'República do Congo',           # "Congo" sozinho confunde com a RDC
-    'CW': 'Curaçao',                      # estava "ilha da Curação"
-    'CZ': 'República Tcheca',             # "Chéquia"/"Tchéquia" ninguém usa aqui
-    'DJ': 'Djibuti',                      # "Djibouti" é francês
-    'GL': 'Groenlândia',                  # "Gronelândia" é de Portugal
+    'BY': 'Bielorrússia',
+    'BZ': 'Belize',
+    'CA': 'Canadá',
+    'CC': 'Ilhas Cocos (Keeling)',
+    'CD': 'República Democrática do Congo',
+    'CF': 'República Centro-Africana',
+    'CG': 'República do Congo',
+    'CH': 'Suíça',
+    'CI': 'Costa do Marfim',
+    'CK': 'Ilhas Cook',
+    'CL': 'Chile',
+    'CM': 'Camarões',
+    'CN': 'China',
+    'CO': 'Colômbia',
+    'CR': 'Costa Rica',
+    'CU': 'Cuba',
+    'CV': 'Cabo Verde',
+    'CW': 'Curaçao',
+    'CX': 'Ilha do Natal',
+    'CY': 'Chipre',
+    'CZ': 'República Tcheca',
+    'DE': 'Alemanha',
+    'DJ': 'Djibuti',
+    'DK': 'Dinamarca',
+    'DM': 'Dominica',
+    'DO': 'República Dominicana',
+    'DZ': 'Argélia',
+    'EC': 'Equador',
+    'EE': 'Estônia',
+    'EG': 'Egito',
+    'EH': 'Saara Ocidental',
+    'ER': 'Eritreia',
+    'ES': 'Espanha',
+    'ET': 'Etiópia',
+    'FI': 'Finlândia',
+    'FJ': 'Fiji',
+    'FK': 'Ilhas Malvinas',
+    'FM': 'Micronésia',
+    'FO': 'Ilhas Faroé',
+    'FR': 'França',
+    'GA': 'Gabão',
+    'GB': 'Reino Unido',
+    'GD': 'Granada',
+    'GE': 'Geórgia',
+    'GF': 'Guiana Francesa',
+    'GG': 'Guernsey',
+    'GH': 'Gana',
+    'GI': 'Gibraltar',
+    'GL': 'Groenlândia',
+    'GM': 'Gâmbia',
+    'GN': 'Guiné',
+    'GP': 'Guadalupe',
+    'GQ': 'Guiné Equatorial',
+    'GR': 'Grécia',
+    'GS': 'Ilhas Geórgia do Sul e Sandwich do Sul',
+    'GT': 'Guatemala',
+    'GU': 'Guam',
+    'GW': 'Guiné-Bissau',
+    'GY': 'Guiana',
+    'HK': 'Hong Kong',
     'HM': 'Ilhas Heard e McDonald',
-    'IR': 'Irã',                          # "Irão" é de Portugal
+    'HN': 'Honduras',
+    'HR': 'Croácia',
+    'HT': 'Haiti',
+    'HU': 'Hungria',
+    'ID': 'Indonésia',
+    'IE': 'Irlanda',
+    'IL': 'Israel',
+    'IM': 'Ilha de Man',
+    'IN': 'Índia',
+    'IO': 'Território Britânico do Oceano Índico',
+    'IQ': 'Iraque',
+    'IR': 'Irã',
+    'IS': 'Islândia',
+    'IT': 'Itália',
+    'JE': 'Jersey',
+    'JM': 'Jamaica',
+    'JO': 'Jordânia',
+    'JP': 'Japão',
+    'KE': 'Quênia',
+    'KG': 'Quirguistão',
+    'KH': 'Camboja',
+    'KI': 'Kiribati',
+    'KM': 'Comores',
+    'KN': 'São Cristóvão e Nevis',
+    'KP': 'Coreia do Norte',
+    'KR': 'Coreia do Sul',
+    'KW': 'Kuwait',
     'KY': 'Ilhas Cayman',
+    'KZ': 'Cazaquistão',
+    'LA': 'Laos',
+    'LB': 'Líbano',
+    'LC': 'Santa Lúcia',
+    'LI': 'Liechtenstein',
+    'LK': 'Sri Lanka',
+    'LR': 'Libéria',
+    'LS': 'Lesoto',
+    'LT': 'Lituânia',
+    'LU': 'Luxemburgo',
+    'LV': 'Letônia',
+    'LY': 'Líbia',
+    'MA': 'Marrocos',
+    'MC': 'Mônaco',
+    'MD': 'Moldávia',
+    'ME': 'Montenegro',
+    'MG': 'Madagascar',
+    'MH': 'Ilhas Marshall',
+    'MK': 'Macedônia do Norte',
+    'ML': 'Mali',
     'MM': 'Mianmar',
+    'MN': 'Mongólia',
+    'MO': 'Macau',
     'MP': 'Ilhas Marianas do Norte',
+    'MQ': 'Martinica',
+    'MR': 'Mauritânia',
+    'MS': 'Montserrat',
+    'MT': 'Malta',
+    'MU': 'Maurício',
+    'MV': 'Maldivas',
     'MW': 'Malaui',
+    'MX': 'México',
+    'MY': 'Malásia',
+    'MZ': 'Moçambique',
+    'NA': 'Namíbia',
+    'NC': 'Nova Caledônia',
+    'NE': 'Níger',
+    'NF': 'Ilha Norfolk',
+    'NG': 'Nigéria',
+    'NI': 'Nicarágua',
+    'NL': 'Holanda',
+    'NO': 'Noruega',
+    'NP': 'Nepal',
+    'NR': 'Nauru',
+    'NU': 'Niue',
+    'NZ': 'Nova Zelândia',
+    'OM': 'Omã',
+    'PA': 'Panamá',
+    'PE': 'Peru',
+    'PF': 'Polinésia Francesa',
     'PG': 'Papua-Nova Guiné',
+    'PH': 'Filipinas',
+    'PK': 'Paquistão',
+    'PL': 'Polônia',
     'PM': 'São Pedro e Miquelão',
+    'PN': 'Ilhas Pitcairn',
+    'PR': 'Porto Rico',
+    'PS': 'Palestina',
+    'PT': 'Portugal',
+    'PW': 'Palau',
+    'PY': 'Paraguai',
+    'QA': 'Catar',
+    'RE': 'Reunião',
+    'RO': 'Romênia',
+    'RS': 'Sérvia',
+    'RU': 'Rússia',
+    'RW': 'Ruanda',
+    'SA': 'Arábia Saudita',
+    'SB': 'Ilhas Salomão',
+    'SC': 'Seicheles',
+    'SD': 'Sudão',
+    'SE': 'Suécia',
+    'SG': 'Singapura',
+    'SH': 'Santa Helena, Ascensão e Tristão da Cunha',
+    'SI': 'Eslovênia',
     'SJ': 'Svalbard e Jan Mayen',
-    'SX': 'Sint Maarten',                 # o lado holandês; o francês (MF) é São Martinho
+    'SK': 'Eslováquia',
+    'SL': 'Serra Leoa',
+    'SM': 'San Marino',
+    'SN': 'Senegal',
+    'SO': 'Somália',
+    'SR': 'Suriname',
+    'SS': 'Sudão do Sul',
+    'ST': 'São Tomé e Príncipe',
+    'SV': 'El Salvador',
+    'SX': 'Sint Maarten',
+    'SY': 'Síria',
+    'SZ': 'Suazilândia',
     'TC': 'Ilhas Turcas e Caicos',
+    'TD': 'Chade',
+    'TF': 'Terras Austrais e Antárticas Francesas',
+    'TG': 'Togo',
+    'TH': 'Tailândia',
     'TJ': 'Tadjiquistão',
+    'TK': 'Tokelau',
+    'TL': 'Timor-Leste',
     'TM': 'Turcomenistão',
+    'TN': 'Tunísia',
+    'TO': 'Tonga',
+    'TR': 'Turquia',
     'TT': 'Trinidad e Tobago',
-    'TW': 'Taiwan',                       # estava "Ilha Formosa"
-    'VC': 'São Vicente e Granadinas',     # estava "São Vincente"
-    'VG': 'Ilhas Virgens Britânicas',     # estava "Ilhas Virgens", sem dizer quais
+    'TV': 'Tuvalu',
+    'TW': 'Taiwan',
+    'TZ': 'Tanzânia',
+    'UA': 'Ucrânia',
+    'UG': 'Uganda',
+    'UM': 'Ilhas Menores Distantes dos Estados Unidos',
+    'US': 'Estados Unidos',
+    'UY': 'Uruguai',
+    'UZ': 'Uzbequistão',
+    'VA': 'Cidade do Vaticano',
+    'VC': 'São Vicente e Granadinas',
+    'VE': 'Venezuela',
+    'VG': 'Ilhas Virgens Britânicas',
     'VI': 'Ilhas Virgens Americanas',
-    'VN': 'Vietnã',                       # "Vietname" é de Portugal
+    'VN': 'Vietnã',
+    'VU': 'Vanuatu',
+    'WF': 'Wallis e Futuna',
+    'WS': 'Samoa',
+    'XK': 'Kosovo',
+    'YE': 'Iêmen',
+    'YT': 'Mayotte',
+    'ZA': 'África do Sul',
+    'ZM': 'Zâmbia',
     'ZW': 'Zimbábue',
 }
 

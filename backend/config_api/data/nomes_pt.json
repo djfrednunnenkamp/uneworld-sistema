@@ -3,9 +3,87 @@
  "fonte_das_cidades": "cities500",
  "paises": [
   {
+   "sigla": "AD",
+   "de": "Andorra",
+   "para": "Andorra",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AE",
+   "de": "Emirados Árabes Unidos",
+   "para": "Emirados Árabes Unidos",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AF",
+   "de": "Afeganistão",
+   "para": "Afeganistão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AG",
+   "de": "Antígua e Barbuda",
+   "para": "Antígua e Barbuda",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AI",
+   "de": "Anguilla",
+   "para": "Anguilla",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AL",
+   "de": "Albânia",
+   "para": "Albânia",
+   "fonte": "curado"
+  },
+  {
    "sigla": "AM",
    "de": "Arménia",
    "para": "Armênia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AO",
+   "de": "Angola",
+   "para": "Angola",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AQ",
+   "de": "Antártida",
+   "para": "Antártida",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AR",
+   "de": "Argentina",
+   "para": "Argentina",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AS",
+   "de": "Samoa Americana",
+   "para": "Samoa Americana",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AT",
+   "de": "Áustria",
+   "para": "Áustria",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AU",
+   "de": "Austrália",
+   "para": "Austrália",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "AW",
+   "de": "Aruba",
+   "para": "Aruba",
    "fonte": "curado"
   },
   {
@@ -21,6 +99,114 @@
    "fonte": "curado"
   },
   {
+   "sigla": "BA",
+   "de": "Bósnia e Herzegovina",
+   "para": "Bósnia e Herzegovina",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BB",
+   "de": "Barbados",
+   "para": "Barbados",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BD",
+   "de": "Bangladesh",
+   "para": "Bangladesh",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BE",
+   "de": "Bélgica",
+   "para": "Bélgica",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BF",
+   "de": "Burkina Faso",
+   "para": "Burkina Faso",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BG",
+   "de": "Bulgária",
+   "para": "Bulgária",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BH",
+   "de": "Bahrein",
+   "para": "Bahrein",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BI",
+   "de": "Burundi",
+   "para": "Burundi",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BJ",
+   "de": "Benin",
+   "para": "Benin",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BL",
+   "de": "São Bartolomeu",
+   "para": "São Bartolomeu",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BM",
+   "de": "Bermudas",
+   "para": "Bermudas",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BN",
+   "de": "Brunei",
+   "para": "Brunei",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BO",
+   "de": "Bolívia",
+   "para": "Bolívia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BQ",
+   "de": "Países Baixos Caribenhos",
+   "para": "Países Baixos Caribenhos",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BR",
+   "de": "Brasil",
+   "para": "Brasil",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BS",
+   "de": "Bahamas",
+   "para": "Bahamas",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BT",
+   "de": "Butão",
+   "para": "Butão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "BV",
+   "de": "Ilha Bouvet",
+   "para": "Ilha Bouvet",
+   "fonte": "curado"
+  },
+  {
    "sigla": "BW",
    "de": "Botswana",
    "para": "Botsuana",
@@ -33,9 +219,99 @@
    "fonte": "curado"
   },
   {
+   "sigla": "BZ",
+   "de": "Belize",
+   "para": "Belize",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CA",
+   "de": "Canadá",
+   "para": "Canadá",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CC",
+   "de": "Ilhas Cocos (Keeling)",
+   "para": "Ilhas Cocos (Keeling)",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CD",
+   "de": "República Democrática do Congo",
+   "para": "República Democrática do Congo",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CF",
+   "de": "República Centro-Africana",
+   "para": "República Centro-Africana",
+   "fonte": "curado"
+  },
+  {
    "sigla": "CG",
    "de": "Congo",
    "para": "República do Congo",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CH",
+   "de": "Suíça",
+   "para": "Suíça",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CI",
+   "de": "Costa do Marfim",
+   "para": "Costa do Marfim",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CK",
+   "de": "Ilhas Cook",
+   "para": "Ilhas Cook",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CL",
+   "de": "Chile",
+   "para": "Chile",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CM",
+   "de": "Camarões",
+   "para": "Camarões",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CN",
+   "de": "China",
+   "para": "China",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CO",
+   "de": "Colômbia",
+   "para": "Colômbia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CR",
+   "de": "Costa Rica",
+   "para": "Costa Rica",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CU",
+   "de": "Cuba",
+   "para": "Cuba",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CV",
+   "de": "Cabo Verde",
+   "para": "Cabo Verde",
    "fonte": "curado"
   },
   {
@@ -45,9 +321,27 @@
    "fonte": "curado"
   },
   {
+   "sigla": "CX",
+   "de": "Ilha do Natal",
+   "para": "Ilha do Natal",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "CY",
+   "de": "Chipre",
+   "para": "Chipre",
+   "fonte": "curado"
+  },
+  {
    "sigla": "CZ",
    "de": "Chéquia",
    "para": "República Tcheca",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "DE",
+   "de": "Alemanha",
+   "para": "Alemanha",
    "fonte": "curado"
   },
   {
@@ -57,9 +351,153 @@
    "fonte": "curado"
   },
   {
+   "sigla": "DK",
+   "de": "Dinamarca",
+   "para": "Dinamarca",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "DM",
+   "de": "Dominica",
+   "para": "Dominica",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "DO",
+   "de": "República Dominicana",
+   "para": "República Dominicana",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "DZ",
+   "de": "Argélia",
+   "para": "Argélia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "EC",
+   "de": "Equador",
+   "para": "Equador",
+   "fonte": "curado"
+  },
+  {
    "sigla": "EE",
    "de": "Estónia",
    "para": "Estônia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "EG",
+   "de": "Egito",
+   "para": "Egito",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "EH",
+   "de": "Saara Ocidental",
+   "para": "Saara Ocidental",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ER",
+   "de": "Eritreia",
+   "para": "Eritreia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ES",
+   "de": "Espanha",
+   "para": "Espanha",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ET",
+   "de": "Etiópia",
+   "para": "Etiópia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "FI",
+   "de": "Finlândia",
+   "para": "Finlândia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "FJ",
+   "de": "Fiji",
+   "para": "Fiji",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "FK",
+   "de": "Ilhas Malvinas",
+   "para": "Ilhas Malvinas",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "FM",
+   "de": "Micronésia",
+   "para": "Micronésia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "FO",
+   "de": "Ilhas Faroé",
+   "para": "Ilhas Faroé",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "FR",
+   "de": "França",
+   "para": "França",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GA",
+   "de": "Gabão",
+   "para": "Gabão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GB",
+   "de": "Reino Unido",
+   "para": "Reino Unido",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GD",
+   "de": "Granada",
+   "para": "Granada",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GE",
+   "de": "Geórgia",
+   "para": "Geórgia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GF",
+   "de": "Guiana Francesa",
+   "para": "Guiana Francesa",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GG",
+   "de": "Guernsey",
+   "para": "Guernsey",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GH",
+   "de": "Gana",
+   "para": "Gana",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GI",
+   "de": "Gibraltar",
+   "para": "Gibraltar",
    "fonte": "curado"
   },
   {
@@ -69,9 +507,141 @@
    "fonte": "curado"
   },
   {
+   "sigla": "GM",
+   "de": "Gâmbia",
+   "para": "Gâmbia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GN",
+   "de": "Guiné",
+   "para": "Guiné",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GP",
+   "de": "Guadalupe",
+   "para": "Guadalupe",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GQ",
+   "de": "Guiné Equatorial",
+   "para": "Guiné Equatorial",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GR",
+   "de": "Grécia",
+   "para": "Grécia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GS",
+   "de": "Ilhas Geórgia do Sul e Sandwich do Sul",
+   "para": "Ilhas Geórgia do Sul e Sandwich do Sul",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GT",
+   "de": "Guatemala",
+   "para": "Guatemala",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GU",
+   "de": "Guam",
+   "para": "Guam",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GW",
+   "de": "Guiné-Bissau",
+   "para": "Guiné-Bissau",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "GY",
+   "de": "Guiana",
+   "para": "Guiana",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "HK",
+   "de": "Hong Kong",
+   "para": "Hong Kong",
+   "fonte": "curado"
+  },
+  {
    "sigla": "HM",
    "de": "Ilha Heard e Ilhas McDonald",
    "para": "Ilhas Heard e McDonald",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "HN",
+   "de": "Honduras",
+   "para": "Honduras",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "HR",
+   "de": "Croácia",
+   "para": "Croácia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "HT",
+   "de": "Haiti",
+   "para": "Haiti",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "HU",
+   "de": "Hungria",
+   "para": "Hungria",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ID",
+   "de": "Indonésia",
+   "para": "Indonésia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IE",
+   "de": "Irlanda",
+   "para": "Irlanda",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IL",
+   "de": "Israel",
+   "para": "Israel",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IM",
+   "de": "Ilha de Man",
+   "para": "Ilha de Man",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IN",
+   "de": "Índia",
+   "para": "Índia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IO",
+   "de": "Território Britânico do Oceano Índico",
+   "para": "Território Britânico do Oceano Índico",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IQ",
+   "de": "Iraque",
+   "para": "Iraque",
    "fonte": "curado"
   },
   {
@@ -81,9 +651,93 @@
    "fonte": "curado"
   },
   {
+   "sigla": "IS",
+   "de": "Islândia",
+   "para": "Islândia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "IT",
+   "de": "Itália",
+   "para": "Itália",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "JE",
+   "de": "Jersey",
+   "para": "Jersey",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "JM",
+   "de": "Jamaica",
+   "para": "Jamaica",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "JO",
+   "de": "Jordânia",
+   "para": "Jordânia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "JP",
+   "de": "Japão",
+   "para": "Japão",
+   "fonte": "curado"
+  },
+  {
    "sigla": "KE",
    "de": "Quénia",
    "para": "Quênia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KG",
+   "de": "Quirguistão",
+   "para": "Quirguistão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KH",
+   "de": "Camboja",
+   "para": "Camboja",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KI",
+   "de": "Kiribati",
+   "para": "Kiribati",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KM",
+   "de": "Comores",
+   "para": "Comores",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KN",
+   "de": "São Cristóvão e Nevis",
+   "para": "São Cristóvão e Nevis",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KP",
+   "de": "Coreia do Norte",
+   "para": "Coreia do Norte",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KR",
+   "de": "Coreia do Sul",
+   "para": "Coreia do Sul",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "KW",
+   "de": "Kuwait",
+   "para": "Kuwait",
    "fonte": "curado"
   },
   {
@@ -93,9 +747,81 @@
    "fonte": "curado"
   },
   {
+   "sigla": "KZ",
+   "de": "Cazaquistão",
+   "para": "Cazaquistão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LA",
+   "de": "Laos",
+   "para": "Laos",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LB",
+   "de": "Líbano",
+   "para": "Líbano",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LC",
+   "de": "Santa Lúcia",
+   "para": "Santa Lúcia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LI",
+   "de": "Liechtenstein",
+   "para": "Liechtenstein",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LK",
+   "de": "Sri Lanka",
+   "para": "Sri Lanka",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LR",
+   "de": "Libéria",
+   "para": "Libéria",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LS",
+   "de": "Lesoto",
+   "para": "Lesoto",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LT",
+   "de": "Lituânia",
+   "para": "Lituânia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LU",
+   "de": "Luxemburgo",
+   "para": "Luxemburgo",
+   "fonte": "curado"
+  },
+  {
    "sigla": "LV",
    "de": "Letónia",
    "para": "Letônia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "LY",
+   "de": "Líbia",
+   "para": "Líbia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MA",
+   "de": "Marrocos",
+   "para": "Marrocos",
    "fonte": "curado"
   },
   {
@@ -105,9 +831,27 @@
    "fonte": "curado"
   },
   {
+   "sigla": "MD",
+   "de": "Moldávia",
+   "para": "Moldávia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ME",
+   "de": "Montenegro",
+   "para": "Montenegro",
+   "fonte": "curado"
+  },
+  {
    "sigla": "MG",
    "de": "Madagáscar",
    "para": "Madagascar",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MH",
+   "de": "Ilhas Marshall",
+   "para": "Ilhas Marshall",
    "fonte": "curado"
   },
   {
@@ -117,9 +861,27 @@
    "fonte": "curado"
   },
   {
+   "sigla": "ML",
+   "de": "Mali",
+   "para": "Mali",
+   "fonte": "curado"
+  },
+  {
    "sigla": "MM",
    "de": "Myanmar",
    "para": "Mianmar",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MN",
+   "de": "Mongólia",
+   "para": "Mongólia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MO",
+   "de": "Macau",
+   "para": "Macau",
    "fonte": "curado"
   },
   {
@@ -129,9 +891,69 @@
    "fonte": "curado"
   },
   {
+   "sigla": "MQ",
+   "de": "Martinica",
+   "para": "Martinica",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MR",
+   "de": "Mauritânia",
+   "para": "Mauritânia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MS",
+   "de": "Montserrat",
+   "para": "Montserrat",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MT",
+   "de": "Malta",
+   "para": "Malta",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MU",
+   "de": "Maurício",
+   "para": "Maurício",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MV",
+   "de": "Maldivas",
+   "para": "Maldivas",
+   "fonte": "curado"
+  },
+  {
    "sigla": "MW",
    "de": "Malawi",
    "para": "Malaui",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MX",
+   "de": "México",
+   "para": "México",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MY",
+   "de": "Malásia",
+   "para": "Malásia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "MZ",
+   "de": "Moçambique",
+   "para": "Moçambique",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NA",
+   "de": "Namíbia",
+   "para": "Namíbia",
    "fonte": "curado"
   },
   {
@@ -141,15 +963,105 @@
    "fonte": "curado"
   },
   {
+   "sigla": "NE",
+   "de": "Níger",
+   "para": "Níger",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NF",
+   "de": "Ilha Norfolk",
+   "para": "Ilha Norfolk",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NG",
+   "de": "Nigéria",
+   "para": "Nigéria",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NI",
+   "de": "Nicarágua",
+   "para": "Nicarágua",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NL",
+   "de": "Holanda",
+   "para": "Holanda",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NO",
+   "de": "Noruega",
+   "para": "Noruega",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NP",
+   "de": "Nepal",
+   "para": "Nepal",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NR",
+   "de": "Nauru",
+   "para": "Nauru",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NU",
+   "de": "Niue",
+   "para": "Niue",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "NZ",
+   "de": "Nova Zelândia",
+   "para": "Nova Zelândia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "OM",
+   "de": "Omã",
+   "para": "Omã",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PA",
+   "de": "Panamá",
+   "para": "Panamá",
+   "fonte": "curado"
+  },
+  {
    "sigla": "PE",
    "de": "Perú",
    "para": "Peru",
    "fonte": "curado"
   },
   {
+   "sigla": "PF",
+   "de": "Polinésia Francesa",
+   "para": "Polinésia Francesa",
+   "fonte": "curado"
+  },
+  {
    "sigla": "PG",
    "de": "Papua Nova Guiné",
    "para": "Papua-Nova Guiné",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PH",
+   "de": "Filipinas",
+   "para": "Filipinas",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PK",
+   "de": "Paquistão",
+   "para": "Paquistão",
    "fonte": "curado"
   },
   {
@@ -165,9 +1077,117 @@
    "fonte": "curado"
   },
   {
+   "sigla": "PN",
+   "de": "Ilhas Pitcairn",
+   "para": "Ilhas Pitcairn",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PR",
+   "de": "Porto Rico",
+   "para": "Porto Rico",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PS",
+   "de": "Palestina",
+   "para": "Palestina",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PT",
+   "de": "Portugal",
+   "para": "Portugal",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PW",
+   "de": "Palau",
+   "para": "Palau",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "PY",
+   "de": "Paraguai",
+   "para": "Paraguai",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "QA",
+   "de": "Catar",
+   "para": "Catar",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "RE",
+   "de": "Reunião",
+   "para": "Reunião",
+   "fonte": "curado"
+  },
+  {
    "sigla": "RO",
    "de": "Roménia",
    "para": "Romênia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "RS",
+   "de": "Sérvia",
+   "para": "Sérvia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "RU",
+   "de": "Rússia",
+   "para": "Rússia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "RW",
+   "de": "Ruanda",
+   "para": "Ruanda",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SA",
+   "de": "Arábia Saudita",
+   "para": "Arábia Saudita",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SB",
+   "de": "Ilhas Salomão",
+   "para": "Ilhas Salomão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SC",
+   "de": "Seicheles",
+   "para": "Seicheles",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SD",
+   "de": "Sudão",
+   "para": "Sudão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SE",
+   "de": "Suécia",
+   "para": "Suécia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SG",
+   "de": "Singapura",
+   "para": "Singapura",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SH",
+   "de": "Santa Helena, Ascensão e Tristão da Cunha",
+   "para": "Santa Helena, Ascensão e Tristão da Cunha",
    "fonte": "curado"
   },
   {
@@ -183,9 +1203,75 @@
    "fonte": "curado"
   },
   {
+   "sigla": "SK",
+   "de": "Eslováquia",
+   "para": "Eslováquia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SL",
+   "de": "Serra Leoa",
+   "para": "Serra Leoa",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SM",
+   "de": "San Marino",
+   "para": "San Marino",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SN",
+   "de": "Senegal",
+   "para": "Senegal",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SO",
+   "de": "Somália",
+   "para": "Somália",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SR",
+   "de": "Suriname",
+   "para": "Suriname",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SS",
+   "de": "Sudão do Sul",
+   "para": "Sudão do Sul",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ST",
+   "de": "São Tomé e Príncipe",
+   "para": "São Tomé e Príncipe",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SV",
+   "de": "El Salvador",
+   "para": "El Salvador",
+   "fonte": "curado"
+  },
+  {
    "sigla": "SX",
    "de": "São Martinho",
    "para": "Sint Maarten",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SY",
+   "de": "Síria",
+   "para": "Síria",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "SZ",
+   "de": "Suazilândia",
+   "para": "Suazilândia",
    "fonte": "curado"
   },
   {
@@ -195,9 +1281,45 @@
    "fonte": "curado"
   },
   {
+   "sigla": "TD",
+   "de": "Chade",
+   "para": "Chade",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TF",
+   "de": "Terras Austrais e Antárticas Francesas",
+   "para": "Terras Austrais e Antárticas Francesas",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TG",
+   "de": "Togo",
+   "para": "Togo",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TH",
+   "de": "Tailândia",
+   "para": "Tailândia",
+   "fonte": "curado"
+  },
+  {
    "sigla": "TJ",
    "de": "Tajiquistão",
    "para": "Tadjiquistão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TK",
+   "de": "Tokelau",
+   "para": "Tokelau",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TL",
+   "de": "Timor-Leste",
+   "para": "Timor-Leste",
    "fonte": "curado"
   },
   {
@@ -207,9 +1329,33 @@
    "fonte": "curado"
   },
   {
+   "sigla": "TN",
+   "de": "Tunísia",
+   "para": "Tunísia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TO",
+   "de": "Tonga",
+   "para": "Tonga",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TR",
+   "de": "Turquia",
+   "para": "Turquia",
+   "fonte": "curado"
+  },
+  {
    "sigla": "TT",
    "de": "Trinidade e Tobago",
    "para": "Trinidad e Tobago",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "TV",
+   "de": "Tuvalu",
+   "para": "Tuvalu",
    "fonte": "curado"
   },
   {
@@ -219,9 +1365,63 @@
    "fonte": "curado"
   },
   {
+   "sigla": "TZ",
+   "de": "Tanzânia",
+   "para": "Tanzânia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "UA",
+   "de": "Ucrânia",
+   "para": "Ucrânia",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "UG",
+   "de": "Uganda",
+   "para": "Uganda",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "UM",
+   "de": "Ilhas Menores Distantes dos Estados Unidos",
+   "para": "Ilhas Menores Distantes dos Estados Unidos",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "US",
+   "de": "Estados Unidos",
+   "para": "Estados Unidos",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "UY",
+   "de": "Uruguai",
+   "para": "Uruguai",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "UZ",
+   "de": "Uzbequistão",
+   "para": "Uzbequistão",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "VA",
+   "de": "Cidade do Vaticano",
+   "para": "Cidade do Vaticano",
+   "fonte": "curado"
+  },
+  {
    "sigla": "VC",
    "de": "São Vincente e Granadinas",
    "para": "São Vicente e Granadinas",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "VE",
+   "de": "Venezuela",
+   "para": "Venezuela",
    "fonte": "curado"
   },
   {
@@ -243,9 +1443,51 @@
    "fonte": "curado"
   },
   {
+   "sigla": "VU",
+   "de": "Vanuatu",
+   "para": "Vanuatu",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "WF",
+   "de": "Wallis e Futuna",
+   "para": "Wallis e Futuna",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "WS",
+   "de": "Samoa",
+   "para": "Samoa",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "XK",
+   "de": "Kosovo",
+   "para": "Kosovo",
+   "fonte": "curado"
+  },
+  {
    "sigla": "YE",
    "de": "Iémen",
    "para": "Iêmen",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "YT",
+   "de": "Mayotte",
+   "para": "Mayotte",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ZA",
+   "de": "África do Sul",
+   "para": "África do Sul",
+   "fonte": "curado"
+  },
+  {
+   "sigla": "ZM",
+   "de": "Zâmbia",
+   "para": "Zâmbia",
    "fonte": "curado"
   },
   {
@@ -22114,6 +23356,13 @@
    "de": "Urganch",
    "para": "Urgench",
    "fonte": "geonames"
+  },
+  {
+   "sigla": "VA",
+   "estado": "Cidade do Vaticano",
+   "de": "Vatican City",
+   "para": "Cidade do Vaticano",
+   "fonte": "curado"
   },
   {
    "sigla": "VN",

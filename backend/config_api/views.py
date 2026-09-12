@@ -534,128 +534,16 @@ class CountryViewSet(viewsets.ModelViewSet):
     queryset = ConfigCountry.objects.annotate(state_count_a=Count('states'))
     serializer_class = CountrySerializer
     pagination_class = None
-    get_permissions = _settings_perm('settings_countries', action_perms={
-        'import_default': 'import_web', 'import_cascade': 'import_web',
-    })
+    get_permissions = _settings_perm('settings_countries')
 
-    @action(detail=False, methods=['post'], url_path='import')
-    def import_default(self, request):
-        def task(progress):
-            progress(0, 1)
-            try:
-                r = requests.get('https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json', timeout=20)
-                if not r.ok:
-                    raise RuntimeError('Falha ao buscar países.')
-            except Exception:
-                raise RuntimeError('Erro de conexão.')
-            rows = r.json()
-            if not isinstance(rows, list):
-                raise RuntimeError('Resposta inesperada da API de países.')
-            created = 0
-            total = len(rows)
-            for i, c in enumerate(rows, 1):
-                if not isinstance(c, dict):
-                    continue
-                name = (c.get('translations') or {}).get('por', {}).get('common') or c.get('name', {}).get('common')
-                if not name:
-                    continue
-                code = c.get('cca2', '')
-                continent = _get_continent(REGION_TO_CONTINENT.get(c.get('region', '')))
-                obj, was_created = ConfigCountry.objects.get_or_create(name=name, defaults={'code': code, 'continent': continent})
-                if was_created:
-                    created += 1
-                elif continent and not obj.continent_id:
-                    obj.continent = continent
-                    obj.save(update_fields=['continent'])
-                if i % 10 == 0 or i == total:
-                    progress(i, total)
-            return {'total': ConfigCountry.objects.count(), 'created': created}
+    # As AÇÕES DE IMPORTAR DA INTERNET saíram daqui (país, estado, cidade, a
+    # cascata e o catálogo do GeoNames). Elas existiam para botões de uso ÚNICO
+    # — encher o catálogo de lugares na primeira vez —, e esse trabalho passou a
+    # acontecer sozinho quando o sistema sobe: ver
+    # `manage.py preparar_catalogo_de_lugares`, chamado pelo `entrypoint.sh`.
+    # Os comandos continuam existindo para quem quiser rodar à mão.
 
-        job_id = run_job('countries', 'Países', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
-    @action(detail=False, methods=['post'], url_path='import-cascade')
-    def import_cascade(self, request):
-        """Importa todos os países e, para cada um, seus estados e as cidades de
-        cada estado — tudo em sequência, em um único job de longa duração."""
-        def fetch_states(country):
-            try:
-                if country.code == 'BR':
-                    r = requests.get('https://servicodados.ibge.gov.br/api/v1/localidades/estados?orderBy=nome', timeout=15)
-                    return [{'name': s['nome'], 'code': s['sigla']} for s in r.json()] if r.ok else []
-                r = requests.post('https://countriesnow.space/api/v0.1/countries/states',
-                                   json={'country': country.name}, timeout=15)
-                return [{'name': s['name'], 'code': s.get('state_code', '')} for s in r.json().get('data', {}).get('states', [])] if r.ok else []
-            except Exception:
-                return []
-
-        def fetch_cities(state, country):
-            try:
-                if country.code == 'BR' and state.code:
-                    r = requests.get(f'https://servicodados.ibge.gov.br/api/v1/localidades/estados/{state.code}/municipios', timeout=15)
-                    return [m['nome'] for m in r.json()] if r.ok else []
-                r = requests.post('https://countriesnow.space/api/v0.1/countries/state/cities',
-                                   json={'country': country.name, 'state': state.name}, timeout=15)
-                return list(r.json().get('data', [])) if r.ok else []
-            except Exception:
-                return []
-
-        def task(progress):
-            progress(0, 1)
-            try:
-                r = requests.get('https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json', timeout=20)
-                rows = r.json() if r.ok else []
-            except Exception:
-                rows = []
-            if not isinstance(rows, list) or not rows:
-                # A API às vezes responde 200 com um JSON de erro (dict/string) em vez
-                # de uma lista — sem essa checagem, "for c in rows" iterava os
-                # caracteres da string e quebrava com 'str' object has no attribute 'get'.
-                raise RuntimeError('Não foi possível buscar a lista de países (resposta inesperada da API).')
-            for c in rows:
-                if not isinstance(c, dict):
-                    continue
-                name = (c.get('translations') or {}).get('por', {}).get('common') or c.get('name', {}).get('common')
-                if not name:
-                    continue
-                continent = _get_continent(REGION_TO_CONTINENT.get(c.get('region', '')))
-                obj, was_created = ConfigCountry.objects.get_or_create(name=name, defaults={'code': c.get('cca2', ''), 'continent': continent})
-                if not was_created and continent and not obj.continent_id:
-                    obj.continent = continent
-                    obj.save(update_fields=['continent'])
-
-            countries = list(ConfigCountry.objects.all())
-            total = len(countries)
-            new_states = new_cities = 0
-            failed = 0
-            for ci, country in enumerate(countries, 1):
-                try:
-                    for s in fetch_states(country):
-                        _, created = ConfigState.objects.get_or_create(
-                            country=country, name=s['name'], defaults={'code': s['code']})
-                        if created:
-                            new_states += 1
-                    for state in country.states.all():
-                        names = fetch_cities(state, country)
-                        if names:
-                            before = state.cities.count()
-                            from .textsearch import normalize_text
-                            ConfigCity.objects.bulk_create(
-                                [ConfigCity(state=state, name=n, name_ascii=normalize_text(n)) for n in names], ignore_conflicts=True)
-                            new_cities += state.cities.count() - before
-                except Exception:
-                    # Um país com falha (ex: banco ocupado por outra importação em
-                    # paralelo) não pode travar a importação inteira — segue para o
-                    # próximo e reporta quantos falharam no resultado final.
-                    failed += 1
-                progress(ci, total)
-            result = {'countries': ConfigCountry.objects.count(), 'new_states': new_states, 'new_cities': new_cities}
-            if failed:
-                result['failed_countries'] = failed
-            return result
-
-        job_id = run_job('countries_cascade', 'Países + Estados + Cidades (tudo)', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
 
 # ── Tipos de Documento ────────────────────────────────────────────────────
@@ -2085,64 +1973,6 @@ class CitySerializer(serializers.ModelSerializer):
                   'latitude', 'longitude']
 
 
-@api_view(['POST'])
-@permission_classes([IsSuperUser])
-def importar_catalogo_de_lugares(request):
-    """O BOTÃO QUE TRAZ O MUNDO — cidades e os outros nomes delas.
-
-    É o trabalho dos dois comandos (`importar_cidades_do_mundo` e
-    `importar_nomes_de_lugares`) numa tarefa de fundo só, para não precisar de
-    terminal no servidor. A barra da lateral mostra porcentagem e tempo
-    estimado, como em toda importação do sistema.
-
-    `escopo`:
-      · `nomes`   — só os outros nomes (traduções e grafias). Minutos.
-      · `planeta` — o arquivo completo do GeoNames: 5,1 milhões de lugares
-        habitados, país a país, e depois os nomes. Horas, e é para rodar fora
-        do horário de pico — não por risco, mas porque o banco fica ocupado.
-
-    **Não altera nem apaga nada**: só insere cidade que falta e nome que falta.
-    Nenhum roteiro muda de destino por causa disto.
-    """
-    from io import StringIO
-
-    from django.core.management import call_command
-
-    escopo = (request.data.get('escopo') or 'nomes').strip()
-    so = (request.data.get('so') or '').strip()
-
-    def task(progress):
-        saida = StringIO()
-        if escopo == 'planeta':
-            """O planeta tem duas metades, e a primeira é muito maior: as
-            cidades (um país por passo) e depois os nomes. A barra anda pelos
-            países; os nomes entram como os últimos passos."""
-            from config_api.management.commands.importar_cidades_do_mundo import Command as Cidades
-            comando = Cidades()
-            comando.stdout = saida
-            # Reserva os 4 últimos passos para a etapa dos nomes, para a barra
-            # não parar em 100% e continuar trabalhando.
-            # A régua é de mil passos: a leitura do arquivo ocupa os primeiros
-            # 20%, os países vão até 980, e os nomes fecham os últimos 20.
-            comando.importar_planeta(
-                tuple(x.strip().upper() for x in so.split(',') if x.strip()),
-                False, lambda feito, total: progress(feito, 1000))
-            base = 980
-        else:
-            base = 0
-            progress(0, 1000)
-
-        for i, alvo in enumerate(('paises', 'estados', 'cidades'), 1):
-            call_command('importar_nomes_de_lugares', **{alvo: True, 'stdout': saida})
-            progress(base + int(i / 3 * (1000 - base)), 1000)
-        progress(1000, 1000)
-        return {'detalhe': saida.getvalue()[-3000:]}
-
-    rotulo = 'Cidades do mundo + outros nomes' if escopo == 'planeta' else 'Outros nomes dos lugares'
-    job_id = run_job('place_names', rotulo, task)
-    return Response({'job_id': job_id})
-
-
 class PlaceNameSerializer(serializers.ModelSerializer):
     """UM NOME A MAIS de um país, estado ou cidade.
 
@@ -2370,7 +2200,7 @@ class CityViewSet(viewsets.ModelViewSet):
             return base.filter(state__country_id__in=prefer_ids).order_by('name')[:200]
         return base.order_by('name')[:200]
 
-    get_permissions = _settings_perm('settings_countries', action_perms={'import_for_state': 'import_web'})
+    get_permissions = _settings_perm('settings_countries')
 
     def perform_create(self, serializer):
         state = get_object_or_404(ConfigState, pk=self.request.data.get('state_id'))
@@ -2406,42 +2236,6 @@ class CityViewSet(viewsets.ModelViewSet):
         cidade.save(update_fields=['latitude', 'longitude'])
         return Response(CitySerializer(cidade).data)
 
-    @action(detail=False, methods=['post'], url_path='import')
-    def import_for_state(self, request):
-        state_id = request.data.get('state_id')
-        try:
-            state = ConfigState.objects.select_related('country').get(pk=state_id)
-        except ConfigState.DoesNotExist:
-            return Response({'error': 'Estado não encontrado.'}, status=404)
-
-        def task(progress):
-            progress(0, 1)
-            try:
-                if state.country.code == 'BR' and state.code:
-                    r = requests.get(
-                        f'https://servicodados.ibge.gov.br/api/v1/localidades/estados/{state.code}/municipios',
-                        timeout=15)
-                    names = [m['nome'] for m in r.json()] if r.ok else []
-                else:
-                    r = requests.post('https://countriesnow.space/api/v0.1/countries/state/cities',
-                                       json={'country': state.country.name, 'state': state.name}, timeout=15)
-                    names = list(r.json().get('data', [])) if r.ok else []
-            except Exception:
-                raise RuntimeError('Erro ao importar cidades.')
-            total = len(names)
-            before = state.cities.count()
-            CHUNK = 200
-            for i in range(0, total, CHUNK):
-                chunk = names[i:i + CHUNK]
-                from .textsearch import normalize_text
-                ConfigCity.objects.bulk_create(
-                    [ConfigCity(state=state, name=n, name_ascii=normalize_text(n)) for n in chunk], ignore_conflicts=True)
-                progress(min(i + CHUNK, total), total)
-            after = state.cities.count()
-            return {'total': after, 'created': after - before}
-
-        job_id = run_job('cities', f'Cidades — {state.name}', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
 
 class StateViewSet(viewsets.ModelViewSet):
@@ -2458,42 +2252,12 @@ class StateViewSet(viewsets.ModelViewSet):
                     .annotate(city_count_a=Count('cities')).order_by('country__name', 'name'))
         return ConfigState.objects.none()
 
-    get_permissions = _settings_perm('settings_countries', action_perms={'import_for_country': 'import_web'})
+    get_permissions = _settings_perm('settings_countries')
 
     def perform_create(self, serializer):
         country = get_object_or_404(ConfigCountry, pk=self.request.data.get('country_id'))
         serializer.save(country=country)
 
-    @action(detail=False, methods=['post'], url_path='import')
-    def import_for_country(self, request):
-        country_id = request.data.get('country_id')
-        try:
-            country = ConfigCountry.objects.get(pk=country_id)
-        except ConfigCountry.DoesNotExist:
-            return Response({'error': 'País não encontrado.'}, status=404)
-
-        def task(progress):
-            progress(0, 1)
-            try:
-                if country.code == 'BR':
-                    r = requests.get('https://servicodados.ibge.gov.br/api/v1/localidades/estados?orderBy=nome', timeout=15)
-                    rows = [{'name': s['nome'], 'code': s['sigla']} for s in r.json()] if r.ok else []
-                else:
-                    r = requests.post('https://countriesnow.space/api/v0.1/countries/states', json={'country': country.name}, timeout=15)
-                    rows = [{'name': s['name'], 'code': s.get('state_code', '')} for s in r.json().get('data', {}).get('states', [])] if r.ok else []
-            except Exception:
-                raise RuntimeError('Erro ao importar estados.')
-            created = 0
-            total = len(rows)
-            for i, s in enumerate(rows, 1):
-                _, ok = ConfigState.objects.get_or_create(country=country, name=s['name'], defaults={'code': s['code']})
-                if ok:
-                    created += 1
-                progress(i, total)
-            return {'total': country.states.count(), 'created': created}
-
-        job_id = run_job('states', f'Estados — {country.name}', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
 
 # ── Tipos de Acomodação ────────────────────────────────────────────────────

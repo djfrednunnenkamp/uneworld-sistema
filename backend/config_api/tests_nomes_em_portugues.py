@@ -241,7 +241,26 @@ class RenomearParaPortuguesTest(TestCase):
         for nivel in ('paises', 'estados', 'cidades'):
             for linha in real[nivel]:
                 self.assertTrue(linha.get('de') and linha.get('para'), linha)
-                self.assertNotEqual(linha['de'], linha['para'], linha)
+                if nivel != 'paises':
+                    # Estado e cidade são achados PELO NOME, então uma entrada
+                    # que não muda nada seria ruído. País é achado pela SIGLA e
+                    # a tabela é a lista dos 249: a entrada que já está certa
+                    # aqui é justamente a que conserta um servidor que tenha
+                    # outro nome naquela sigla.
+                    self.assertNotEqual(linha['de'], linha['para'], linha)
+
+    def test_o_mapa_tem_os_249_paises_e_nomes_unicos(self):
+        """A tabela de países é a lista inteira — é o que garante o pt-BR em
+        qualquer servidor, e não só no banco de quem gerou o mapa. E os nomes
+        têm de ser únicos: a coluna é `unique`, então dois países com o mesmo
+        nome de destino fariam um deles ser pulado por conflito."""
+        paises = carregar_mapa()['paises']
+        self.assertGreater(len(paises), 200, 'o mapa não tem a tabela inteira de países')
+        destinos = [x['para'] for x in paises]
+        repetidos = {n for n in destinos if destinos.count(n) > 1}
+        self.assertFalse(repetidos, f'nome de país repetido no mapa: {repetidos}')
+        siglas = [x['sigla'] for x in paises]
+        self.assertEqual(len(siglas), len(set(siglas)), 'sigla repetida no mapa')
 
     def test_nome_que_nao_serve(self):
         self.assertEqual(serve_como_nome_pt('  '), '')

@@ -1,0 +1,116 @@
+"""O PREPARO DO CATÁLOGO — o que antes era botão e agora acontece na subida.
+
+O que estes testes cobram é o que não pode falhar num servidor: as etapas
+decidem sozinhas se ainda são necessárias (para subir o container dez vezes não
+refazer o trabalho), e **nenhuma etapa pode derrubar as outras nem a subida** —
+sem internet, o sistema tem de subir igual.
+"""
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.test import TestCase
+
+from .management.commands import preparar_catalogo_de_lugares as preparo
+from .models import ConfigCity, ConfigCountry, ConfigPlaceName, ConfigState
+
+
+class PreparoDoCatalogoTest(TestCase):
+    def _rodar(self, **extra):
+        """Roda o comando com as importações trocadas por dublês, e devolve
+        (etapas chamadas, saída)."""
+        chamadas = []
+
+        def fingir(nome, *a, **k):
+            chamadas.append(nome)
+
+        saida = StringIO()
+        with patch.object(preparo, 'call_command', fingir):
+            call_command('preparar_catalogo_de_lugares', stdout=saida, stderr=saida, **extra)
+        return chamadas, saida.getvalue()
+
+    # ── o que decide se a etapa roda ─────────────────────────────────────────
+    def test_catalogo_vazio_pede_todas_as_etapas(self):
+        """A instalação nova: sem país não há estado, e sem estado a importação
+        de cidades pula tudo — por isso "os países" vem primeiro."""
+        chamadas, _ = self._rodar()
+        self.assertEqual(chamadas, ['importar_paises',
+                                    'importar_cidades_do_mundo',      # as que faltam
+                                    'importar_cidades_do_mundo',      # o planeta
+                                    'importar_nomes_de_lugares',
+                                    'nomes_em_portugues'])
+
+    def test_catalogo_com_os_paises_nao_os_importa_de_novo(self):
+        """O servidor que já tem os 249: a etapa zero é uma consulta e nada
+        mais. Subir o container dez vezes não refaz o trabalho."""
+        with patch.object(ConfigCountry.objects, 'count', lambda: preparo.PISO_DOS_PAISES + 1):
+            chamadas, _ = self._rodar()
+        self.assertNotIn('importar_paises', chamadas)
+
+    def test_pais_que_ja_tem_cidade_nao_e_pedido_de_novo(self):
+        """A etapa das cidades que faltam olha país por país: bastando que os 59
+        tenham cidade, ela sai da lista."""
+        for sigla in preparo.PAISES_SEM_CIDADE.split(','):
+            pais = ConfigCountry.objects.create(name=f'País {sigla}', code=sigla)
+            estado = ConfigState.objects.create(country=pais, name=f'Estado {sigla}')
+            ConfigCity.objects.create(state=estado, name=f'Cidade {sigla}')
+        chamadas, saida = self._rodar()
+        self.assertIn('0 países sem cidade', saida)
+        # Sobram o planeta (o catálogo é pequeno), os nomes e o português.
+        self.assertEqual(chamadas.count('importar_cidades_do_mundo'), 1)
+
+    def test_sem_planeta_pula_so_a_etapa_das_horas(self):
+        chamadas, saida = self._rodar(sem_planeta=True)
+        self.assertEqual(chamadas, ['importar_paises',
+                                    'importar_cidades_do_mundo',
+                                    'importar_nomes_de_lugares',
+                                    'nomes_em_portugues'])
+
+    def test_o_portugues_roda_sempre_e_por_ultimo(self):
+        """Ele é o que põe em português o que as etapas de cima trouxeram — e é
+        barato e sem internet, então não tem por que ser condicional."""
+        chamadas, _ = self._rodar()
+        self.assertEqual(chamadas[-1], 'nomes_em_portugues')
+
+    def test_conferir_nao_chama_nada(self):
+        chamadas, saida = self._rodar(conferir=True)
+        self.assertEqual(chamadas, [])
+        self.assertIn('faria, nesta ordem', saida)
+
+    # ── o que não pode acontecer ─────────────────────────────────────────────
+    def test_etapa_que_falha_nao_derruba_as_outras(self):
+        """É o caso do servidor sem internet, e é o motivo de o `entrypoint.sh`
+        poder chamar este comando sem medo: a etapa quebrada vira uma linha no
+        log e as seguintes continuam."""
+        chamadas = []
+
+        def fingir(nome, *a, **k):
+            chamadas.append(nome)
+            if nome == 'importar_nomes_de_lugares':
+                raise RuntimeError('sem internet')
+
+        saida = StringIO()
+        with patch.object(preparo, 'call_command', fingir):
+            call_command('preparar_catalogo_de_lugares', stdout=saida, stderr=saida)
+        self.assertIn('sem internet', saida.getvalue())
+        self.assertIn('tenta de novo na próxima subida', saida.getvalue())
+        self.assertEqual(chamadas[-1], 'nomes_em_portugues', 'a etapa seguinte não rodou')
+
+    def test_nenhuma_falha_escapa_do_comando(self):
+        """Se escapasse, o `&&` do entrypoint pararia a subida do sistema."""
+        def explodir(nome, *a, **k):
+            raise RuntimeError('tudo quebrado')
+
+        saida = StringIO()
+        with patch.object(preparo, 'call_command', explodir):
+            call_command('preparar_catalogo_de_lugares', stdout=saida, stderr=saida)
+        self.assertIn('tudo quebrado', saida.getvalue())
+
+    def test_catalogo_pronto_pede_so_o_portugues(self):
+        """O estado do servidor depois da primeira subida: nada a baixar."""
+        with patch.object(ConfigCity.objects, 'count', lambda: preparo.PISO_DO_PLANETA + 1), \
+             patch.object(ConfigCountry.objects, 'count', lambda: preparo.PISO_DOS_PAISES + 1), \
+             patch.object(ConfigPlaceName.objects, 'count', lambda: preparo.PISO_DOS_NOMES + 1), \
+             patch.object(preparo.Command, '_paises_sem_cidade', lambda self, a, b: []):
+            chamadas, _ = self._rodar()
+        self.assertEqual(chamadas, ['nomes_em_portugues'])
