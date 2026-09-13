@@ -2109,13 +2109,77 @@ def geo_busca(request):
 #: quatro.
 TETO_DA_BUSCA = 60
 
+#: QUANTAS CIDADES DE UM ESTADO VÃO POR VEZ, na coluna de Países & Estados.
+#:
+#: Ela mandava o estado INTEIRO. Medido neste catálogo: São Paulo são 5.329
+#: cidades e 1.036 kB; o Paraná, 7.549 e 1.479 kB — para uma coluna que mostra
+#: quinze linhas de cada vez. E o navegador tinha de desenhar todas: clicar em
+#: São Paulo travava a aba por MAIS DE UM MINUTO (medido: o próprio depurador
+#: parava de responder).
+TETO_DO_ESTADO = 100
+
+#: E o teto de quem pede mais. Ninguém precisa de mil cidades numa resposta;
+#: quem precisa de todas usa a exportação CSV, que é feita para isso.
+TETO_PEDIDO_DO_ESTADO = 1000
+
 
 class CityViewSet(viewsets.ModelViewSet):
     serializer_class = CitySerializer
     pagination_class = None
 
+    def _cidades_do_estado(self, base, state_id):
+        """AS CIDADES DE UM ESTADO, AOS POUCOS E COM BUSCA NO SERVIDOR.
+
+        É a coluna "Cidades" de Configurações › Países & Estados. Ela pedia o
+        estado inteiro e desenhava tudo: com o planeta no catálogo, clicar em
+        São Paulo (5.329 cidades, 1 MB) ou no Paraná (7.549, 1,5 MB) travava a
+        aba por mais de um minuto. O servidor nunca foi o gargalo — 174 ms e 291
+        ms, medidos —; o gargalo era mandar sete mil linhas para uma coluna que
+        mostra quinze.
+
+        `q` procura DENTRO do estado (o subconjunto é pequeno, então um
+        `contains` simples resolve, ao contrário da busca geral de cidade, que
+        vasculha 3,4 milhões e precisa das camadas de `buscaDeCidade`).
+        `offset`/`limit` trazem a próxima leva quando a rolagem pede.
+
+        A FATIA SÓ ACONTECE NA LISTAGEM — quem edita e quem apaga sai antes, no
+        alto de `get_queryset`.
+        """
+        from django.db.models import Q
+
+        from .textsearch import search_terms
+
+        achados = base.filter(state_id=state_id)
+        for termo in search_terms(self.request.query_params.get('q') or ''):
+            achados = achados.filter(Q(name_ascii__contains=termo) | Q(aliases__contains=termo))
+        def numero(nome, padrao, teto):
+            bruto = (self.request.query_params.get(nome) or '').strip()
+            valor = int(bruto) if bruto.isdigit() else padrao
+            return max(0, min(valor, teto))
+
+        inicio = numero('offset', 0, 10_000_000)
+        quantos = numero('limit', TETO_DO_ESTADO, TETO_PEDIDO_DO_ESTADO) or TETO_DO_ESTADO
+        return achados[inicio:inicio + quantos]
+
     def get_queryset(self):
         from django.db.models import Case, When, Value, IntegerField
+
+        # EDITAR E APAGAR NÃO PASSAM PELAS LISTAGENS DAQUI.
+        #
+        # O `get_object` do DRF procura dentro do que este método devolve — e o
+        # que ele devolve para uma listagem é FATIADO (as sessenta da busca, as
+        # cem de um estado). Procurar dentro de uma fatia dá um 404 mentiroso:
+        # editar ou apagar uma cidade que não estivesse entre as sessenta
+        # primeiras do alfabeto respondia "não encontrado", e a tela de Países &
+        # Estados só dizia "Erro ao salvar cidade". Medido: PATCH em São Paulo →
+        # 404. (Em PostgreSQL é pior: filtrar um queryset fatiado é erro em
+        # tempo de execução.)
+        # `getattr` porque `action` só existe quando o pedido passou pelo
+        # roteador: quem instancia o ViewSet direto (o campo de cidade, e os
+        # testes que cobram as duas portas de busca) está pedindo a LISTAGEM.
+        if getattr(self, 'action', 'list') != 'list':
+            return ConfigCity.objects.select_related('state__country', 'state__country__continent')
+
         state_id = self.request.query_params.get('state_id')
         # `prefer`/`country_ids`: países a PRIORIZAR no ranking (não filtram — cidades
         # deles aparecem primeiro, mas outras cidades continuam pesquisáveis). Sem
@@ -2124,7 +2188,7 @@ class CityViewSet(viewsets.ModelViewSet):
         q = self.request.query_params.get('q')
         base = ConfigCity.objects.select_related('state__country', 'state__country__continent')
         if state_id:
-            return base.filter(state_id=state_id)
+            return self._cidades_do_estado(base, state_id)
         prefer_ids = [int(x) for x in (prefer or '').split(',') if x.strip().isdigit()]
 
         if q:
