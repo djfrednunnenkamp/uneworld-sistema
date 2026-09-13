@@ -176,6 +176,10 @@ TRACKED_MODELS = {
     # Log do Sistema. Ver `tests_config_coverage.py`: ele quebra quando entra um
     # modelo novo de Configurações sem rótulo aqui, para isto não se repetir.
     'ConfigJobRole':            'Cargo',
+    # O GRUPO da pessoa na operadora ("Time de FIT", "Comercial"). Veio com a
+    # saída da tela de Contatos: ele decide como o site agrupa a equipe na
+    # página pública, então mudar um grupo muda o que o cliente vê — é log.
+    'ConfigTeam':               'Grupo da equipe',
     'AIConnector':              'Conector de IA',
     'PaymentGateway':           'Adquirente (gateway)',
     'CardBrand':                'Bandeira de cartão',
