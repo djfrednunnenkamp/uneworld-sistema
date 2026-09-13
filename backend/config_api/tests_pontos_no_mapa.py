@@ -9,7 +9,7 @@ tem — e é boa: um país é, para este fim, o lugar onde estão as cidades del
 from django.test import TestCase
 
 from .models import ConfigCity, ConfigContinent, ConfigCountry, ConfigState
-from .pontosNoMapa import calcular, faltam
+from .pontosNoMapa import calcular, faltam, preencher_coordenadas
 
 
 class PontoDeCadaNivelTest(TestCase):
@@ -105,3 +105,76 @@ class PontoDeCadaNivelTest(TestCase):
             linha = (r.json().get('results') if isinstance(r.json(), dict) else r.json())[0]
             for campo in ('latitude', 'longitude', 'zoom'):
                 self.assertIn(campo, linha, f'{url} não manda {campo}')
+
+
+class CoordenadaQueFaltavaTest(TestCase):
+    """AS CIDADES SEM COORDENADA SÃO AS QUE MAIS IMPORTAM.
+
+    O catálogo tinha 138 mil cidades sem coordenada nenhuma — as ANTIGAS, as que
+    entraram antes do planeta. E não são um canto esquecido do cadastro: são
+    Xangai, Pequim, Istambul, Cidade do México, Bombaim, Porto, Porto Velho,
+    Porto Seguro. Exatamente as que aparecem nos roteiros.
+
+    Sem coordenada a prévia no mapa não abre para nenhuma delas — e, pior, o
+    mapa da cidade anterior ficava na tela apontando para o lugar errado.
+    """
+
+    def setUp(self):
+        self.cn = ConfigCountry.objects.create(name='China', code='CN')
+        self.xangai_estado = ConfigState.objects.create(country=self.cn, name='Xangai')
+
+    def _linha(self, nome, sigla, lat, lon):
+        c = [''] * 19
+        c[1] = c[2] = nome
+        c[4], c[5] = str(lat), str(lon)
+        c[6], c[7] = 'P', 'PPL'
+        c[8] = sigla
+        c[14] = '0'
+        return c
+
+    def test_o_nome_ANTERIOR_reconecta_a_cidade_traduzida(self):
+        """"Xangai" não existe no GeoNames, que a chama de "Shanghai" — e é o
+        próprio catálogo que guarda esse nome, na linha da renomeação."""
+        from .models import ConfigPlaceName
+        xangai = ConfigCity.objects.create(state=self.xangai_estado, name='Xangai')
+        ConfigPlaceName.objects.create(city=xangai, name='Shanghai', name_ascii='shanghai',
+                                       fonte='renomeacao')
+        conta = preencher_coordenadas([self._linha('Shanghai', 'CN', 31.22222, 121.45806)])
+        xangai.refresh_from_db()
+        self.assertEqual((xangai.latitude, xangai.longitude), (31.22222, 121.45806))
+        self.assertEqual(conta['preenchidas'], 1)
+
+    def test_o_nome_principal_tambem_serve(self):
+        cidade = ConfigCity.objects.create(state=self.xangai_estado, name='Wuhan')
+        preencher_coordenadas([self._linha('Wuhan', 'CN', 30.58333, 114.26667)])
+        cidade.refresh_from_db()
+        self.assertEqual(cidade.latitude, 30.58333)
+
+    def test_nome_que_serve_a_DOIS_lugares_nao_resolve(self):
+        """Pôr a cidade no lugar errado no mapa é pior que não pô-la."""
+        cidade = ConfigCity.objects.create(state=self.xangai_estado, name='Santa Maria')
+        preencher_coordenadas([self._linha('Santa Maria', 'CN', 10.0, 20.0),
+                               self._linha('Santa Maria', 'CN', 30.0, 40.0)])
+        cidade.refresh_from_db()
+        self.assertIsNone(cidade.latitude)
+
+    def test_quem_ja_tem_coordenada_nao_e_tocado(self):
+        cidade = ConfigCity.objects.create(state=self.xangai_estado, name='Wuhan',
+                                           latitude=1.0, longitude=2.0)
+        preencher_coordenadas([self._linha('Wuhan', 'CN', 30.58333, 114.26667)])
+        cidade.refresh_from_db()
+        self.assertEqual((cidade.latitude, cidade.longitude), (1.0, 2.0))
+
+    def test_a_fonte_de_outro_pais_nao_serve(self):
+        br = ConfigCountry.objects.create(name='Brasil', code='BR')
+        estado = ConfigState.objects.create(country=br, name='Bahia')
+        cidade = ConfigCity.objects.create(state=estado, name='Wuhan')
+        preencher_coordenadas([self._linha('Wuhan', 'CN', 30.58333, 114.26667)])
+        cidade.refresh_from_db()
+        self.assertIsNone(cidade.latitude)
+
+    def test_rodar_de_novo_nao_muda_nada(self):
+        cidade = ConfigCity.objects.create(state=self.xangai_estado, name='Wuhan')
+        fonte = [self._linha('Wuhan', 'CN', 30.58333, 114.26667)]
+        preencher_coordenadas(fonte)
+        self.assertEqual(preencher_coordenadas(fonte)['preenchidas'], 0)

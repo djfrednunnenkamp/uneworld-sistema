@@ -124,6 +124,12 @@ class Command(BaseCommand):
         from config_api.pontosNoMapa import faltam
         repetidas = len(grupos_repetidos(limite=1))
         suspeitas = grupos_suspeitos()
+        # O SINAL É "FALTA PONTO DE ESTADO", e só. A etapa também preenche a
+        # coordenada das cidades que não têm — mas trinta e nove mil delas não
+        # TÊM COMO ser resolvidas (nome ambíguo, ou lugar que a fonte não
+        # conhece): contá-las deixaria a etapa acesa para sempre, baixando a
+        # fonte a cada subida para não poder fazer nada. É a mesma regra do
+        # sinal da população: pergunta-se por trabalho que se consiga fazer.
         sem_ponto = faltam()
         self.stdout.write(self.style.MIGRATE_HEADING('Catálogo de lugares'))
         self.stdout.write(f'  {ConfigCountry.objects.count()} países · {cidades} cidades · '
@@ -259,8 +265,21 @@ class Command(BaseCommand):
                           'nenhum vínculo se moveu.')
 
     def _pontos_no_mapa(self):
-        """Onde fica cada estado, país e continente (calculado das cidades)."""
-        from config_api.pontosNoMapa import calcular
+        """Onde fica cada lugar no mapa.
+
+        Primeiro a COORDENADA DAS CIDADES QUE NÃO TÊM — 138 mil, e são as
+        antigas: Xangai, Pequim, Istambul, Porto. Só depois o ponto de estado,
+        país e continente, que sai da média das cidades: com as coordenadas
+        preenchidas, ele sai de um catálogo mais completo.
+        """
+        from config_api.pontosNoMapa import calcular, preencher_coordenadas
+        Importar = __import__('config_api.management.commands.importar_cidades_do_mundo',
+                              fromlist=['Command']).Command
+        faltando = preencher_coordenadas(
+            Importar()._linhas(FONTE_DA_POPULACAO),
+            ao_vivo=lambda n: self._na_barra('as coordenadas que faltam', n, 140_000))
+        self.stdout.write(f"  {faltando['preenchidas']} de {faltando['sem_coordenada']} cidades "
+                          'sem coordenada ganharam a sua.')
         conta = calcular(ao_vivo=lambda nivel, n: self._na_barra(f'os pontos: {nivel}', n, n or 1))
         self.stdout.write(f"  {conta['estados']} estados · {conta['paises']} países · "
                           f"{conta['continentes']} continentes ganharam ponto no mapa.")

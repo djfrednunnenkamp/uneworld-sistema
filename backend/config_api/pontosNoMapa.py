@@ -58,6 +58,71 @@ def _ponto(latitudes, longitudes):
     return round(lat, 5), round(lon, 5), _zoom(span)
 
 
+def preencher_coordenadas(linhas, ao_vivo=None, lote=2000):
+    """A COORDENADA DAS CIDADES QUE NÃO TÊM — e são as que mais importam.
+
+    O catálogo tem 138 mil cidades sem coordenada nenhuma: são as ANTIGAS, as
+    que entraram antes de o planeta ser importado. E elas não são um canto
+    esquecido do cadastro — são Xangai, Pequim, Istambul, Cidade do México,
+    Bombaim, Porto, Porto Velho, Porto Seguro. Exatamente as que aparecem nos
+    roteiros.
+
+    Sem coordenada, a prévia no mapa não abre para nenhuma delas — e, pior, o
+    mapa da cidade anterior ficava na tela apontando para o lugar errado.
+
+    A REGRA É A MESMA DA POPULAÇÃO (ver `populacaoDaFonte`): vale o nome
+    PRINCIPAL e o nome ANTERIOR (a linha `fonte='renomeacao'`, que é o catálogo
+    dizendo "isto aqui era Shanghai"), e só quando ele aponta para UM ÚNICO
+    lugar naquele país. Nome que serve a dois lugares não diz de qual se trata,
+    e pôr a cidade no lugar errado no mapa é pior que não pô-la.
+    """
+    from .models import ConfigPlaceName
+    from .textsearch import normalize_text
+
+    por_nome = {}
+    for c in linhas:
+        if len(c) < 15 or c[6] != 'P':
+            continue
+        sigla = (c[8] or '').upper()
+        try:
+            lugar = (round(float(c[4]), 5), round(float(c[5]), 5))
+        except (TypeError, ValueError):
+            continue
+        for nome in (c[1], c[2]):
+            por_nome.setdefault((sigla, normalize_text(nome)), set()).add(lugar)
+
+    siglas = {i: (c or '').upper() for i, c in
+              ConfigState.objects.values_list('id', 'country__code')}
+    nome_anterior = dict(ConfigPlaceName.objects.filter(city__isnull=False, fonte='renomeacao')
+                         .values_list('city_id', 'name_ascii'))
+
+    conta = {'sem_coordenada': 0, 'preenchidas': 0}
+    pendentes = []
+
+    def gravar():
+        if pendentes:
+            ConfigCity.objects.bulk_update(pendentes, ['latitude', 'longitude'], batch_size=1000)
+        pendentes.clear()
+
+    for cidade in (ConfigCity.objects.filter(latitude__isnull=True)
+                   .only('id', 'state_id', 'name_ascii').iterator(chunk_size=5000)):
+        conta['sem_coordenada'] += 1
+        sigla = siglas.get(cidade.state_id, '')
+        for nome in (cidade.name_ascii, nome_anterior.get(cidade.id)):
+            lugares = por_nome.get((sigla, nome), ()) if nome else ()
+            if len(lugares) == 1:
+                cidade.latitude, cidade.longitude = next(iter(lugares))
+                pendentes.append(cidade)
+                conta['preenchidas'] += 1
+                break
+        if len(pendentes) >= lote:
+            gravar()
+        if ao_vivo and conta['sem_coordenada'] % 20000 == 0:
+            ao_vivo(conta['sem_coordenada'])
+    gravar()
+    return conta
+
+
 def calcular(ao_vivo=None):
     """Calcula e grava os pontos dos três níveis. Devolve o que mudou."""
     conta = {'estados': 0, 'paises': 0, 'continentes': 0}
