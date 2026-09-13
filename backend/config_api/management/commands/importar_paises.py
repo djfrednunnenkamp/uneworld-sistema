@@ -96,12 +96,30 @@ class Command(BaseCommand):
                    (c.get('name') or {}).get('common')
             if not nome:
                 continue
+            sigla = (c.get('cca2') or '').strip().upper()
+            # A SIGLA ISO É O QUE DIZ QUE É O MESMO PAÍS — o nome, não.
+            #
+            # Casando pelo nome, o catálogo que tem "Swaziland" recebe do lado
+            # um "Essuatíni" (o país trocou de nome em 2018), os dois com a sigla
+            # SZ. E o estrago não para no cadastro duplo: a tradução para o
+            # português acha o país pela sigla e, achando DOIS, pula — então o
+            # "Swaziland" ficava em inglês para sempre. Medido numa simulação de
+            # deploy sobre o banco do `main`: a migração 0154 tirava a duplicata
+            # e este importador a recriava na mesma subida.
+            #
+            # Quem tem a sigla é o mesmo país, chame-se como se chamar hoje; o
+            # nome só decide quando não há sigla para decidir.
+            existente = (ConfigCountry.objects.filter(code__iexact=sigla).order_by('id').first()
+                         if sigla else None)
             if o['conferir']:
-                criados += 0 if ConfigCountry.objects.filter(name=nome).exists() else 1
+                criados += 0 if (existente or ConfigCountry.objects.filter(name=nome).exists()) else 1
                 continue
             cont = continente(c.get('region'))
-            pais, novo = ConfigCountry.objects.get_or_create(
-                name=nome, defaults={'code': c.get('cca2', ''), 'continent': cont})
+            if existente is not None:
+                pais, novo = existente, False
+            else:
+                pais, novo = ConfigCountry.objects.get_or_create(
+                    name=nome, defaults={'code': sigla, 'continent': cont})
             if novo:
                 criados += 1
             elif cont and not pais.continent_id:
