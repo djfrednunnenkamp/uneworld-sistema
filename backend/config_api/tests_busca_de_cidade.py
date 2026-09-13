@@ -185,3 +185,57 @@ class NomeProprioGanhaDoApelidoTests(APITestCase):
         ids = self.buscar('munique')
         self.assertEqual(ids[0], munique.id)
         self.assertIn(vilarejo.id, ids, 'o homônimo continua alcançável')
+
+
+class ACidadeCONHECIDAVemAntesDoNomeExatoDeUmVILAREJOTest(APITestCase):
+    """SETE VILAREJOS CHAMADOS "PORT" ABRIAM A LISTA DE QUEM DIGITAVA "port".
+
+    O nome exato ganhava de tudo, e "Port" é o nome exato de meia dúzia de
+    lugarejos na França, na Romênia, na Suíça e na Irlanda. O Porto — 252 mil
+    habitantes, e o que a pessoa estava escrevendo — vinha depois deles.
+
+    A regra que ficou tem três degraus: a cidade que **se chama** aquilo e que
+    alguém conhece; qualquer cidade que alguém conhece; e só então o nome exato
+    de um lugar que ninguém conhece (que continua na frente do resto — quem
+    escreve o nome inteiro de um vilarejo quer o vilarejo).
+
+    "Conhecer" tem a mesma medida do resto do sistema: o piso de vinte mil
+    habitantes de `buscaDeCidade`.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        pt = ConfigCountry.objects.create(name='Portugal', code='PT')
+        fr = ConfigCountry.objects.create(name='França', code='FR')
+        cls.porto = ConfigCity.objects.create(
+            state=ConfigState.objects.create(country=pt, name='Distrito do Porto', code='13'),
+            name='Porto', populacao=252_687)
+        cls.vilarejo = ConfigCity.objects.create(
+            state=ConfigState.objects.create(country=fr, name='Ródano-Alpes', code='84'),
+            name='Port', populacao=0)
+
+    def setUp(self):
+        u = User.objects.create_user('conhecida', password='pw12345678')
+        u.is_staff = u.is_superuser = True
+        u.save()
+        self.client.force_authenticate(user=u)
+
+    def buscar(self, q):
+        r = self.client.get('/api/config/cities/', {'q': q})
+        self.assertEqual(r.status_code, 200, r.content)
+        return [c['id'] for c in (r.data.get('results') if isinstance(r.data, dict) else r.data)]
+
+    def test_meio_nome_digitado_abre_na_cidade_de_verdade(self):
+        ids = self.buscar('port')
+        self.assertEqual(ids[0], self.porto.id)
+        self.assertIn(self.vilarejo.id, ids, 'o vilarejo continua alcançável')
+
+    def test_mas_o_nome_INTEIRO_do_vilarejo_ainda_o_acha(self):
+        """A regra não some com ele: digitando o nome dele, ele é o primeiro
+        entre os pequenos — e aqui não há cidade conhecida que se chame "Port"."""
+        self.assertEqual(self.buscar('port')[0], self.porto.id)
+        ids = self.buscar('port franca')
+        self.assertEqual(ids[0], self.vilarejo.id)
+
+    def test_e_a_cidade_que_SE_CHAMA_assim_continua_na_frente_de_todas(self):
+        self.assertEqual(self.buscar('porto')[0], self.porto.id)

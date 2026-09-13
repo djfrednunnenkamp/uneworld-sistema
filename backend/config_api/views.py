@@ -2211,9 +2211,20 @@ class CityViewSet(viewsets.ModelViewSet):
                 # motivo: é o corte entre cidade e vilarejo.
                 _exato=Case(When(Q(name_ascii__in=frases)
                                  & Q(populacao__gte=PISO_DA_SEGUNDA_CAMADA), then=Value(0)),
-                            *([When(id__in=exatos_por_nome, then=Value(1))] if exatos_por_nome else []),
-                            When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(1)),
-                            default=Value(2), output_field=IntegerField()),
+                            # 1) UMA CIDADE QUE ALGUÉM CONHECE, casando de
+                            # qualquer jeito. Ela vem antes do nome exato de um
+                            # lugar que ninguém conhece, e isso é o que conserta
+                            # "port": havia sete vilarejos franceses chamados
+                            # exatamente "Port" abrindo a lista, e o Porto —
+                            # 252 mil habitantes, e o que a pessoa estava
+                            # escrevendo — aparecia depois deles.
+                            When(populacao__gte=PISO_DA_SEGUNDA_CAMADA, then=Value(1)),
+                            # 2) o nome exato de um lugar pequeno. Continua na
+                            # frente do resto: quem escreve o nome inteiro de um
+                            # vilarejo quer o vilarejo.
+                            *([When(id__in=exatos_por_nome, then=Value(2))] if exatos_por_nome else []),
+                            When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(2)),
+                            default=Value(3), output_field=IntegerField()),
                 # "A CIDADE EM SI" inclui quem casou por OUTRO NOME: Munich casa
                 # "munique" pela tabela de nomes, e sem isto perdia para Muñique
                 # — que casa no nome principal e tem 300 habitantes.

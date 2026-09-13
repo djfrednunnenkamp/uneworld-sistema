@@ -83,6 +83,11 @@ PISO_DOS_PAISES = 200
 #: planeta claramente não está lá.
 PISO_DO_PLANETA = 3_000_000
 
+#: DE ONDE SAI A POPULAÇÃO DE REFERÊNCIA. O `cities500` garante conter todo
+#: lugar com mais de 500 habitantes, em 13 MB — e é só sobre esses que ele pode
+#: dizer "não conheço, logo é pequeno" (ver `config_api/populacaoDaFonte.py`).
+FONTE_DA_POPULACAO = 'cities500'
+
 #: E de quantos nomes alternativos. A importação traz ~341 mil; abaixo de 200
 #: mil, ela não rodou (ou rodou pela metade).
 PISO_DOS_NOMES = 200_000
@@ -112,6 +117,12 @@ class Command(BaseCommand):
         cidades = ConfigCity.objects.count()
         nomes = ConfigPlaceName.objects.count()
         vazios = self._paises_sem_cidade(ConfigCountry, ConfigCity)
+        # AS DUAS PERGUNTAS DE QUALIDADE, e as duas são consultas ao próprio
+        # catálogo — nenhuma baixa nada para decidir se precisa rodar.
+        from config_api.cidadesRepetidas import grupos_repetidos
+        from config_api.populacaoDaFonte import grupos_suspeitos
+        repetidas = len(grupos_repetidos(limite=1))
+        suspeitas = grupos_suspeitos()
         self.stdout.write(self.style.MIGRATE_HEADING('Catálogo de lugares'))
         self.stdout.write(f'  {ConfigCountry.objects.count()} países · {cidades} cidades · '
                           f'{nomes} outros nomes · {len(vazios)} países sem cidade')
@@ -128,6 +139,12 @@ class Command(BaseCommand):
         # O português é sempre a última e roda SEMPRE: é barata, não usa
         # internet e é o que põe em português o que as etapas de cima trouxeram.
         etapas.append(('os nomes em português', self._portugues))
+        # AS DUAS DE CONFERÊNCIA, depois de tudo o que insere. Elas não trazem
+        # cidade nenhuma: olham o que está lá e consertam.
+        if forcar or repetidas:
+            etapas.append(('as cidades repetidas', self._cidades_repetidas))
+        if forcar or suspeitas:
+            etapas.append(('a população conferida na fonte', self._populacao))
 
         if o['status']:
             # O retrato do catálogo: o que já está lá e o que ainda falta. É a
@@ -140,6 +157,9 @@ class Command(BaseCommand):
             self.stdout.write(f"  países: {'ok' if paises >= PISO_DOS_PAISES else 'FALTAM'} ({paises})")
             self.stdout.write(f'  países sem cidade nenhuma: {len(vazios)}'
                               + (f" ({', '.join(vazios[:12])}…)" if vazios else ''))
+            self.stdout.write(f"  cidades repetidas: {'há' if repetidas else 'nenhuma'}")
+            self.stdout.write(f"  população copiada entre homônimas: "
+                              f"{f'{suspeitas} grupos suspeitos' if suspeitas else 'nenhum sinal'}")
             self.stdout.write(self.style.SUCCESS('  nada pendente — o catálogo está completo.')
                               if not pendentes else
                               self.style.WARNING('  pendente: ' + ' · '.join(pendentes)))
@@ -223,3 +243,22 @@ class Command(BaseCommand):
 
     def _portugues(self):
         call_command('nomes_em_portugues', aplicar=True)
+
+    def _cidades_repetidas(self):
+        """A mesma cidade escrita duas vezes ("Barisal" e "Barisāl")."""
+        from config_api.cidadesRepetidas import juntar_repetidas
+        grupos, apagadas = juntar_repetidas(
+            ao_vivo=lambda i, n: self._na_barra('as cidades repetidas', i, n))
+        self.stdout.write(f'  {grupos} repetidas juntadas ({apagadas} linhas a menos); '
+                          'nenhum vínculo se moveu.')
+
+    def _populacao(self):
+        """A população de cada cidade, conferida na fonte."""
+        from config_api.populacaoDaFonte import conferir
+        Importar = __import__('config_api.management.commands.importar_cidades_do_mundo',
+                              fromlist=['Command']).Command
+        conta = conferir(Importar()._linhas(FONTE_DA_POPULACAO),
+                         ao_vivo=lambda n: self._na_barra('a população', n, 400_000))
+        self.stdout.write(
+            f"  {conta['conferidas']} conferidas · {conta['ja_certas']} já certas · "
+            f"{conta['corrigidas']} corrigidas · {conta['zeradas']} sem confirmação (a zero).")
