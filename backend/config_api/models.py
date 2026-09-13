@@ -133,6 +133,14 @@ class ConfigCountry(models.Model):
         self.name_ascii = normalize_text(self.name)
         super().save(*args, **kwargs)
 
+    # ONDE FICA, para o mapa. Calculado das cidades (ver
+    # `config_api/pontosNoMapa.py`): o catálogo não recebe essa coordenada de
+    # fonte nenhuma, e a lista de lugares precisa dela para mostrar a prévia no
+    # mapa ao passar o mouse. `zoom` é o quanto se afasta para o lugar caber.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
+    zoom       = models.PositiveSmallIntegerField('Zoom do mapa', null=True, blank=True)
+
     class Meta:
         ordering = ['name']
         verbose_name = 'País'
@@ -151,6 +159,14 @@ class ConfigState(models.Model):
         from .textsearch import normalize_text
         self.name_ascii = normalize_text(self.name)
         super().save(*args, **kwargs)
+
+    # ONDE FICA, para o mapa. Calculado das cidades (ver
+    # `config_api/pontosNoMapa.py`): o catálogo não recebe essa coordenada de
+    # fonte nenhuma, e a lista de lugares precisa dela para mostrar a prévia no
+    # mapa ao passar o mouse. `zoom` é o quanto se afasta para o lugar caber.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
+    zoom       = models.PositiveSmallIntegerField('Zoom do mapa', null=True, blank=True)
 
     class Meta:
         ordering = ['name']
@@ -1302,6 +1318,14 @@ class ConfigItineraryCategory(models.Model):
 
 class ConfigContinent(models.Model):
     name = models.CharField('Nome', max_length=100, unique=True)
+
+    # ONDE FICA, para o mapa. Calculado das cidades (ver
+    # `config_api/pontosNoMapa.py`): o catálogo não recebe essa coordenada de
+    # fonte nenhuma, e a lista de lugares precisa dela para mostrar a prévia no
+    # mapa ao passar o mouse. `zoom` é o quanto se afasta para o lugar caber.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
+    zoom       = models.PositiveSmallIntegerField('Zoom do mapa', null=True, blank=True)
 
     class Meta:
         ordering = ['name']

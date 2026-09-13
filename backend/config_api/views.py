@@ -426,7 +426,11 @@ class StateSerializer(serializers.ModelSerializer):
     country_name = serializers.CharField(source='country.name', read_only=True)
     class Meta:
         model  = ConfigState
-        fields = ['id', 'name', 'code', 'city_count', 'country_name']
+        # `latitude`/`longitude`/`zoom`: o ponto no mapa, calculado das cidades
+        # (`config_api/pontosNoMapa.py`). É o que abre a prévia ao passar o
+        # mouse na lista, no front.
+        fields = ['id', 'name', 'code', 'city_count', 'country_name',
+                  'latitude', 'longitude', 'zoom']
     def get_city_count(self, obj):
         c = getattr(obj, 'city_count_a', None)   # annotate no viewset evita N+1
         return c if c is not None else obj.cities.count()
@@ -436,7 +440,8 @@ class CountrySerializer(serializers.ModelSerializer):
     continent_name = serializers.CharField(source='continent.name', read_only=True, default=None)
     class Meta:
         model = ConfigCountry
-        fields = ['id', 'name', 'code', 'continent', 'continent_name', 'state_count']
+        fields = ['id', 'name', 'code', 'continent', 'continent_name', 'state_count',
+                  'latitude', 'longitude', 'zoom']
     def get_state_count(self, obj):
         c = getattr(obj, 'state_count_a', None)   # annotate no viewset evita N+1
         return c if c is not None else obj.states.count()
@@ -1318,7 +1323,7 @@ class TerrestreCompanyViewSet(viewsets.ModelViewSet):
 class ContinentSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigContinent
-        fields = ['id', 'name']
+        fields = ['id', 'name', 'latitude', 'longitude', 'zoom']
 
 
 class ContinentViewSet(viewsets.ModelViewSet):

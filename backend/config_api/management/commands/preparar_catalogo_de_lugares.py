@@ -121,8 +121,10 @@ class Command(BaseCommand):
         # catálogo — nenhuma baixa nada para decidir se precisa rodar.
         from config_api.cidadesRepetidas import grupos_repetidos
         from config_api.populacaoDaFonte import grupos_suspeitos
+        from config_api.pontosNoMapa import faltam
         repetidas = len(grupos_repetidos(limite=1))
         suspeitas = grupos_suspeitos()
+        sem_ponto = faltam()
         self.stdout.write(self.style.MIGRATE_HEADING('Catálogo de lugares'))
         self.stdout.write(f'  {ConfigCountry.objects.count()} países · {cidades} cidades · '
                           f'{nomes} outros nomes · {len(vazios)} países sem cidade')
@@ -145,6 +147,8 @@ class Command(BaseCommand):
             etapas.append(('as cidades repetidas', self._cidades_repetidas))
         if forcar or suspeitas:
             etapas.append(('a população conferida na fonte', self._populacao))
+        if forcar or sem_ponto:
+            etapas.append(('os pontos no mapa', self._pontos_no_mapa))
 
         if o['status']:
             # O retrato do catálogo: o que já está lá e o que ainda falta. É a
@@ -160,6 +164,8 @@ class Command(BaseCommand):
             self.stdout.write(f"  cidades repetidas: {'há' if repetidas else 'nenhuma'}")
             self.stdout.write(f"  população copiada entre homônimas: "
                               f"{f'{suspeitas} grupos suspeitos' if suspeitas else 'nenhum sinal'}")
+            self.stdout.write(f"  pontos no mapa: "
+                              f"{f'{sem_ponto} estados sem ponto' if sem_ponto else 'todos têm'}")
             self.stdout.write(self.style.SUCCESS('  nada pendente — o catálogo está completo.')
                               if not pendentes else
                               self.style.WARNING('  pendente: ' + ' · '.join(pendentes)))
@@ -251,6 +257,13 @@ class Command(BaseCommand):
             ao_vivo=lambda i, n: self._na_barra('as cidades repetidas', i, n))
         self.stdout.write(f'  {grupos} repetidas juntadas ({apagadas} linhas a menos); '
                           'nenhum vínculo se moveu.')
+
+    def _pontos_no_mapa(self):
+        """Onde fica cada estado, país e continente (calculado das cidades)."""
+        from config_api.pontosNoMapa import calcular
+        conta = calcular(ao_vivo=lambda nivel, n: self._na_barra(f'os pontos: {nivel}', n, n or 1))
+        self.stdout.write(f"  {conta['estados']} estados · {conta['paises']} países · "
+                          f"{conta['continentes']} continentes ganharam ponto no mapa.")
 
     def _populacao(self):
         """A população de cada cidade, conferida na fonte."""
