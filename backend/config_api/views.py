@@ -2101,6 +2101,15 @@ def geo_busca(request):
                                    pais_fixo=(request.GET.get('pais') or '').strip() or None))
 
 
+#: QUANTAS CIDADES A BUSCA DEVOLVE.
+#:
+#: Eram 200, e a tela mostra 30 (`CitySearchSelect`): as outras 170 eram
+#: ordenadas, serializadas com estado, país e continente — e jogadas fora no
+#: navegador. Sessenta dá folga para o ranking escolher e corta o trabalho por
+#: quatro.
+TETO_DA_BUSCA = 60
+
+
 class CityViewSet(viewsets.ModelViewSet):
     serializer_class = CitySerializer
     pagination_class = None
@@ -2120,51 +2129,32 @@ class CityViewSet(viewsets.ModelViewSet):
 
         if q:
             from django.db.models import Q
+
+            from .buscaDeCidade import PISO_DA_SEGUNDA_CAMADA, ids_das_cidades
             from .textsearch import search_terms
 
             # Busca por PEDAÇOS. Quem procura escreve o que sabe, na ordem que
-            # lembra: "Porto Portugal", "Porto, Portugal", "porto pt". Comparando a
-            # frase inteira com o nome da cidade, nada disso achava Porto — só
-            # "porto" sozinho achava. Agora cada pedaço é procurado por conta
-            # própria, e ele pode ser a cidade, o estado ou o país.
+            # lembra: "Porto Portugal", "Porto, Portugal", "porto pt". Comparando
+            # a frase inteira com o nome da cidade, nada disso achava Porto — só
+            # "porto" sozinho achava. Cada pedaço é procurado por conta própria,
+            # e ele pode ser a cidade, o estado ou o país.
             termos = search_terms(q)
             if not termos:
-                return base.order_by('name')[:200]
+                return base.order_by('name')[:TETO_DA_BUSCA]
 
-            def onde(t):
-                """Um termo pode ser a cidade, QUALQUER outro nome dela, o estado
-                (nome ou sigla) ou o país (nome ou sigla) — quem digita não separa.
-
-                Os outros nomes vêm da tabela (`ConfigPlaceName`), a mesma que a
-                busca de lugar usa. Enquanto este campo olhava só a coluna
-                `aliases`, ele conhecia os 78 apelidos escritos à mão de anos
-                atrás e ignorava os 341 mil que a importação trouxe — escrever
-                "Munique" achava a cidade na tela de documento e não achava no
-                roteiro. Mesmo catálogo, duas respostas diferentes.
-                """
-                # Sem o `i`: as colunas de nome já são normalizadas, e é assim
-                # que o índice de trigramas do Postgres entra (ver
-                # `buscaDeLugar._casa`). As SIGLAS não são normalizadas.
-                cond = (Q(name_ascii__contains=t) | Q(aliases__contains=t)
-                        | Q(state__name_ascii__contains=t) | Q(state__code__iexact=t)
-                        | Q(state__country__name_ascii__contains=t)
-                        | Q(state__country__code__iexact=t))
-                ids = ids_que_casam(t, 'cidade')
-                return (cond | Q(id__in=ids)) if ids else cond
-
-            def buscar(lista):
-                # TODOS os termos precisam bater em alguma coisa: "porto portugal"
-                # não pode devolver Porto Alegre nem Lisboa.
-                achados = base
-                for t in lista:
-                    achados = achados.filter(onde(t))
-                return achados
-
-            qs = buscar(termos)
-            # Termo demais (um endereço colado inteiro, por exemplo) não pode
-            # zerar a busca: nesse caso vale o primeiro pedaço, que é a cidade.
-            if len(termos) > 1 and not qs.exists():
-                qs = buscar(termos[:1])
+            # QUEM ACHA É `buscaDeCidade`, EM CAMADAS. O filtro que morava aqui
+            # era um LIKE '%texto%' sobre 3,4 milhões de cidades, mais o mesmo
+            # LIKE nos apelidos, mais dois JOINs com LIKE (estado e país): 1,3
+            # segundo por tecla, medido neste catálogo. Lá a mesma pergunta é
+            # feita primeiro pelo ÍNDICE (o prefixo vira faixa), depois só nas
+            # cidades grandes, e só então no catálogo inteiro; e o qualificador
+            # ("portugal") vira uma lista de ids de estado, em vez de JOIN.
+            ids = ids_das_cidades(termos, base, limite=TETO_DA_BUSCA)
+            if not ids and len(termos) > 1:
+                # Termo demais (um endereço colado inteiro, por exemplo) não pode
+                # zerar a busca: nesse caso vale o primeiro pedaço, que é a cidade.
+                ids = ids_das_cidades(termos[:1], base, limite=TETO_DA_BUSCA)
+            qs = base.filter(id__in=ids)
 
             principal = termos[0]
             # As frases que o começo da busca pode formar, da maior para a menor:
@@ -2186,21 +2176,47 @@ class CityViewSet(viewsets.ModelViewSet):
             # "porto portugal", Porto vem antes de Lisboa/Portugal. Depois o
             # apelido em português (ex.: 'roma'→Roma/Itália), depois quem COMEÇA
             # com o termo, depois o nome.
-            # Ids cujo OUTRO NOME é exatamente o que se escreveu: "Munique" é o
-            # nome de Munich tanto quanto "Munich" — e sem isto ele perdia para
-            # quem apenas COMEÇA com aquelas letras no nome principal.
+            #
+            # O RANKING AGORA CUSTA QUASE NADA: ele roda sobre as dezenas de
+            # linhas que as camadas trouxeram, e não sobre tudo o que o LIKE
+            # casava.
             exatos_por_nome = ids_com_nome_exato(q, 'cidade')
-            # Quem casou pelo termo principal por um outro nome — a mesma lista
-            # que o filtro usou, reaproveitada para a ordem.
             ids_do_termo = ids_que_casam(principal, 'cidade')
             qs = qs.annotate(
-                # O nome é exatamente o que se procurou ("são paulo" → São Paulo).
-                _exato=Case(*([When(id__in=exatos_por_nome, then=Value(0))] if exatos_por_nome else []),
-                            When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
-                            default=Value(1), output_field=IntegerField()),
-                # "A CIDADE EM SI" inclui quem casou por OUTRO NOME: Munich
-                # casa "munique" pela tabela de nomes, e sem isto perdia para
-                # Muñique — que casa no nome principal e tem 300 habitantes.
+                # UMA CIDADE QUE SE CHAMA ASSIM GANHA DO APELIDO QUE ALGUÉM DEU
+                # A OUTRA — DESDE QUE SEJA UMA CIDADE QUE ALGUÉM CONHECE.
+                #
+                # São três níveis: 0) a cidade SE CHAMA o que se digitou E é
+                # grande; 1) exato de qualquer jeito (nome próprio de vilarejo,
+                # ou um OUTRO nome da cidade); 2) o resto.
+                #
+                # O nível 0 existe porque o GeoNames traz LIXO nos nomes
+                # alternativos, e tratá-lo como equivalente ao nome principal
+                # fazia a cidade errada abrir a lista: "cancun" abria em
+                # CHANGCHUN (5,7 milhões de habitantes, com "Cancun" entre os
+                # outros nomes) e Cancún (888 mil) vinha depois; "porto" abria em
+                # BORDÉUS, que tem "porto" na mesma lista. Empatados, quem
+                # decidia era a população — e a cidade grande de nome nenhum
+                # parecido ganhava da certa.
+                #
+                # E O PISO NÃO É DETALHE: sem ele a regra atropela o caso
+                # oposto, que também é real e está travado em
+                # `tests_lugar_em_todo_lugar.py`. "Muñique" é um povoado
+                # espanhol de TREZENTOS habitantes cujo nome, sem acento, é
+                # exatamente "munique" — e ele não pode tirar Munique da frente
+                # só por se chamar assim. O apelido de uma cidade de verdade
+                # vale mais que o nome próprio de um lugarejo; o que ele não
+                # pode é valer mais que o nome próprio de OUTRA cidade de
+                # verdade. O piso é o mesmo de `buscaDeCidade`, e pelo mesmo
+                # motivo: é o corte entre cidade e vilarejo.
+                _exato=Case(When(Q(name_ascii__in=frases)
+                                 & Q(populacao__gte=PISO_DA_SEGUNDA_CAMADA), then=Value(0)),
+                            *([When(id__in=exatos_por_nome, then=Value(1))] if exatos_por_nome else []),
+                            When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(1)),
+                            default=Value(2), output_field=IntegerField()),
+                # "A CIDADE EM SI" inclui quem casou por OUTRO NOME: Munich casa
+                # "munique" pela tabela de nomes, e sem isto perdia para Muñique
+                # — que casa no nome principal e tem 300 habitantes.
                 _cidade=Case(*([When(id__in=ids_do_termo, then=Value(0))] if ids_do_termo else []),
                              When(Q(name_ascii__contains=principal) | Q(aliases__contains=principal),
                                   then=Value(0)),
@@ -2213,13 +2229,12 @@ class CityViewSet(viewsets.ModelViewSet):
             # E o DESEMPATE é o tamanho do lugar, não o alfabeto: com o catálogo
             # do mundo, "paris" bate em oito Paris e a que se procura é a maior.
             order += ['_exato', '_cidade', '_alias', '_rank', '-populacao', 'name']
-            # `distinct`: casar por estado E por país pode repetir a linha na junção.
-            return qs.order_by(*order).distinct()[:200]
+            return qs.order_by(*order)[:TETO_DA_BUSCA]
 
         # Sem busca: se há países preferidos, mostra as cidades deles; senão amostra.
         if prefer_ids:
-            return base.filter(state__country_id__in=prefer_ids).order_by('name')[:200]
-        return base.order_by('name')[:200]
+            return base.filter(state__country_id__in=prefer_ids).order_by('name')[:TETO_DA_BUSCA]
+        return base.order_by('name')[:TETO_DA_BUSCA]
 
     get_permissions = _settings_perm('settings_countries')
 

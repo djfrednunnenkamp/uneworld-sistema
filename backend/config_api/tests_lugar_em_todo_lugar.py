@@ -63,3 +63,36 @@ class TodaBuscaEnxergaOsNomesTest(TestCase):
         from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
         self.assertIn(self.cidade.id, ids_que_casam('muniq', 'cidade'))
         self.assertIn(self.cidade.id, ids_com_nome_exato('Munique', 'cidade'))
+
+
+class AsDuasPortasRespondemIgualTest(TestCase):
+    """AS DUAS PORTAS TÊM DE PÔR A MESMA CIDADE NA FRENTE.
+
+    O combobox de cidade (`CityViewSet`) e o campo de lugar dos documentos
+    (`buscar_lugares`) ordenam em lugares diferentes do código. Quando a regra
+    do "nome exato" mudou — por causa do ruído do GeoNames, que dá "Cancun"
+    como outro nome de Changchun —, ela tinha de mudar nos dois: uma porta
+    certa e outra errada é exatamente o que este arquivo existe para impedir.
+    """
+
+    def setUp(self):
+        cn = ConfigCountry.objects.create(name='China', code='CN')
+        mx = ConfigCountry.objects.create(name='México', code='MX')
+        self.changchun = ConfigCity.objects.create(
+            state=ConfigState.objects.create(country=cn, name='Jilin', code='22'),
+            name='Changchun', populacao=5_691_024)
+        acrescentar_nome(self.changchun, 'Cancun')
+        self.cancun = ConfigCity.objects.create(
+            state=ConfigState.objects.create(country=mx, name='Quintana Roo', code='QR'),
+            name='Cancún', populacao=888_797)
+
+    def test_o_campo_de_lugar_dos_documentos(self):
+        achados = [x['cidade'] for x in buscar_lugares('cancun', ('cidade',))]
+        self.assertEqual(achados[0], 'Cancún', f'saiu {achados}')
+
+    def test_o_combobox_de_cidade(self):
+        v = CityViewSet()
+        v.request = Request(APIRequestFactory().get('/', {'q': 'cancun'}))
+        v.format_kwarg = None
+        achados = [c.name for c in v.get_queryset()[:3]]
+        self.assertEqual(achados[0], 'Cancún', f'saiu {achados}')

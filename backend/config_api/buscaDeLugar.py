@@ -36,18 +36,44 @@ def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
     Porto). Sem ranking a lista sai em ordem alfabética e o lugar procurado
     aparece na página três. A ordem é: o nome exato, depois quem COMEÇA com o
     que foi escrito, depois o resto — e o alfabeto só desempata."""
+    from .buscaDeCidade import PISO_DA_SEGUNDA_CAMADA
+
     inteiro = normalize_text(q)
     primeiro = termos[0]
     # A SIGLA escrita por inteiro é o casamento mais forte que existe: quem
     # digita "RS" quer o Rio Grande do Sul, não a primeira cidade do alfabeto
     # num estado qualquer da Sérvia (cujo código de país também é RS).
-    exatos = [When(**{f'{campo}__exact': inteiro}, then=Value(0)),
-              When(**{f'{campo}__exact': primeiro}, then=Value(0))]
-    exatos += [When(**{f'{c}__iexact': primeiro}, then=Value(0)) for c in campos_de_sigla]
-    # Nome ALTERNATIVO exato vale tanto quanto o principal: quem escreve
-    # "Colônia" quer Köln, não a Colonia do Uruguai (ver `ids_com_nome_exato`).
-    if ids_exatos:
-        exatos.append(When(id__in=list(ids_exatos), then=Value(0)))
+    proprio = Q(**{f'{campo}__exact': inteiro}) | Q(**{f'{campo}__exact': primeiro})
+    for c in campos_de_sigla:
+        proprio |= Q(**{f'{c}__iexact': primeiro})
+    # Nome ALTERNATIVO exato também casa: quem escreve "Colônia" quer Köln, não
+    # a Colonia do Uruguai (ver `ids_com_nome_exato`).
+    qualquer = (proprio | Q(id__in=list(ids_exatos))) if ids_exatos else proprio
+
+    # MAS ELE NÃO VALE TANTO QUANTO O NOME PRÓPRIO DE OUTRA CIDADE DE VERDADE.
+    #
+    # É a mesma regra do combobox de cidade (`CityViewSet`), e está aqui porque
+    # as duas portas têm de responder igual — é o que
+    # `tests_lugar_em_todo_lugar.py` cobra. O GeoNames traz lixo na lista de
+    # nomes alternativos: "Cancun" aparece como outro nome de CHANGCHUN (5,7
+    # milhões de habitantes), e como tudo que era exato empatava no mesmo nível,
+    # a população decidia e Cancún (888 mil) vinha depois.
+    #
+    # O PISO é o que impede a regra de atropelar o caso oposto: "Muñique" é um
+    # povoado de trezentos habitantes cujo nome, sem acento, é exatamente
+    # "munique", e ele não pode tirar Munique da frente. O apelido de uma cidade
+    # de verdade vale mais que o nome próprio de um lugarejo.
+    #
+    # País e estado não têm população no cadastro e ficam com os dois níveis de
+    # sempre.
+    tem_populacao = hasattr(achados.model, 'populacao')
+    if tem_populacao:
+        exatos = [When(proprio & Q(populacao__gte=PISO_DA_SEGUNDA_CAMADA), then=Value(0)),
+                  When(qualquer, then=Value(1))]
+        fora = Value(2)
+    else:
+        exatos = [When(qualquer, then=Value(0))]
+        fora = Value(1)
     ordem = ['_exato', '_comeca']
     # O DESEMPATE É O TAMANHO DO LUGAR, e não o alfabeto.
     #
@@ -56,12 +82,12 @@ def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
     # trezentos habitantes, e Munich ficava atrás porque "Munich" vem depois de
     # "Muñique" no alfabeto. Quem escreve o nome de uma cidade quer a cidade —
     # e, entre duas de mesmo nome, quase sempre a maior.
-    if hasattr(achados.model, 'populacao'):
+    if tem_populacao:
         achados = achados.order_by()
         ordem.append('-populacao')
     ordem.append(campo[:-6] if campo.endswith('_ascii') else campo)
     return achados.annotate(
-        _exato=Case(*exatos, default=Value(1), output_field=IntegerField()),
+        _exato=Case(*exatos, default=fora, output_field=IntegerField()),
         _comeca=Case(*([When(id__in=list(ids_exatos), then=Value(0))] if ids_exatos else []),
                      When(**{f'{campo}__startswith': primeiro}, then=Value(0)),
                      default=Value(1), output_field=IntegerField()),
@@ -147,12 +173,18 @@ def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
                                      ids_com_nome_exato(q, 'estado'))[:limite]]
 
     if 'cidade' in niveis:
+        from .buscaDeCidade import ids_das_cidades
+
         base = ConfigCity.objects.select_related('state__country')
         if pais_fixo:
             base = base.filter(state__country__code__iexact=pais_fixo)
-        achados = _por_termos(base, termos, lambda t: _casa_com_nomes(
-            t, 'cidade', ['name_ascii', 'aliases', 'state__name_ascii', 'state__country__name_ascii'],
-            ['state__code', 'state__country__code']))
+        # A CIDADE É A CARA DESTA BUSCA, e é ela que custa: país e estado são
+        # tabelas de centenas/milhares de linhas, e cidade são 3,4 milhões. O
+        # filtro que ficava aqui — LIKE '%texto%' no nome, nos apelidos e em
+        # dois JOINs — levava 1,3 segundo por tecla. Quem acha agora é
+        # `buscaDeCidade`, em camadas: pelo índice primeiro, pelas cidades
+        # grandes depois, e o catálogo inteiro só quando não se achou nada.
+        achados = base.filter(id__in=ids_das_cidades(termos, base, limite=limite))
         saida += [{'nivel': 'cidade', 'id': c.id, 'cidade': c.name,
                    'estado': c.state.name if c.state_id else '',
                    'uf': (c.state.code or '') if c.state_id else '',
