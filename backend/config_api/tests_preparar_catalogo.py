@@ -116,6 +116,35 @@ class PreparoDoCatalogoTest(TestCase):
         self.assertEqual(chamadas, ['nomes_em_portugues'])
 
 
+class AsConferenciasEntramNAPRIMEIRASUBIDATest(TestCase):
+    """NUMA INSTALAÇÃO NOVA O BANCO ESTÁ VAZIO QUANDO AS ETAPAS SÃO ESCOLHIDAS.
+
+    As três conferências — cidades repetidas, população conferida na fonte e
+    pontos no mapa — olham o catálogo para saber se têm o que fazer. Se essa
+    pergunta fosse feita na hora de MONTAR a lista de etapas, numa instalação
+    nova todo sinal daria zero (não há cidade nenhuma ainda) e as três ficariam
+    de fora justamente da subida que enche o catálogo: só rodariam na SEGUNDA,
+    e o servidor passaria o primeiro dia sem ponto no mapa e sem as populações
+    conferidas.
+
+    Por isso elas entram sempre, e cada uma pergunta quando chega a sua vez.
+    """
+
+    def test_o_catalogo_vazio_ainda_assim_agenda_as_tres(self):
+        chamadas, saida = PreparoDoCatalogoTest._rodar(self)
+        for etapa in ('as cidades repetidas', 'a população conferida na fonte',
+                      'os pontos no mapa'):
+            self.assertIn(etapa, saida, f'{etapa!r} ficou de fora da primeira subida')
+
+    def test_e_nao_fazem_nada_quando_nao_ha_o_que_fazer(self):
+        """Entrar sempre não pode custar trabalho à toa: sem sinal, cada uma diz
+        "nada a fazer" e sai — sem baixar a fonte."""
+        _, saida = PreparoDoCatalogoTest._rodar(self)
+        depois = saida[saida.index('as cidades repetidas'):]
+        self.assertEqual(depois.count('nada a fazer.'), 3,
+                         f'alguma conferência foi trabalhar sem precisar:\n{depois}')
+
+
 class BarraDoPreparoTest(TestCase):
     """A BARRA DA LATERAL é a única janela que sobrou para acompanhar.
 
@@ -183,3 +212,86 @@ class BarraDoPreparoTest(TestCase):
         texto = saida.getvalue()
         self.assertIn('planeta: FALTA', texto)
         self.assertIn('pendente:', texto)
+
+
+class PrimeiraSubidaDeUmServidorNOVOTest(TestCase):
+    """O SERVIDOR SOBE COM O BANCO VAZIO E TEM DE ACABAR COM TUDO PRONTO.
+
+    A pergunta que este teste responde é a do deploy: subindo o código num
+    servidor novo, o catálogo termina a PRIMEIRA subida com os pontos no mapa
+    preenchidos — ou só na segunda?
+
+    A migração `0156_ponto_no_mapa` apenas CRIA as colunas, vazias; quem as
+    preenche é este preparo, chamado pelo `entrypoint.sh` em segundo plano. E
+    ele precisa fazer isso na mesma execução em que as cidades entram.
+
+    Aqui as importações são dublês que inserem um catálogo pequeno — é o que a
+    subida de verdade faz, só que em segundos em vez de horas.
+    """
+
+    def _fonte_falsa(self):
+        """Duas linhas do GeoNames, no formato que o importador entrega."""
+        def linha(nome, lat, lon):
+            c = [''] * 19
+            c[1] = c[2] = nome
+            c[4], c[5] = str(lat), str(lon)
+            c[6], c[7] = 'P', 'PPL'
+            c[8] = 'BR'
+            c[14] = '1500000'
+            return c
+        return [linha('Porto Alegre', -30.03306, -51.23), linha('Pelotas', -31.77194, -52.3425)]
+
+    def test_os_pontos_no_mapa_saem_na_MESMA_subida_que_enche_o_catalogo(self):
+        from unittest.mock import patch
+
+        from .management.commands import importar_cidades_do_mundo as importador
+        from .models import ConfigContinent
+
+        def importar(nome, *a, **k):
+            """O dublê das importações: insere o que a subida de verdade traria."""
+            # `get_or_create` porque a importação de cidades é chamada DUAS vezes
+            # na subida (os países vazios e, depois, o planeta) — como na de
+            # verdade, que só insere o que falta.
+            if nome == 'importar_paises':
+                cont, _ = ConfigContinent.objects.get_or_create(name='Américas')
+                ConfigCountry.objects.get_or_create(name='Brasil', code='BR', continent=cont)
+            elif nome == 'importar_cidades_do_mundo':
+                pais = ConfigCountry.objects.get(code='BR')
+                estado, _ = ConfigState.objects.get_or_create(country=pais,
+                                                              name='Rio Grande do Sul', code='RS')
+                for nome_da_cidade, lat, lon in (('Porto Alegre', -30.03306, -51.23),
+                                                 ('Pelotas', -31.77194, -52.3425)):
+                    ConfigCity.objects.get_or_create(state=estado, name=nome_da_cidade,
+                                                     defaults={'latitude': lat, 'longitude': lon})
+
+        with patch.object(preparo, 'call_command', importar), \
+             patch.object(importador.Command, '_linhas', lambda s, fonte: iter(self._fonte_falsa())):
+            call_command('preparar_catalogo_de_lugares', stdout=StringIO(), stderr=StringIO())
+
+        estado = ConfigState.objects.get(name='Rio Grande do Sul')
+        pais = ConfigCountry.objects.get(code='BR')
+        continente = ConfigContinent.objects.get(name='Américas')
+        for lugar, rotulo in ((estado, 'o estado'), (pais, 'o país'), (continente, 'o continente')):
+            self.assertIsNotNone(lugar.latitude, f'{rotulo} ficou sem ponto na primeira subida')
+            self.assertIsNotNone(lugar.zoom, f'{rotulo} ficou sem zoom na primeira subida')
+        self.assertAlmostEqual(estado.latitude, -30.9, places=0)
+
+    def test_e_a_cidade_SEM_coordenada_ganha_a_sua_na_mesma_subida(self):
+        """O caso do servidor que JÁ TEM catálogo: as cidades antigas entram
+        sem coordenada, e é nesta subida que elas a recebem."""
+        from unittest.mock import patch
+
+        from .management.commands import importar_cidades_do_mundo as importador
+        from .models import ConfigContinent
+
+        cont = ConfigContinent.objects.create(name='Américas')
+        pais = ConfigCountry.objects.create(name='Brasil', code='BR', continent=cont)
+        estado = ConfigState.objects.create(country=pais, name='Rio Grande do Sul', code='RS')
+        antiga = ConfigCity.objects.create(state=estado, name='Porto Alegre')   # sem coordenada
+
+        with patch.object(preparo, 'call_command', lambda *a, **k: None), \
+             patch.object(importador.Command, '_linhas', lambda s, fonte: iter(self._fonte_falsa())):
+            call_command('preparar_catalogo_de_lugares', stdout=StringIO(), stderr=StringIO())
+
+        antiga.refresh_from_db()
+        self.assertEqual((antiga.latitude, antiga.longitude), (-30.03306, -51.23))

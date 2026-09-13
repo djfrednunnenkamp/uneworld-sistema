@@ -147,14 +147,20 @@ class Command(BaseCommand):
         # O português é sempre a última e roda SEMPRE: é barata, não usa
         # internet e é o que põe em português o que as etapas de cima trouxeram.
         etapas.append(('os nomes em português', self._portugues))
-        # AS DUAS DE CONFERÊNCIA, depois de tudo o que insere. Elas não trazem
+        # AS TRÊS DE CONFERÊNCIA, depois de tudo o que insere. Elas não trazem
         # cidade nenhuma: olham o que está lá e consertam.
-        if forcar or repetidas:
-            etapas.append(('as cidades repetidas', self._cidades_repetidas))
-        if forcar or suspeitas:
-            etapas.append(('a população conferida na fonte', self._populacao))
-        if forcar or sem_ponto:
-            etapas.append(('os pontos no mapa', self._pontos_no_mapa))
+        #
+        # E ELAS ENTRAM SEMPRE — cada uma olha o catálogo NA HORA DE RODAR, não
+        # aqui. A diferença importa numa instalação NOVA: aqui em cima o banco
+        # ainda está vazio, então todo sinal dá zero e as três ficariam de fora
+        # justamente da subida que enche o catálogo. Elas só rodariam na
+        # SEGUNDA subida — e o servidor passaria o primeiro dia sem ponto no
+        # mapa e sem as populações conferidas. Perguntar na hora custa 2,7
+        # segundos no catálogo cheio (medido), e responde sobre o catálogo que
+        # existe naquele momento, não sobre o de antes das importações.
+        etapas.append(('as cidades repetidas', self._cidades_repetidas))
+        etapas.append(('a população conferida na fonte', self._populacao))
+        etapas.append(('os pontos no mapa', self._pontos_no_mapa))
 
         if o['status']:
             # O retrato do catálogo: o que já está lá e o que ainda falta. É a
@@ -179,8 +185,12 @@ class Command(BaseCommand):
 
         if conferir:
             self.stdout.write('  faria, nesta ordem:')
+            CONFEREM_SOZINHAS = ('as cidades repetidas', 'a população conferida na fonte',
+                                 'os pontos no mapa')
             for nome, _ in etapas:
-                self.stdout.write(f'    · {nome}')
+                self.stdout.write(f'    · {nome}'
+                                  + ('  (olha o catálogo na hora; não faz nada se não houver o que fazer)'
+                                     if nome in CONFEREM_SOZINHAS else ''))
             if sem_planeta:
                 self.stdout.write('    (o planeta foi pulado a pedido)')
             return
@@ -258,7 +268,10 @@ class Command(BaseCommand):
 
     def _cidades_repetidas(self):
         """A mesma cidade escrita duas vezes ("Barisal" e "Barisāl")."""
-        from config_api.cidadesRepetidas import juntar_repetidas
+        from config_api.cidadesRepetidas import grupos_repetidos, juntar_repetidas
+        if not grupos_repetidos(limite=1):
+            self.stdout.write('  nada a fazer.')
+            return
         grupos, apagadas = juntar_repetidas(
             ao_vivo=lambda i, n: self._na_barra('as cidades repetidas', i, n))
         self.stdout.write(f'  {grupos} repetidas juntadas ({apagadas} linhas a menos); '
@@ -272,7 +285,23 @@ class Command(BaseCommand):
         país e continente, que sai da média das cidades: com as coordenadas
         preenchidas, ele sai de um catálogo mais completo.
         """
-        from config_api.pontosNoMapa import calcular, preencher_coordenadas
+        from config_api.models import ConfigCity as Cidade
+        from config_api.pontosNoMapa import calcular, faltam, preencher_coordenadas
+
+        # HÁ TRABALHO EM DUAS SITUAÇÕES, e a segunda não é hipótese: é o
+        # servidor que já tem catálogo. Ou falta ponto a um estado que TEM
+        # cidade localizada, ou nenhuma cidade do catálogo tem coordenada — que
+        # é como o catálogo antigo chega aqui, e sem essa segunda pergunta a
+        # etapa se declararia satisfeita sem nunca ter preenchido nada.
+        #
+        # O que NÃO entra é "há cidade sem coordenada": trinta e nove mil delas
+        # não têm como ser resolvidas (nome ambíguo, ou lugar que a fonte não
+        # conhece), e contá-las deixaria a etapa acesa para sempre.
+        ha_cidade = Cidade.objects.exists()
+        ha_localizada = ha_cidade and Cidade.objects.filter(latitude__isnull=False).exists()
+        if not (faltam() or (ha_cidade and not ha_localizada)):
+            self.stdout.write('  nada a fazer.')
+            return
         Importar = __import__('config_api.management.commands.importar_cidades_do_mundo',
                               fromlist=['Command']).Command
         faltando = preencher_coordenadas(
@@ -286,7 +315,10 @@ class Command(BaseCommand):
 
     def _populacao(self):
         """A população de cada cidade, conferida na fonte."""
-        from config_api.populacaoDaFonte import conferir
+        from config_api.populacaoDaFonte import conferir, grupos_suspeitos
+        if not grupos_suspeitos():
+            self.stdout.write('  nada a fazer.')
+            return
         Importar = __import__('config_api.management.commands.importar_cidades_do_mundo',
                               fromlist=['Command']).Command
         conta = conferir(Importar()._linhas(FONTE_DA_POPULACAO),
