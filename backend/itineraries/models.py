@@ -659,9 +659,14 @@ class ItineraryImage(models.Model):
     # o mesmo nome e as mesmas escolhas de esconder são UMA promoção. Enquanto ela
     # está no ar, as lâminas/vídeos NORMAIS (sem janela) somem se a promoção pedir
     # — e voltam sozinhos quando ela termina. Regra em `laminaDoRoteiro.no_ar`.
-    promo_label         = models.CharField('Nome da promoção', max_length=60, blank=True, default='')
-    promo_hides_laminas = models.BooleanField('Promoção esconde as lâminas normais', default=True)
-    promo_hides_videos  = models.BooleanField('Promoção esconde os vídeos normais', default=False)
+    #
+    # `db_default` além do `default`: o valor fica NO BANCO. Sem ele, um servidor
+    # ainda com o código anterior (deploy com a migração rodando antes do
+    # restart, ou o runserver --noreload do dev) insere a imagem sem essas
+    # colunas e o NOT NULL derruba o upload de lâmina.
+    promo_label         = models.CharField('Nome da promoção', max_length=60, blank=True, default='', db_default='')
+    promo_hides_laminas = models.BooleanField('Promoção esconde as lâminas normais', default=True, db_default=True)
+    promo_hides_videos  = models.BooleanField('Promoção esconde os vídeos normais', default=False, db_default=False)
     # Tipo de conteúdo: paisagem (tem lugar), objeto (texto livre) ou lâmina (nada).
     SUBJECT_CHOICES = [
         ('landscape', 'Paisagem'),
