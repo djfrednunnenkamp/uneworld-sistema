@@ -1402,7 +1402,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # lâminas / só vídeos). O limite de kind é aplicado dentro de cada ação
         # (`_kinds_restritos`).
         if self.action in ('upload_image', 'delete_image', 'reorder_images',
-                           'set_image_kind', 'update_image_meta'):
+                           'set_image_kind', 'update_image_meta', 'images_agenda'):
             return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit', 'roteiros_videos_edit')()]
         if self.action in ('update', 'partial_update', 'restore', 'purge', 'reorder', 'draft',
                            'pricing_config', 'set_pending',
@@ -2027,6 +2027,56 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['post'], url_path='images/agenda')
+    def images_agenda(self, request, pk=None):
+        """POST /api/itineraries/{id}/images/agenda/  body: {"items": [{id, promo_from, promo_until}]}.
+
+        Grava a AGENDA do card Anexos de uma vez: a janela de cada lâmina/vídeo
+        (as duas datas null = grupo Sempre). Tudo ou nada — agenda gravada pela
+        metade poria no ar uma campanha sem as peças dela. Só lâminas e vídeos dos
+        anexos; quem tem permissão restrita só mexe no kind liberado."""
+        from datetime import date
+        itinerary = self.get_object()
+        itens = request.data.get('items')
+        if not isinstance(itens, list) or not itens:
+            return Response({'detail': 'Nada para gravar.'}, status=status.HTTP_400_BAD_REQUEST)
+        por_id = {im.id: im for im in itinerary.images.filter(day__isnull=True, map_point__isnull=True,
+                                                               kind__in=('blocking', 'video'))}
+
+        def _data(v, campo, item_id):
+            if v in (None, '', 'null'):
+                return None
+            try:
+                return date.fromisoformat(str(v)[:10])
+            except ValueError:
+                raise ValueError(f'{campo}:{item_id}')
+
+        mudancas = []
+        try:
+            for it in itens:
+                img = por_id.get(it.get('id') if isinstance(it, dict) else None)
+                if img is None:
+                    return Response({'detail': 'Anexo não encontrado neste roteiro.'}, status=status.HTTP_400_BAD_REQUEST)
+                if self._fora_do_permitido(img.kind):
+                    return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
+                de, ate = _data(it.get('promo_from'), 'promo_from', img.id), _data(it.get('promo_until'), 'promo_until', img.id)
+                if de and ate and ate < de:
+                    raise ValueError(f'promo_until:{img.id}')
+                mudancas.append((img, de, ate))
+        except ValueError as e:
+            campo, item_id = str(e).split(':')
+            msg = 'O fim do período não pode ser antes do início.' if campo == 'promo_until' else 'Data inválida.'
+            return Response({'detail': msg, 'field': campo, 'id': int(item_id)}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            for img, de, ate in mudancas:
+                img.promo_from, img.promo_until = de, ate
+                img.save(update_fields=['promo_from', 'promo_until'])
+        _audit(request, 'update', itinerary,
+               changes={'Agenda dos anexos': {'antes': '—', 'depois': f'{len(mudancas)} anexo(s) com período atualizado'}})
+        out = ItineraryImageSerializer([m[0] for m in mudancas], many=True, context=self.get_serializer_context())
+        return Response(out.data, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['post'], url_path='images/reorder')
     def reorder_images(self, request, pk=None):
         """POST /api/itineraries/{id}/images/reorder/  body: {"order": [id1, id2, ...]}.
@@ -2638,18 +2688,16 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
 
     @staticmethod
     def _operadora_restrict(qs):
-        """Galeria da OPERADORA: uma lâmina por roteiro — a QUE VALE HOJE —, e só
-        de roteiros públicos (como no site) e ainda ABERTOS (que não terminaram).
+        """Galeria da OPERADORA: as lâminas NO AR HOJE de cada roteiro, e só de
+        roteiros públicos (como no site) e ainda ABERTOS (que não terminaram).
         Roteiros que já passaram não mostram mais lâminas.
 
-        Qual vale é a regra de `laminaDoRoteiro`: promoção dentro da JANELA
-        (`promo_from`..`promo_until`, as duas pontas opcionais) ganha da padrão e,
-        entre promoções válidas, vale a mais acima na lista. Sem promoção
-        valendo, a padrão (menor `order`). É por isso que são duas subconsultas
-        com um COALESCE, e não um `order_by` só: promoção fora da janela não pode
-        ganhar da padrão nem por engano."""
-        from django.db.models import F, Q, OuterRef, Subquery
-        from django.db.models.functions import Coalesce
+        No ar é a regra de `laminaDoRoteiro.no_ar` (a agenda do card Anexos):
+        período cobrindo hoje → todas as lâminas dele; senão, todas as do grupo
+        Sempre (sem janela); sem nenhuma em Sempre, a primeira da lista. Em SQL são
+        dois EXISTS por roteiro — promoção fora da janela não pode entrar nem por
+        engano."""
+        from django.db.models import Exists, F, Q, OuterRef, Subquery
         today = timezone.localdate()
         qs = qs.filter(
             kind='blocking',
@@ -2658,19 +2706,23 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             itinerary__status='ativo',
             itinerary__is_deleted=False,
         ).filter(Q(itinerary__end_date__isnull=True) | Q(itinerary__end_date__gte=today))
-        do_roteiro = ItineraryImage.objects.filter(kind='blocking', itinerary=OuterRef('itinerary'))
-        # A promoção cuja JANELA cobre hoje (cada ponta é opcional), e entre as
-        # que valem, a mais acima na lista — a mesma ordem que decide a padrão.
+        do_roteiro = ItineraryImage.objects.filter(kind='blocking', itinerary=OuterRef('itinerary'), day__isnull=True)
+        sem_janela = Q(promo_from__isnull=True) & Q(promo_until__isnull=True)
+        # A JANELA cobre hoje (cada ponta é opcional, mas pelo menos uma existe).
         dentro_da_janela = (
             (Q(promo_from__isnull=True) | Q(promo_from__lte=today))
             & (Q(promo_until__isnull=True) | Q(promo_until__gte=today))
-            & (Q(promo_from__isnull=False) | Q(promo_until__isnull=False))
+            & ~sem_janela
         )
-        promo_id = do_roteiro.filter(dentro_da_janela).order_by('order', 'id').values('id')[:1]
-        default_id = do_roteiro.order_by('order', 'id').values('id')[:1]
         return qs.annotate(
-            _lamina_ativa=Coalesce(Subquery(promo_id), Subquery(default_id)),
-        ).filter(id=F('_lamina_ativa'))
+            _periodo_hoje=Exists(do_roteiro.filter(dentro_da_janela)),
+            _tem_sempre=Exists(do_roteiro.filter(sem_janela)),
+            _primeira=Subquery(do_roteiro.order_by('order', 'id').values('id')[:1]),
+        ).filter(
+            dentro_da_janela
+            | (Q(_periodo_hoje=False) & sem_janela)
+            | (Q(_periodo_hoje=False) & Q(_tem_sempre=False) & Q(id=F('_primeira')))
+        )
 
     VIDEO_EXTS = ItineraryImage.VIDEO_EXTS
 

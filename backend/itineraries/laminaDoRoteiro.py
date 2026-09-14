@@ -1,28 +1,30 @@
-"""QUAL LÂMINA DO ROTEIRO VALE HOJE.
+"""O QUE ESTÁ NO AR HOJE — lâminas e vídeos dos Anexos do roteiro.
 
-O roteiro pode ter várias lâminas, e a PADRÃO é a primeira da lista (menor
-`order`). Uma promoção — "saída com 20%, do dia 2 ao dia 4" — não muda o
-roteiro: muda só o cartaz, e por um tempo.
+Cada anexo (lâmina `kind='blocking'` ou vídeo `kind='video'`) pode ter uma
+JANELA — `promo_from`..`promo_until`, as duas pontas opcionais e inclusivas:
 
-A promoção tem JANELA, com as duas pontas opcionais:
-
-    de 02/10 até 04/10 → o intervalo exato (dá para deixar o calendário de
-                         campanhas montado com semanas de antecedência);
-    só "até 22/09"     → começa a valer agora e termina naquele dia;
+    de 02/10 até 04/10     → o intervalo exato (a agenda de campanhas montada
+                             com semanas de antecedência);
+    só "até 22/09"         → começa a valer agora e termina naquele dia;
     só "a partir de 02/10" → começa naquele dia e vale até alguém tirar.
 
-Os dois dias contam por inteiro: uma promoção "até 22/09" ainda está no ar no
-dia 22.
+Na AGENDA (pop-up do card Anexos) os anexos com a mesma janela formam um
+PERÍODO, e os sem janela formam o grupo SEMPRE. A regra de um dia, que vale
+para lâminas e para vídeos SEPARADAMENTE:
 
-QUANDO DUAS PROMOÇÕES VALEM NO MESMO DIA, ganha a que estiver MAIS ACIMA na
-lista (menor `order`) — a mesma coisa que decide a padrão. É uma regra só para
-aprender: a lista manda, e uma promoção dentro da janela passa na frente da
-padrão. Quem quiser trocar a ordem de prioridade arrasta o card, que é o gesto
-que ele já usa para escolher a padrão.
+    1. há período cobrindo o dia → no ar, TODOS os daquele(s) período(s);
+    2. senão                     → no ar, todos os do grupo Sempre;
+    3. sem ninguém em Sempre     → a primeira da lista (menor `order`), para a
+                                   agência nunca ficar sem cartaz.
 
-A regra mora aqui, num lugar só, porque a galeria da operadora, o site e a tela
-do roteiro precisam responder a mesma coisa. O espelho no front é
-`Uni_Front/src/utils/laminaQueVale.js`.
+Até 14/09/2026 era UMA lâmina só (a promoção mais acima, senão a primeira da
+lista). O Fred decidiu que o período mostra todas as suas lâminas — "essas duas
+lâminas, esses dois vídeos, de X a X" — e, fora dos períodos, todas as de Sempre.
+
+A regra mora aqui, num lugar só, porque a galeria da operadora e a tela do
+roteiro precisam responder a mesma coisa. O espelho no front é
+`Uni_Front/src/utils/laminaQueVale.js`; a galeria faz a mesma conta em SQL
+(`GalleryImageViewSet._operadora_restrict`).
 """
 from django.utils import timezone
 
@@ -78,21 +80,29 @@ def _id(lamina):
     return _campo(lamina, 'id') or 0
 
 
-def lamina_que_vale(laminas, hoje=None):
-    """A lâmina que o mundo de fora vê hoje — ou None se o roteiro não tem nenhuma.
+def no_ar(itens, hoje=None):
+    """Os anexos (de UM kind) no ar no dia, na ordem da lista — [] se não há nenhum.
 
-    Promoção dentro da janela ganha da padrão; entre promoções válidas, a que
-    está mais acima na lista. Sem promoção valendo, a padrão (menor `order`)."""
-    lista = [l for l in (laminas or [])]
+    Período cobrindo o dia ganha: todos os dele. Sem período, todos os de Sempre
+    (sem janela). Sem ninguém em Sempre, o primeiro da lista."""
+    lista = sorted((l for l in (itens or [])), key=lambda l: (_ordem(l), _id(l)))
     if not lista:
-        return None
+        return []
     hoje = hoje or timezone.localdate()
-    ordenar = lambda l: (_ordem(l), _id(l))          # noqa: E731 — a lista é quem manda
-    promos = [l for l in lista if promocao_no_prazo(l, hoje)]
-    return sorted(promos or lista, key=ordenar)[0]
+    no_periodo = [l for l in lista if promocao_no_prazo(l, hoje)]
+    if no_periodo:
+        return no_periodo
+    sempre = [l for l in lista if not tem_promocao(l)]
+    return sempre or lista[:1]
 
 
-def id_da_lamina_que_vale(itinerary, hoje=None):
+def lamina_que_vale(laminas, hoje=None):
+    """A PRIMEIRA lâmina no ar hoje — ou None se o roteiro não tem nenhuma.
+    (Resumo de uma linha; o que a agência vê é a lista inteira de `no_ar`.)"""
+    lista = no_ar(laminas, hoje)
+    return lista[0] if lista else None
+
+
+def ids_no_ar(itinerary, kind='blocking', hoje=None):
     "Atalho para um roteiro do banco."
-    escolhida = lamina_que_vale(list(itinerary.images.filter(kind='blocking')), hoje)
-    return escolhida.id if escolhida is not None else None
+    return [l.id for l in no_ar(list(itinerary.images.filter(kind=kind, day__isnull=True)), hoje)]

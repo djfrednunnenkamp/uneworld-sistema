@@ -1,5 +1,8 @@
 """A LÂMINA PROMOCIONAL TOMA O LUGAR DA PADRÃO — e devolve sozinha no fim.
 
+(Desde 14/09/2026 a regra é a da AGENDA dos anexos — `laminaDoRoteiro.no_ar`:
+o período põe no ar TODAS as suas lâminas, e fora dele valem todas as de Sempre.)
+
 Promover um roteiro era arrastar a lâmina nova para o topo e, terminada a
 campanha, lembrar de arrastar a antiga de volta. Quem esquecesse deixava a
 promoção vencida no ar — e quem via era a agência, na galeria da operadora.
@@ -12,7 +15,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from itineraries.models import Itinerary, ItineraryImage
-from itineraries.laminaDoRoteiro import lamina_que_vale, promocao_no_prazo, janela_da_promocao, tem_promocao
+from itineraries.laminaDoRoteiro import lamina_que_vale, no_ar, promocao_no_prazo, janela_da_promocao, tem_promocao
 
 
 def _img(**kw):
@@ -85,6 +88,35 @@ class RegraDaLaminaTests(TestCase):
         self.assertIsNone(lamina_que_vale([], self.hoje))
         self.assertIsNone(lamina_que_vale(None, self.hoje))
 
+    # ── Agenda: o período põe no ar TODOS os seus anexos ─────────────────────
+    def test_periodo_poe_no_ar_todas_as_suas_laminas(self):
+        """"Essas duas lâminas vão aparecer de X a X": as duas, não só a de cima."""
+        sempre = _img(id=1, order=0)
+        a = _img(id=2, order=1, promo_from=date(2026, 9, 1), promo_until=date(2026, 9, 30))
+        b = _img(id=3, order=2, promo_from=date(2026, 9, 1), promo_until=date(2026, 9, 30))
+        self.assertEqual([l.id for l in no_ar([b, sempre, a], self.hoje)], [2, 3])
+
+    def test_fora_dos_periodos_valem_TODAS_as_de_sempre(self):
+        s1, s2 = _img(id=1, order=0), _img(id=2, order=1)
+        futura = _img(id=3, order=2, promo_from=date(2026, 12, 1))
+        self.assertEqual([l.id for l in no_ar([futura, s2, s1], self.hoje)], [1, 2])
+
+    def test_periodos_em_sequencia_e_depois_sempre(self):
+        """O caso do Fred: setembro, depois outubro, depois as de sempre para todo o sempre."""
+        set_ = _img(id=2, order=1, promo_from=date(2026, 9, 1), promo_until=date(2026, 9, 30))
+        out = _img(id=3, order=2, promo_from=date(2026, 10, 1), promo_until=date(2026, 10, 31))
+        sempre = _img(id=1, order=0)
+        itens = [set_, out, sempre]
+        self.assertEqual([l.id for l in no_ar(itens, date(2026, 9, 30))], [2])
+        self.assertEqual([l.id for l in no_ar(itens, date(2026, 10, 1))], [3])
+        self.assertEqual([l.id for l in no_ar(itens, date(2027, 1, 1))], [1])
+
+    def test_sem_ninguem_em_sempre_a_primeira_da_lista_segura_o_cartaz(self):
+        vencida = _img(id=2, order=0, promo_until=date(2026, 9, 1))
+        futura = _img(id=3, order=1, promo_from=date(2026, 12, 1))
+        self.assertEqual([l.id for l in no_ar([futura, vencida], self.hoje)], [2])
+        self.assertEqual(no_ar([], self.hoje), [])
+
     def test_a_regra_aceita_dicionario_tambem(self):
         """O front manda a lista serializada; a foto publicada também é dict."""
         laminas = [{'id': 1, 'order': 0}, {'id': 2, 'order': 1, 'promo_until': '2026-09-22'}]
@@ -112,8 +144,9 @@ class GaleriaDaOperadoraTests(TestCase):
         qs = GalleryImageViewSet._operadora_restrict(ItineraryImage.objects.all())
         return sorted(qs.values_list('id', flat=True))
 
-    def test_sem_promocao_a_agencia_ve_a_padrao(self):
-        self.assertEqual(self._visiveis(), [self.padrao.id])
+    def test_sem_promocao_a_agencia_ve_as_de_sempre(self):
+        """Nenhuma das duas tem período: as duas estão em Sempre, e as duas aparecem."""
+        self.assertEqual(self._visiveis(), sorted([self.padrao.id, self.promo.id]))
 
     def test_com_promocao_no_prazo_a_agencia_ve_SO_a_promocional(self):
         self.promo.promo_until = timezone.localdate() + timedelta(days=12)
@@ -144,12 +177,35 @@ class GaleriaDaOperadoraTests(TestCase):
         self.promo.save(update_fields=['promo_from', 'promo_until'])
         self.assertEqual(self._visiveis(), [self.promo.id])
 
-    def test_continua_UMA_lamina_por_roteiro(self):
+    def test_periodo_com_duas_laminas_a_agencia_ve_AS_DUAS(self):
+        """Decisão do Fred (14/09/2026): o período mostra todas as suas lâminas."""
         outra = self._lamina('outra.jpg', order=2, promo_until=timezone.localdate() + timedelta(days=30))
         self.promo.promo_until = timezone.localdate() + timedelta(days=5)
         self.promo.save(update_fields=['promo_until'])
-        self.assertEqual(self._visiveis(), [self.promo.id], 'duas promoções válidas: vale a mais acima na lista')
-        self.assertNotIn(outra.id, self._visiveis())
+        self.assertEqual(self._visiveis(), sorted([self.promo.id, outra.id]))
+
+    def test_sem_periodo_a_agencia_ve_TODAS_as_de_sempre(self):
+        outra = self._lamina('outra.jpg', order=2)
+        self.promo.promo_from = timezone.localdate() + timedelta(days=7)
+        self.promo.save(update_fields=['promo_from'])
+        self.assertEqual(self._visiveis(), sorted([self.padrao.id, outra.id]))
+
+    def test_sem_ninguem_em_sempre_a_primeira_segura_o_cartaz(self):
+        ontem = timezone.localdate() - timedelta(days=1)
+        for img in (self.padrao, self.promo):
+            img.promo_until = ontem
+            img.save(update_fields=['promo_until'])
+        self.assertEqual(self._visiveis(), [self.padrao.id])
+
+    def test_cada_roteiro_tem_a_propria_agenda(self):
+        outro = Itinerary.objects.create(name='ZZ Outro', is_published=True, status='ativo',
+                                         end_date=timezone.localdate() + timedelta(days=90))
+        dele = ItineraryImage.objects.create(itinerary=outro, kind='blocking', order=0,
+                                             image=SimpleUploadedFile('d.jpg', b'x', content_type='image/jpeg'))
+        self.promo.promo_until = timezone.localdate() + timedelta(days=5)
+        self.promo.save(update_fields=['promo_until'])
+        # O período DESTE roteiro não esconde as de sempre do outro.
+        self.assertEqual(self._visiveis(), sorted([self.promo.id, dele.id]))
 
 
 class ApiDaPromocaoTests(TestCase):
@@ -207,3 +263,62 @@ class ApiDaPromocaoTests(TestCase):
         self.assertIn('promo_until', r.json())
         self.img.refresh_from_db()
         self.assertIsNone(self.img.promo_until)
+
+
+class ApiDaAgendaTests(TestCase):
+    """POST .../images/agenda/ — a agenda do card Anexos gravada de uma vez."""
+
+    def setUp(self):
+        User = get_user_model()
+        self.admin = User.objects.create_superuser('agenda', 'agenda@x.com', 'x')
+        self.client.force_login(self.admin)
+        self.it = Itinerary.objects.create(name='ZZ Agenda')
+        mk = lambda kind, nome, order: ItineraryImage.objects.create(  # noqa: E731
+            itinerary=self.it, kind=kind, order=order, image=SimpleUploadedFile(nome, b'x'))
+        self.lamina = mk('blocking', 'l.jpg', 0)
+        self.video = mk('video', 'v.mp4', 1)
+        self.capa = mk('cover', 'c.jpg', 0)
+
+    def _post(self, items):
+        return self.client.post(f'/api/itineraries/{self.it.id}/images/agenda/', data={'items': items},
+                                content_type='application/json')
+
+    def test_grava_lamina_e_video_no_mesmo_periodo(self):
+        r = self._post([{'id': self.lamina.id, 'promo_from': '2026-10-01', 'promo_until': '2026-10-15'},
+                        {'id': self.video.id, 'promo_from': '2026-10-01', 'promo_until': '2026-10-15'}])
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        self.assertEqual(len(r.json()), 2)
+        for img in (self.lamina, self.video):
+            img.refresh_from_db()
+            self.assertEqual((img.promo_from, img.promo_until), (date(2026, 10, 1), date(2026, 10, 15)))
+
+    def test_voltar_para_sempre_limpa_as_datas(self):
+        self.video.promo_until = date(2026, 10, 1)
+        self.video.save(update_fields=['promo_until'])
+        self.assertEqual(self._post([{'id': self.video.id, 'promo_from': None, 'promo_until': None}]).status_code, 200)
+        self.video.refresh_from_db()
+        self.assertIsNone(self.video.promo_until)
+
+    def test_TUDO_OU_NADA(self):
+        """Um item com erro não deixa o outro gravado pela metade."""
+        r = self._post([{'id': self.lamina.id, 'promo_from': '2026-10-01', 'promo_until': '2026-10-15'},
+                        {'id': self.video.id, 'promo_from': '2026-10-20', 'promo_until': '2026-10-02'}])
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()['id'], self.video.id)
+        self.lamina.refresh_from_db()
+        self.assertIsNone(self.lamina.promo_from)
+
+    def test_so_anexos_entram_na_agenda(self):
+        r = self._post([{'id': self.capa.id, 'promo_from': '2026-10-01', 'promo_until': None}])
+        self.assertEqual(r.status_code, 400)
+
+    def test_quem_so_edita_videos_nao_agenda_lamina(self):
+        from users_api.models import UserPermissions
+        User = get_user_model()
+        u = User.objects.create_user('so_videos', 'sv@x.com', 'x')
+        p, _ = UserPermissions.objects.get_or_create(user=u)
+        p.roteiros_view = p.roteiros_open = p.roteiros_videos_edit = True
+        p.save()
+        self.client.force_login(u)
+        self.assertEqual(self._post([{'id': self.lamina.id, 'promo_from': '2026-10-01'}]).status_code, 403)
+        self.assertEqual(self._post([{'id': self.video.id, 'promo_from': '2026-10-01'}]).status_code, 200)
