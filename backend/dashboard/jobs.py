@@ -65,6 +65,26 @@ def jobs_ativos():
         ]
 
 
+def publicar_progresso(job_id, kind, label, done, total, status='running', **extra):
+    """Publica o progresso de um trabalho que NÃO roda numa thread daqui.
+
+    `run_job` serve para o que nasce de um clique: ele cria a thread, cuida do
+    fim e do erro. O preparo do catálogo de lugares não nasce de clique nenhum
+    — ele roda no `entrypoint.sh`, em OUTRO PROCESSO, quando o sistema sobe — e
+    mesmo assim precisa aparecer na barra da lateral: é a única forma de alguém
+    ver que as cidades do mundo estão entrando, já que não há mais botão para
+    apertar.
+
+    Em produção isso funciona entre processos porque o canal é o Redis. Sem
+    Redis (desenvolvimento), o `group_send` não sai do processo — e aí o jeito
+    de ver o andamento é o log do container ou
+    `manage.py preparar_catalogo_de_lugares --status`.
+    """
+    _send({'job_id': job_id, 'kind': kind, 'label': label,
+           'done': int(done), 'total': max(int(total), int(done), 1),
+           'status': status, **extra})
+
+
 def _send(payload):
     # Guarda ANTES de mandar: o WebSocket pode não existir (teste, sem Redis) e
     # mesmo assim a tela que recarregar precisa achar o job no registro.

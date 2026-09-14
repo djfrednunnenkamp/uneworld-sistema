@@ -912,8 +912,8 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Congela a tabela de taxas desta adquirente AGORA: renegociar a
             # adquirência depois não pode reescrever o líquido desta venda.
             from config_api.models import PaymentGateway
-            contract.card_fee_snapshot = congelar_taxas(
-                contract, PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first())
+            escolhido = PaymentGateway.objects.filter(pk=gid).prefetch_related('fees__brand').first()
+            contract.card_fee_snapshot = congelar_taxas(contract, escolhido)
             campos.append('card_fee_snapshot')
 
             # O link de cobrança desta venda. Sem ele o cliente não tem por
@@ -935,7 +935,24 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
         contract.stage = 'enviado'
         contract.review_note = ''
+        # O dia da liberação é a data da compra para a adquirente.
+        from django.utils import timezone as _tz
+        contract.finance_approved_at = _tz.now()
+        campos.append('finance_approved_at')
         contract.save(update_fields=campos)
+
+        # AS DATAS DO CARTÃO CONTAM DAQUI. O cliente só paga depois deste ok, e
+        # é agora que se sabe por qual adquirente a venda passa: as parcelas de
+        # cartão passam a cair no dia em que ELA repassa (o dia em que o dinheiro
+        # entra, que é o que o Financeiro precisa mostrar). Sem gateway escolhido
+        # — quando não há nenhum cadastrado — vale o prazo padrão.
+        if cartao:
+            from .repasseDoCartao import aplicar_repasse
+            from config_api.models import PaymentGateway
+            gw = (PaymentGateway.objects.filter(pk=contract.payment_gateway_id).first()
+                  if contract.payment_gateway_id else None)
+            aplicar_repasse(contract, gw)
+
         return Response(ContractSerializer(contract, context={'request': request}).data)
 
     @action(detail=True, methods=['post'], url_path='reject')

@@ -18,18 +18,21 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, ConfigCountry, ConfigState,
                      ConfigCity, ConfigVaccine, ConfigGender, ConfigProfCard,
                      CustomDocType, CustomDocField, CustomDocFieldOption,
-                     ConfigAccommodation, ConfigShipCabin, ConfigListCategory, Airport, Airline,
+                     ConfigAccommodation, ConfigShipCabin, Airport, Airline,
                      BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
+                     ConfigItineraryFee,
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
-                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ConfigTeam, ReservationSettings, PaymentSettings, AIConnector,
+                     ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ConfigTeam,
+                     ReservationSettings, PaymentSettings, PricingSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
-from users_api.permissions import RequirePermission
+from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
+from users_api.permissions import IsSuperUser, RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
 from dashboard.jobs import run_job
 
@@ -423,7 +426,11 @@ class StateSerializer(serializers.ModelSerializer):
     country_name = serializers.CharField(source='country.name', read_only=True)
     class Meta:
         model  = ConfigState
-        fields = ['id', 'name', 'code', 'city_count', 'country_name']
+        # `latitude`/`longitude`/`zoom`: o ponto no mapa, calculado das cidades
+        # (`config_api/pontosNoMapa.py`). É o que abre a prévia ao passar o
+        # mouse na lista, no front.
+        fields = ['id', 'name', 'code', 'city_count', 'country_name',
+                  'latitude', 'longitude', 'zoom']
     def get_city_count(self, obj):
         c = getattr(obj, 'city_count_a', None)   # annotate no viewset evita N+1
         return c if c is not None else obj.cities.count()
@@ -433,7 +440,8 @@ class CountrySerializer(serializers.ModelSerializer):
     continent_name = serializers.CharField(source='continent.name', read_only=True, default=None)
     class Meta:
         model = ConfigCountry
-        fields = ['id', 'name', 'code', 'continent', 'continent_name', 'state_count']
+        fields = ['id', 'name', 'code', 'continent', 'continent_name', 'state_count',
+                  'latitude', 'longitude', 'zoom']
     def get_state_count(self, obj):
         c = getattr(obj, 'state_count_a', None)   # annotate no viewset evita N+1
         return c if c is not None else obj.states.count()
@@ -532,128 +540,16 @@ class CountryViewSet(viewsets.ModelViewSet):
     queryset = ConfigCountry.objects.annotate(state_count_a=Count('states'))
     serializer_class = CountrySerializer
     pagination_class = None
-    get_permissions = _settings_perm('settings_countries', action_perms={
-        'import_default': 'import_web', 'import_cascade': 'import_web',
-    })
+    get_permissions = _settings_perm('settings_countries')
 
-    @action(detail=False, methods=['post'], url_path='import')
-    def import_default(self, request):
-        def task(progress):
-            progress(0, 1)
-            try:
-                r = requests.get('https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json', timeout=20)
-                if not r.ok:
-                    raise RuntimeError('Falha ao buscar países.')
-            except Exception:
-                raise RuntimeError('Erro de conexão.')
-            rows = r.json()
-            if not isinstance(rows, list):
-                raise RuntimeError('Resposta inesperada da API de países.')
-            created = 0
-            total = len(rows)
-            for i, c in enumerate(rows, 1):
-                if not isinstance(c, dict):
-                    continue
-                name = (c.get('translations') or {}).get('por', {}).get('common') or c.get('name', {}).get('common')
-                if not name:
-                    continue
-                code = c.get('cca2', '')
-                continent = _get_continent(REGION_TO_CONTINENT.get(c.get('region', '')))
-                obj, was_created = ConfigCountry.objects.get_or_create(name=name, defaults={'code': code, 'continent': continent})
-                if was_created:
-                    created += 1
-                elif continent and not obj.continent_id:
-                    obj.continent = continent
-                    obj.save(update_fields=['continent'])
-                if i % 10 == 0 or i == total:
-                    progress(i, total)
-            return {'total': ConfigCountry.objects.count(), 'created': created}
+    # As AÇÕES DE IMPORTAR DA INTERNET saíram daqui (país, estado, cidade, a
+    # cascata e o catálogo do GeoNames). Elas existiam para botões de uso ÚNICO
+    # — encher o catálogo de lugares na primeira vez —, e esse trabalho passou a
+    # acontecer sozinho quando o sistema sobe: ver
+    # `manage.py preparar_catalogo_de_lugares`, chamado pelo `entrypoint.sh`.
+    # Os comandos continuam existindo para quem quiser rodar à mão.
 
-        job_id = run_job('countries', 'Países', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
-    @action(detail=False, methods=['post'], url_path='import-cascade')
-    def import_cascade(self, request):
-        """Importa todos os países e, para cada um, seus estados e as cidades de
-        cada estado — tudo em sequência, em um único job de longa duração."""
-        def fetch_states(country):
-            try:
-                if country.code == 'BR':
-                    r = requests.get('https://servicodados.ibge.gov.br/api/v1/localidades/estados?orderBy=nome', timeout=15)
-                    return [{'name': s['nome'], 'code': s['sigla']} for s in r.json()] if r.ok else []
-                r = requests.post('https://countriesnow.space/api/v0.1/countries/states',
-                                   json={'country': country.name}, timeout=15)
-                return [{'name': s['name'], 'code': s.get('state_code', '')} for s in r.json().get('data', {}).get('states', [])] if r.ok else []
-            except Exception:
-                return []
-
-        def fetch_cities(state, country):
-            try:
-                if country.code == 'BR' and state.code:
-                    r = requests.get(f'https://servicodados.ibge.gov.br/api/v1/localidades/estados/{state.code}/municipios', timeout=15)
-                    return [m['nome'] for m in r.json()] if r.ok else []
-                r = requests.post('https://countriesnow.space/api/v0.1/countries/state/cities',
-                                   json={'country': country.name, 'state': state.name}, timeout=15)
-                return list(r.json().get('data', [])) if r.ok else []
-            except Exception:
-                return []
-
-        def task(progress):
-            progress(0, 1)
-            try:
-                r = requests.get('https://raw.githubusercontent.com/mledoze/countries/master/dist/countries.json', timeout=20)
-                rows = r.json() if r.ok else []
-            except Exception:
-                rows = []
-            if not isinstance(rows, list) or not rows:
-                # A API às vezes responde 200 com um JSON de erro (dict/string) em vez
-                # de uma lista — sem essa checagem, "for c in rows" iterava os
-                # caracteres da string e quebrava com 'str' object has no attribute 'get'.
-                raise RuntimeError('Não foi possível buscar a lista de países (resposta inesperada da API).')
-            for c in rows:
-                if not isinstance(c, dict):
-                    continue
-                name = (c.get('translations') or {}).get('por', {}).get('common') or c.get('name', {}).get('common')
-                if not name:
-                    continue
-                continent = _get_continent(REGION_TO_CONTINENT.get(c.get('region', '')))
-                obj, was_created = ConfigCountry.objects.get_or_create(name=name, defaults={'code': c.get('cca2', ''), 'continent': continent})
-                if not was_created and continent and not obj.continent_id:
-                    obj.continent = continent
-                    obj.save(update_fields=['continent'])
-
-            countries = list(ConfigCountry.objects.all())
-            total = len(countries)
-            new_states = new_cities = 0
-            failed = 0
-            for ci, country in enumerate(countries, 1):
-                try:
-                    for s in fetch_states(country):
-                        _, created = ConfigState.objects.get_or_create(
-                            country=country, name=s['name'], defaults={'code': s['code']})
-                        if created:
-                            new_states += 1
-                    for state in country.states.all():
-                        names = fetch_cities(state, country)
-                        if names:
-                            before = state.cities.count()
-                            from .textsearch import normalize_text
-                            ConfigCity.objects.bulk_create(
-                                [ConfigCity(state=state, name=n, name_ascii=normalize_text(n)) for n in names], ignore_conflicts=True)
-                            new_cities += state.cities.count() - before
-                except Exception:
-                    # Um país com falha (ex: banco ocupado por outra importação em
-                    # paralelo) não pode travar a importação inteira — segue para o
-                    # próximo e reporta quantos falharam no resultado final.
-                    failed += 1
-                progress(ci, total)
-            result = {'countries': ConfigCountry.objects.count(), 'new_states': new_states, 'new_cities': new_cities}
-            if failed:
-                result['failed_countries'] = failed
-            return result
-
-        job_id = run_job('countries_cascade', 'Países + Estados + Cidades (tudo)', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
 
 # ── Tipos de Documento ────────────────────────────────────────────────────
@@ -667,7 +563,8 @@ class DocFieldSerializer(serializers.ModelSerializer):
     options = DocFieldOptionSerializer(many=True, read_only=True)
     class Meta:
         model = CustomDocField
-        fields = ['id', 'key', 'label', 'field_type', 'subtype', 'required', 'order', 'options']
+        fields = ['id', 'key', 'label', 'field_type', 'subtype', 'required', 'order', 'options',
+                  'charset', 'allow_spaces', 'text_case', 'max_length', 'pattern']
 
 class DocTypeSerializer(serializers.ModelSerializer):
     fields = DocFieldSerializer(many=True, read_only=True)
@@ -1426,7 +1323,7 @@ class TerrestreCompanyViewSet(viewsets.ModelViewSet):
 class ContinentSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigContinent
-        fields = ['id', 'name']
+        fields = ['id', 'name', 'latitude', 'longitude', 'zoom']
 
 
 class ContinentViewSet(viewsets.ModelViewSet):
@@ -1509,7 +1406,8 @@ class PaymentGatewaySerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = PaymentGateway
-        fields = ['id', 'name', 'is_active', 'notes', 'order', 'fees', 'fee_count']
+        fields = ['id', 'name', 'is_active', 'notes', 'order', 'fees', 'fee_count',
+                  'first_settlement_days', 'settlement_interval_days']
 
 
 class PaymentGatewayViewSet(viewsets.ModelViewSet):
@@ -1648,7 +1546,34 @@ class PaymentPlanSerializer(serializers.ModelSerializer):
                   'has_down_payment', 'down_payment_mode', 'down_payment_value',
                   'down_payment_method', 'down_payment_methods',
                   'installments_count', 'payment_method', 'payment_methods',
-                  'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite']
+                  'interest_tiers', 'first_due_days', 'interval_days', 'is_favorite',
+                  'product_kinds', 'product_origins']
+
+    def _classificacao(self, valores, validos, campo):
+        """Lista vazia = serve a qualquer roteiro (o padrão). Valor fora das
+        opções do roteiro não entra: guardado, ele viraria um filtro que nunca
+        casa e o modelo desapareceria dos roteiros sem explicação."""
+        if valores in (None, ''):
+            return []
+        if not isinstance(valores, list):
+            raise serializers.ValidationError('Envie uma lista.')
+        limpos, ruins = [], []
+        for v in valores:
+            t = str(v or '').strip()
+            if not t:
+                continue
+            (limpos if t in validos else ruins).append(t)
+        if ruins:
+            raise serializers.ValidationError('Valor desconhecido em %s: %s.' % (campo, ', '.join(ruins)))
+        return sorted(set(limpos), key=lambda x: list(validos).index(x))
+
+    def validate_product_kinds(self, v):
+        from itineraries.models import Itinerary
+        return self._classificacao(v, [c[0] for c in Itinerary.PRODUCT_KIND_CHOICES], 'Modalidade')
+
+    def validate_product_origins(self, v):
+        from itineraries.models import Itinerary
+        return self._classificacao(v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
 
     def validate_payment_methods(self, v):
         return self._formas(v)
@@ -1705,6 +1630,84 @@ class PaymentPlanViewSet(viewsets.ModelViewSet):
     pagination_class = None
     # Mesma área/permissão das formas de pagamento (settings_payment_methods_*).
     get_permissions = _settings_perm('settings_payment_methods')
+
+    def perform_update(self, serializer):
+        """VÍNCULO VIVO: mudar o modelo aqui muda os roteiros que o seguem.
+
+        Antes, a cópia no roteiro era uma foto para sempre: corrigir a entrada de
+        um modelo obrigava a abrir roteiro por roteiro. Agora a correção desce
+        sozinha, menos nos roteiros onde alguém editou aquela forma à mão --
+        esses passaram a ter a versão deles (o mesmo vínculo do hotel do
+        catálogo, ver core/modelosDePagamento.py).
+        """
+        plano = serializer.save()
+        self._descer_nos_roteiros(plano)
+
+    def _descer_nos_roteiros(self, plano):
+        from itineraries.models import Itinerary
+        from itineraries.views import _payment_plan_snapshot, _touch_unpublished
+        from core.modelosDePagamento import aplicar_modelo, segue_o_modelo
+
+        foto = _payment_plan_snapshot(plano)
+        for it in Itinerary.objects.exclude(payment_plans=[]).exclude(payment_plans=None):
+            novos, mudou = [], False
+            for item in (it.payment_plans or []):
+                if segue_o_modelo(item, plano.id):
+                    atualizado = aplicar_modelo(item, foto)
+                    mudou = mudou or atualizado != item
+                    novos.append(atualizado)
+                else:
+                    novos.append(item)
+            if not mudou:
+                continue
+            it.payment_plans = novos
+            # O contrato ainda lê UM modelo (`payment_plan`): mantém o primeiro.
+            it.payment_plan = novos[0] if novos else None
+            it.save(update_fields=['payment_plans', 'payment_plan'])
+            _touch_unpublished(it)
+
+
+class ItineraryFeeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigItineraryFee
+        fields = ['id', 'name', 'is_fee', 'category', 'supplier', 'cost_type', 'rateio_rule',
+                  'currency', 'unit_value', 'notes', 'is_active', 'order',
+                  'product_kinds', 'product_origins']
+
+    def validate_name(self, v):
+        nome = (v or '').strip()
+        if not nome:
+            raise serializers.ValidationError('Dê um nome à taxa.')
+        return nome
+
+    """A classificação é a MESMA do modelo de pagamento — mesmos valores, mesma
+    recusa a um valor que o roteiro não conhece (guardado, ele viraria um filtro
+    que nunca casa e a taxa sumiria dos roteiros sem explicação)."""
+    def validate_product_kinds(self, v):
+        from itineraries.models import Itinerary
+        return PaymentPlanSerializer._classificacao(
+            self, v, [c[0] for c in Itinerary.PRODUCT_KIND_CHOICES], 'Modalidade')
+
+    def validate_product_origins(self, v):
+        from itineraries.models import Itinerary
+        return PaymentPlanSerializer._classificacao(
+            self, v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
+
+
+class ItineraryFeeViewSet(viewsets.ModelViewSet):
+    """Taxas padrão do roteiro — ver core/taxasPadrao.py.
+
+    Sem vínculo vivo de propósito (o modelo de pagamento tem): o custo de um
+    roteiro é o que foi cotado para aquela viagem, e mexer no preço de um
+    roteiro já vendido por causa de um acerto de cadastro seria o contrário do
+    que se espera. Aqui a taxa vale para os roteiros criados DAQUI PARA A FRENTE.
+    """
+    queryset = ConfigItineraryFee.objects.all()
+    serializer_class = ItineraryFeeSerializer
+    pagination_class = None
+    # Mesma área das Categorias de custo: é a parte de Configurações que trata
+    # do custo do roteiro, e quem cuida de uma cuida da outra.
+    get_permissions = _settings_perm('settings_cost_categories')
 
 
 class ExchangeRateSerializer(serializers.ModelSerializer):
@@ -1899,19 +1902,6 @@ class ExchangeRateViewSet(viewsets.ModelViewSet):
         return Response({'default_update_time': obj.default_update_time})
 
 
-class ListCategorySerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigListCategory
-        fields = ['id', 'name']
-
-
-class ListCategoryViewSet(viewsets.ModelViewSet):
-    queryset = ConfigListCategory.objects.all()
-    serializer_class = ListCategorySerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_list_categories')
-
-
 class VaccineSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigVaccine
@@ -2009,12 +1999,192 @@ class CitySerializer(serializers.ModelSerializer):
                   'latitude', 'longitude']
 
 
+class PlaceNameSerializer(serializers.ModelSerializer):
+    """UM NOME A MAIS de um país, estado ou cidade.
+
+    A VALIDAÇÃO ESTÁ AQUI PORQUE O BANCO NÃO PODE SER A PRIMEIRA A RECUSAR.
+
+    O que protege esta tabela são uma restrição de unicidade por lugar
+    (`nome_unico_por_cidade` e as irmãs) e uma de "exatamente um dono"
+    (`nome_de_lugar_tem_um_dono`). Nenhuma das duas é declarada em
+    `unique_together`, então o DRF não monta validador para elas sozinho: o
+    nome repetido descia até o banco e voltava como **erro 500**.
+
+    E repetir nome é o erro mais comum de quem usa esta tela — mais ainda desde
+    que o catálogo passou para português, porque o nome ANTIGO do lugar já está
+    na lista ("Brussels" em Bruxelas), e é justamente o nome que a pessoa
+    conhece e tenta escrever. A tela distingue os dois casos: 400 ela explica
+    ("já está na lista"), 500 ela só diz que não deu.
+    """
+    class Meta:
+        from .models import ConfigPlaceName
+        model = ConfigPlaceName
+        fields = ['id', 'name', 'idioma', 'fonte', 'country', 'state', 'city']
+        read_only_fields = ['fonte']
+
+    def validate(self, dados):
+        from .models import ConfigPlaceName
+        from .nomesDeLugar import serve_como_nome
+        from .textsearch import normalize_text
+
+        atual = self.instance
+        donos = {c: dados.get(c, getattr(atual, c, None) if atual else None)
+                 for c in ('country', 'state', 'city')}
+        cheios = [c for c, v in donos.items() if v]
+        if len(cheios) != 1:
+            raise serializers.ValidationError(
+                {'name': 'Diga de QUAL lugar é este nome — de um país, de um estado ou de '
+                         'uma cidade, e de um só.'})
+        campo = cheios[0]
+        dono = donos[campo]
+        # `serve_como_nome` é a mesma régua da importação: recusa o vazio, o
+        # grande demais, o que não tem letra nenhuma e o que é igual ao nome
+        # principal — este último porque a busca já o encontra, e a linha não
+        # mudaria nada.
+        limpo = serve_como_nome(dados.get('name'), getattr(dono, 'name', ''))
+        if not limpo:
+            raise serializers.ValidationError(
+                {'name': f'"{dados.get("name")}" não serve como outro nome: ou está vazio, ou é '
+                         f'longo demais, ou é igual ao nome principal do lugar.'})
+        dados['name'] = limpo
+        repetido = ConfigPlaceName.objects.filter(name_ascii=normalize_text(limpo),
+                                                  **{campo: dono})
+        if atual is not None:
+            repetido = repetido.exclude(id=atual.id)
+        if repetido.exists():
+            raise serializers.ValidationError(
+                {'name': f'"{limpo}" já está na lista deste lugar.'})
+        return dados
+
+
+class PlaceNameViewSet(viewsets.ModelViewSet):
+    """OS OUTROS NOMES DO LUGAR, escritos à mão.
+
+    A importação da internet cobre o que as fontes públicas sabem — e elas não
+    sabem tudo: "EUA" não está em lista nenhuma, "Países Baixos" não veio na
+    tradução do país que já se chama "Holanda". Esta porta é para escrever o
+    que falta, um nome por linha.
+
+    Ela só mexe na tabela de nomes. Não existe aqui caminho para renomear ou
+    apagar um país, um estado ou uma cidade — é de propósito: são treze
+    vínculos apontando para o catálogo, e um roteiro sem cidade é um estrago
+    que ninguém vê na hora.
+    """
+    serializer_class = PlaceNameSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_countries')
+
+    def get_queryset(self):
+        from .models import ConfigPlaceName
+        qs = ConfigPlaceName.objects.all()
+        # Numa ação de UM registro (abrir, apagar), o id já diz qual é — filtrar
+        # por lugar aqui faria o apagar responder 404 para uma linha que existe.
+        if self.action not in ('list',):
+            return qs
+        for campo in ('country', 'state', 'city'):
+            valor = self.request.query_params.get(campo)
+            if valor and str(valor).isdigit():
+                return qs.filter(**{campo: int(valor)}).order_by('name')
+        # A lista SEM lugar na pergunta viria com 136 mil linhas — e nenhuma
+        # tela quer isso; quem pergunta, pergunta de um lugar.
+        return qs.none()
+
+    def perform_create(self, serializer):
+        """Escrito à mão entra como 'manual' — a origem importa para saber o que
+        uma reimportação pode substituir e o que é decisão de alguém daqui."""
+        serializer.save(fonte='manual')
+
+
+@api_view(['GET'])
+def geo_busca(request):
+    """Busca de lugar em qualquer nível (país, estado ou cidade) — a mesma régua
+    da porta pública do link do passageiro (`config_api/buscaDeLugar.py`)."""
+    from .buscaDeLugar import NIVEIS, buscar_lugares
+    niveis = tuple(n for n in (request.GET.get('niveis') or '').split(',') if n in NIVEIS) or NIVEIS
+    return Response(buscar_lugares(request.GET.get('q') or '', niveis=niveis,
+                                   limite=request.GET.get('limite') or 8,
+                                   pais_fixo=(request.GET.get('pais') or '').strip() or None))
+
+
+#: QUANTAS CIDADES A BUSCA DEVOLVE.
+#:
+#: Eram 200, e a tela mostra 30 (`CitySearchSelect`): as outras 170 eram
+#: ordenadas, serializadas com estado, país e continente — e jogadas fora no
+#: navegador. Sessenta dá folga para o ranking escolher e corta o trabalho por
+#: quatro.
+TETO_DA_BUSCA = 60
+
+#: QUANTAS CIDADES DE UM ESTADO VÃO POR VEZ, na coluna de Países & Estados.
+#:
+#: Ela mandava o estado INTEIRO. Medido neste catálogo: São Paulo são 5.329
+#: cidades e 1.036 kB; o Paraná, 7.549 e 1.479 kB — para uma coluna que mostra
+#: quinze linhas de cada vez. E o navegador tinha de desenhar todas: clicar em
+#: São Paulo travava a aba por MAIS DE UM MINUTO (medido: o próprio depurador
+#: parava de responder).
+TETO_DO_ESTADO = 100
+
+#: E o teto de quem pede mais. Ninguém precisa de mil cidades numa resposta;
+#: quem precisa de todas usa a exportação CSV, que é feita para isso.
+TETO_PEDIDO_DO_ESTADO = 1000
+
+
 class CityViewSet(viewsets.ModelViewSet):
     serializer_class = CitySerializer
     pagination_class = None
 
+    def _cidades_do_estado(self, base, state_id):
+        """AS CIDADES DE UM ESTADO, AOS POUCOS E COM BUSCA NO SERVIDOR.
+
+        É a coluna "Cidades" de Configurações › Países & Estados. Ela pedia o
+        estado inteiro e desenhava tudo: com o planeta no catálogo, clicar em
+        São Paulo (5.329 cidades, 1 MB) ou no Paraná (7.549, 1,5 MB) travava a
+        aba por mais de um minuto. O servidor nunca foi o gargalo — 174 ms e 291
+        ms, medidos —; o gargalo era mandar sete mil linhas para uma coluna que
+        mostra quinze.
+
+        `q` procura DENTRO do estado (o subconjunto é pequeno, então um
+        `contains` simples resolve, ao contrário da busca geral de cidade, que
+        vasculha 3,4 milhões e precisa das camadas de `buscaDeCidade`).
+        `offset`/`limit` trazem a próxima leva quando a rolagem pede.
+
+        A FATIA SÓ ACONTECE NA LISTAGEM — quem edita e quem apaga sai antes, no
+        alto de `get_queryset`.
+        """
+        from django.db.models import Q
+
+        from .textsearch import search_terms
+
+        achados = base.filter(state_id=state_id)
+        for termo in search_terms(self.request.query_params.get('q') or ''):
+            achados = achados.filter(Q(name_ascii__contains=termo) | Q(aliases__contains=termo))
+        def numero(nome, padrao, teto):
+            bruto = (self.request.query_params.get(nome) or '').strip()
+            valor = int(bruto) if bruto.isdigit() else padrao
+            return max(0, min(valor, teto))
+
+        inicio = numero('offset', 0, 10_000_000)
+        quantos = numero('limit', TETO_DO_ESTADO, TETO_PEDIDO_DO_ESTADO) or TETO_DO_ESTADO
+        return achados[inicio:inicio + quantos]
+
     def get_queryset(self):
         from django.db.models import Case, When, Value, IntegerField
+
+        # EDITAR E APAGAR NÃO PASSAM PELAS LISTAGENS DAQUI.
+        #
+        # O `get_object` do DRF procura dentro do que este método devolve — e o
+        # que ele devolve para uma listagem é FATIADO (as sessenta da busca, as
+        # cem de um estado). Procurar dentro de uma fatia dá um 404 mentiroso:
+        # editar ou apagar uma cidade que não estivesse entre as sessenta
+        # primeiras do alfabeto respondia "não encontrado", e a tela de Países &
+        # Estados só dizia "Erro ao salvar cidade". Medido: PATCH em São Paulo →
+        # 404. (Em PostgreSQL é pior: filtrar um queryset fatiado é erro em
+        # tempo de execução.)
+        # `getattr` porque `action` só existe quando o pedido passou pelo
+        # roteador: quem instancia o ViewSet direto (o campo de cidade, e os
+        # testes que cobram as duas portas de busca) está pedindo a LISTAGEM.
+        if getattr(self, 'action', 'list') != 'list':
+            return ConfigCity.objects.select_related('state__country', 'state__country__continent')
+
         state_id = self.request.query_params.get('state_id')
         # `prefer`/`country_ids`: países a PRIORIZAR no ranking (não filtram — cidades
         # deles aparecem primeiro, mas outras cidades continuam pesquisáveis). Sem
@@ -2023,43 +2193,37 @@ class CityViewSet(viewsets.ModelViewSet):
         q = self.request.query_params.get('q')
         base = ConfigCity.objects.select_related('state__country', 'state__country__continent')
         if state_id:
-            return base.filter(state_id=state_id)
+            return self._cidades_do_estado(base, state_id)
         prefer_ids = [int(x) for x in (prefer or '').split(',') if x.strip().isdigit()]
 
         if q:
             from django.db.models import Q
+
+            from .buscaDeCidade import PISO_DA_SEGUNDA_CAMADA, ids_das_cidades
             from .textsearch import search_terms
 
             # Busca por PEDAÇOS. Quem procura escreve o que sabe, na ordem que
-            # lembra: "Porto Portugal", "Porto, Portugal", "porto pt". Comparando a
-            # frase inteira com o nome da cidade, nada disso achava Porto — só
-            # "porto" sozinho achava. Agora cada pedaço é procurado por conta
-            # própria, e ele pode ser a cidade, o estado ou o país.
+            # lembra: "Porto Portugal", "Porto, Portugal", "porto pt". Comparando
+            # a frase inteira com o nome da cidade, nada disso achava Porto — só
+            # "porto" sozinho achava. Cada pedaço é procurado por conta própria,
+            # e ele pode ser a cidade, o estado ou o país.
             termos = search_terms(q)
             if not termos:
-                return base.order_by('name')[:200]
+                return base.order_by('name')[:TETO_DA_BUSCA]
 
-            def onde(t):
-                """Um termo pode ser a cidade, o apelido dela, o estado (nome ou
-                sigla) ou o país (nome ou sigla) — quem digita não separa."""
-                return (Q(name_ascii__icontains=t) | Q(aliases__icontains=t)
-                        | Q(state__name_ascii__icontains=t) | Q(state__code__iexact=t)
-                        | Q(state__country__name_ascii__icontains=t)
-                        | Q(state__country__code__iexact=t))
-
-            def buscar(lista):
-                # TODOS os termos precisam bater em alguma coisa: "porto portugal"
-                # não pode devolver Porto Alegre nem Lisboa.
-                achados = base
-                for t in lista:
-                    achados = achados.filter(onde(t))
-                return achados
-
-            qs = buscar(termos)
-            # Termo demais (um endereço colado inteiro, por exemplo) não pode
-            # zerar a busca: nesse caso vale o primeiro pedaço, que é a cidade.
-            if len(termos) > 1 and not qs.exists():
-                qs = buscar(termos[:1])
+            # QUEM ACHA É `buscaDeCidade`, EM CAMADAS. O filtro que morava aqui
+            # era um LIKE '%texto%' sobre 3,4 milhões de cidades, mais o mesmo
+            # LIKE nos apelidos, mais dois JOINs com LIKE (estado e país): 1,3
+            # segundo por tecla, medido neste catálogo. Lá a mesma pergunta é
+            # feita primeiro pelo ÍNDICE (o prefixo vira faixa), depois só nas
+            # cidades grandes, e só então no catálogo inteiro; e o qualificador
+            # ("portugal") vira uma lista de ids de estado, em vez de JOIN.
+            ids = ids_das_cidades(termos, base, limite=TETO_DA_BUSCA)
+            if not ids and len(termos) > 1:
+                # Termo demais (um endereço colado inteiro, por exemplo) não pode
+                # zerar a busca: nesse caso vale o primeiro pedaço, que é a cidade.
+                ids = ids_das_cidades(termos[:1], base, limite=TETO_DA_BUSCA)
+            qs = base.filter(id__in=ids)
 
             principal = termos[0]
             # As frases que o começo da busca pode formar, da maior para a menor:
@@ -2081,27 +2245,78 @@ class CityViewSet(viewsets.ModelViewSet):
             # "porto portugal", Porto vem antes de Lisboa/Portugal. Depois o
             # apelido em português (ex.: 'roma'→Roma/Itália), depois quem COMEÇA
             # com o termo, depois o nome.
+            #
+            # O RANKING AGORA CUSTA QUASE NADA: ele roda sobre as dezenas de
+            # linhas que as camadas trouxeram, e não sobre tudo o que o LIKE
+            # casava.
+            exatos_por_nome = ids_com_nome_exato(q, 'cidade')
+            ids_do_termo = ids_que_casam(principal, 'cidade')
             qs = qs.annotate(
-                # O nome é exatamente o que se procurou ("são paulo" → São Paulo).
-                _exato=Case(When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(0)),
-                            default=Value(1), output_field=IntegerField()),
-                _cidade=Case(When(Q(name_ascii__icontains=principal) | Q(aliases__icontains=principal),
+                # UMA CIDADE QUE SE CHAMA ASSIM GANHA DO APELIDO QUE ALGUÉM DEU
+                # A OUTRA — DESDE QUE SEJA UMA CIDADE QUE ALGUÉM CONHECE.
+                #
+                # São três níveis: 0) a cidade SE CHAMA o que se digitou E é
+                # grande; 1) exato de qualquer jeito (nome próprio de vilarejo,
+                # ou um OUTRO nome da cidade); 2) o resto.
+                #
+                # O nível 0 existe porque o GeoNames traz LIXO nos nomes
+                # alternativos, e tratá-lo como equivalente ao nome principal
+                # fazia a cidade errada abrir a lista: "cancun" abria em
+                # CHANGCHUN (5,7 milhões de habitantes, com "Cancun" entre os
+                # outros nomes) e Cancún (888 mil) vinha depois; "porto" abria em
+                # BORDÉUS, que tem "porto" na mesma lista. Empatados, quem
+                # decidia era a população — e a cidade grande de nome nenhum
+                # parecido ganhava da certa.
+                #
+                # E O PISO NÃO É DETALHE: sem ele a regra atropela o caso
+                # oposto, que também é real e está travado em
+                # `tests_lugar_em_todo_lugar.py`. "Muñique" é um povoado
+                # espanhol de TREZENTOS habitantes cujo nome, sem acento, é
+                # exatamente "munique" — e ele não pode tirar Munique da frente
+                # só por se chamar assim. O apelido de uma cidade de verdade
+                # vale mais que o nome próprio de um lugarejo; o que ele não
+                # pode é valer mais que o nome próprio de OUTRA cidade de
+                # verdade. O piso é o mesmo de `buscaDeCidade`, e pelo mesmo
+                # motivo: é o corte entre cidade e vilarejo.
+                _exato=Case(When(Q(name_ascii__in=frases)
+                                 & Q(populacao__gte=PISO_DA_SEGUNDA_CAMADA), then=Value(0)),
+                            # 1) UMA CIDADE QUE ALGUÉM CONHECE, casando de
+                            # qualquer jeito. Ela vem antes do nome exato de um
+                            # lugar que ninguém conhece, e isso é o que conserta
+                            # "port": havia sete vilarejos franceses chamados
+                            # exatamente "Port" abrindo a lista, e o Porto —
+                            # 252 mil habitantes, e o que a pessoa estava
+                            # escrevendo — aparecia depois deles.
+                            When(populacao__gte=PISO_DA_SEGUNDA_CAMADA, then=Value(1)),
+                            # 2) o nome exato de um lugar pequeno. Continua na
+                            # frente do resto: quem escreve o nome inteiro de um
+                            # vilarejo quer o vilarejo.
+                            *([When(id__in=exatos_por_nome, then=Value(2))] if exatos_por_nome else []),
+                            When(Q(name_ascii__in=frases) | Q(aliases__in=frases), then=Value(2)),
+                            default=Value(3), output_field=IntegerField()),
+                # "A CIDADE EM SI" inclui quem casou por OUTRO NOME: Munich casa
+                # "munique" pela tabela de nomes, e sem isto perdia para Muñique
+                # — que casa no nome principal e tem 300 habitantes.
+                _cidade=Case(*([When(id__in=ids_do_termo, then=Value(0))] if ids_do_termo else []),
+                             When(Q(name_ascii__contains=principal) | Q(aliases__contains=principal),
                                   then=Value(0)),
                              default=Value(1), output_field=IntegerField()),
-                _alias=Case(When(aliases__icontains=principal, then=Value(0)),
+                _alias=Case(When(aliases__contains=principal, then=Value(0)),
                             default=Value(1), output_field=IntegerField()),
-                _rank=Case(When(comeca, then=Value(0)),
+                _rank=Case(*([When(id__in=exatos_por_nome, then=Value(0))] if exatos_por_nome else []),
+                           When(comeca, then=Value(0)),
                            default=Value(1), output_field=IntegerField()))
-            order += ['_exato', '_cidade', '_alias', '_rank', 'name']
-            # `distinct`: casar por estado E por país pode repetir a linha na junção.
-            return qs.order_by(*order).distinct()[:200]
+            # E o DESEMPATE é o tamanho do lugar, não o alfabeto: com o catálogo
+            # do mundo, "paris" bate em oito Paris e a que se procura é a maior.
+            order += ['_exato', '_cidade', '_alias', '_rank', '-populacao', 'name']
+            return qs.order_by(*order)[:TETO_DA_BUSCA]
 
         # Sem busca: se há países preferidos, mostra as cidades deles; senão amostra.
         if prefer_ids:
-            return base.filter(state__country_id__in=prefer_ids).order_by('name')[:200]
-        return base.order_by('name')[:200]
+            return base.filter(state__country_id__in=prefer_ids).order_by('name')[:TETO_DA_BUSCA]
+        return base.order_by('name')[:TETO_DA_BUSCA]
 
-    get_permissions = _settings_perm('settings_countries', action_perms={'import_for_state': 'import_web'})
+    get_permissions = _settings_perm('settings_countries')
 
     def perform_create(self, serializer):
         state = get_object_or_404(ConfigState, pk=self.request.data.get('state_id'))
@@ -2137,42 +2352,6 @@ class CityViewSet(viewsets.ModelViewSet):
         cidade.save(update_fields=['latitude', 'longitude'])
         return Response(CitySerializer(cidade).data)
 
-    @action(detail=False, methods=['post'], url_path='import')
-    def import_for_state(self, request):
-        state_id = request.data.get('state_id')
-        try:
-            state = ConfigState.objects.select_related('country').get(pk=state_id)
-        except ConfigState.DoesNotExist:
-            return Response({'error': 'Estado não encontrado.'}, status=404)
-
-        def task(progress):
-            progress(0, 1)
-            try:
-                if state.country.code == 'BR' and state.code:
-                    r = requests.get(
-                        f'https://servicodados.ibge.gov.br/api/v1/localidades/estados/{state.code}/municipios',
-                        timeout=15)
-                    names = [m['nome'] for m in r.json()] if r.ok else []
-                else:
-                    r = requests.post('https://countriesnow.space/api/v0.1/countries/state/cities',
-                                       json={'country': state.country.name, 'state': state.name}, timeout=15)
-                    names = list(r.json().get('data', [])) if r.ok else []
-            except Exception:
-                raise RuntimeError('Erro ao importar cidades.')
-            total = len(names)
-            before = state.cities.count()
-            CHUNK = 200
-            for i in range(0, total, CHUNK):
-                chunk = names[i:i + CHUNK]
-                from .textsearch import normalize_text
-                ConfigCity.objects.bulk_create(
-                    [ConfigCity(state=state, name=n, name_ascii=normalize_text(n)) for n in chunk], ignore_conflicts=True)
-                progress(min(i + CHUNK, total), total)
-            after = state.cities.count()
-            return {'total': after, 'created': after - before}
-
-        job_id = run_job('cities', f'Cidades — {state.name}', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
 
 class StateViewSet(viewsets.ModelViewSet):
@@ -2189,42 +2368,12 @@ class StateViewSet(viewsets.ModelViewSet):
                     .annotate(city_count_a=Count('cities')).order_by('country__name', 'name'))
         return ConfigState.objects.none()
 
-    get_permissions = _settings_perm('settings_countries', action_perms={'import_for_country': 'import_web'})
+    get_permissions = _settings_perm('settings_countries')
 
     def perform_create(self, serializer):
         country = get_object_or_404(ConfigCountry, pk=self.request.data.get('country_id'))
         serializer.save(country=country)
 
-    @action(detail=False, methods=['post'], url_path='import')
-    def import_for_country(self, request):
-        country_id = request.data.get('country_id')
-        try:
-            country = ConfigCountry.objects.get(pk=country_id)
-        except ConfigCountry.DoesNotExist:
-            return Response({'error': 'País não encontrado.'}, status=404)
-
-        def task(progress):
-            progress(0, 1)
-            try:
-                if country.code == 'BR':
-                    r = requests.get('https://servicodados.ibge.gov.br/api/v1/localidades/estados?orderBy=nome', timeout=15)
-                    rows = [{'name': s['nome'], 'code': s['sigla']} for s in r.json()] if r.ok else []
-                else:
-                    r = requests.post('https://countriesnow.space/api/v0.1/countries/states', json={'country': country.name}, timeout=15)
-                    rows = [{'name': s['name'], 'code': s.get('state_code', '')} for s in r.json().get('data', {}).get('states', [])] if r.ok else []
-            except Exception:
-                raise RuntimeError('Erro ao importar estados.')
-            created = 0
-            total = len(rows)
-            for i, s in enumerate(rows, 1):
-                _, ok = ConfigState.objects.get_or_create(country=country, name=s['name'], defaults={'code': s['code']})
-                if ok:
-                    created += 1
-                progress(i, total)
-            return {'total': country.states.count(), 'created': created}
-
-        job_id = run_job('states', f'Estados — {country.name}', task)
-        return Response({'job_id': job_id}, status=status.HTTP_202_ACCEPTED)
 
 
 # ── Tipos de Acomodação ────────────────────────────────────────────────────
@@ -2872,6 +3021,32 @@ def payment_settings(request):
         ser.save()
         return Response(ser.data)
     return Response(PaymentSettingsSerializer(obj).data)
+
+
+# ── Padrões do CÁLCULO dos roteiros (aba Valores) ──────────────────────────
+
+class PricingSettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = PricingSettings
+        fields = ['base_pax', 'free_pax', 'free_mode', 'margin_mode', 'margin_percent',
+                  'final_fee_percent', 'min_pax', 'max_pax', 'min_margin_percent']
+
+
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def pricing_settings(request):
+    """Os padrões com que um roteiro NOVO nasce na aba Valores. Todo mundo lê (a
+    tela do roteiro mostra o que está herdando); só a operadora muda."""
+    u = request.user
+    obj = PricingSettings.get()
+    if request.method == 'PATCH':
+        if not bool(u and (u.is_staff or u.is_superuser)):
+            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+        ser = PricingSettingsSerializer(obj, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        return Response(ser.data)
+    return Response(PricingSettingsSerializer(obj).data)
 
 
 # ── Configurações de reserva (percentuais) ──────────────────────────────────

@@ -36,7 +36,7 @@ class KitLabelsTest(APITestCase):
         self.assertEqual(d['duration'], '21 dias / 20 noites')       # 21/03→10/04 = 20 noites
         self.assertEqual(len(d['passengers']), 1)
         p = d['passengers'][0]
-        self.assertEqual(p['name'], 'Carla Beatriz')
+        self.assertEqual(p['name'], 'CARLA BEATRIZ')  # nome de passageiro é gravado em maiúsculas
         self.assertEqual(p['agency']['name'], 'Ag Viagens')
         self.assertEqual(p['agency']['email'], 'ag@x.com')
         self.assertTrue(any('Rua A' in ln for ln in p['agency']['address_lines']))

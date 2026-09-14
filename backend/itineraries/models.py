@@ -93,9 +93,12 @@ class Itinerary(models.Model):
     has_barco      = models.BooleanField('Transporte marítimo (Barco)', default=False)
     has_trem       = models.BooleanField('Transporte ferroviário (Trem)', default=False)
     has_terrestre  = models.BooleanField('Transporte terrestre', default=False)
-    # Categoria puxa da lista "Categorias de acomodação" (Configurações › Categorias),
-    # onde ficam Standard/Luxo/Internacional/Nacional etc.
-    category    = models.ForeignKey('config_api.ConfigListCategory', null=True, blank=True,
+    # Categoria puxa de Configurações › CATEGORIAS DE ROTEIRO. Já puxou de
+    # "Categoria de Acomodações" (`ConfigListCategory`), que é o cadastro das
+    # listas de passageiros: a tela de Categorias de Roteiro existia e não
+    # alimentava nada, e quem cadastrava lá não via a categoria aparecer no
+    # roteiro. A migração 0147 levou os nomes em uso para o cadastro certo.
+    category    = models.ForeignKey('config_api.ConfigItineraryCategory', null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name='itineraries', verbose_name='Categoria')
     continent   = models.ForeignKey('config_api.ConfigContinent', null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name='itineraries', verbose_name='Continente')
@@ -131,6 +134,17 @@ class Itinerary(models.Model):
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
     custom_clauses = models.JSONField('Cláusulas personalizadas', default=list, blank=True)
+    # A CLÁUSULA PADRÃO (a com a estrelinha, `ContractClause.is_default`) vale em
+    # TODO roteiro sem precisar ser marcada: é a regra da casa. Aqui ficam as
+    # exceções — as padrão que ESTE roteiro tirou de propósito.
+    #
+    # Guardar a exceção, e não a marcação, é o que faz a estrelinha nova aparecer
+    # sozinha nos roteiros que já existem (antes, virar padrão só valia para os
+    # roteiros criados depois) e o que impede a retirada de ser desfeita no
+    # próximo carregamento. Tirar uma padrão exige permissão própria
+    # (`roteiros_clausulas_padrao`): é abrir mão de uma regra que a casa decidiu
+    # que vale para todos.
+    clauses_removed = models.JSONField('Cláusulas padrão removidas deste roteiro', default=list, blank=True)
     # CLÁUSULA QUE DEPENDE DO TRANSPORTE — e da escolha de cada passageiro.
     #
     # O mesmo roteiro é vendido com e sem o transporte: quem compra o aéreo junto
@@ -549,6 +563,28 @@ class ItineraryMapPoint(models.Model):
     leg_icon    = models.CharField('Ícone do trecho', max_length=64, blank=True, default='')
     # Texto que aparece ao passar o mouse no ícone (ex.: "Deslocamento de barco").
     leg_label   = models.CharField('Descrição do trecho', max_length=120, blank=True, default='')
+    # ── A VOLTA a uma cidade que JÁ ESTÁ no mapa ─────────────────────────────
+    # Roteiro real vai e volta: sai de Porto Alegre, dorme em Santa Catarina,
+    # VOLTA para Porto Alegre e de lá segue viagem. Sem isto, a única saída era
+    # marcar Porto Alegre duas vezes — e no site a cidade aparecia repetida, com
+    # duas fotos e duas descrições da mesma coisa.
+    # Preenchido, quer dizer: "saindo daqui, o percurso volta para aquele ponto,
+    # e a viagem continua DE LÁ". O trecho seguinte parte do ponto de volta.
+    # Só aponta para um ponto ANTERIOR (é volta, não salto adiante) e do mesmo
+    # roteiro; apagar o ponto de destino desfaz a volta (SET_NULL) em vez de
+    # levar o ponto junto.
+    leg_return_to = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name='+', verbose_name='Volta para o ponto')
+    # A VOLTA TEM APARÊNCIA PRÓPRIA. Ela e a saída de lá são DUAS viagens
+    # diferentes — voltar de avião e seguir de ônibus é o caso comum —, então
+    # cada uma tem o seu estilo, cor, ícone e explicação. Dividindo os campos
+    # `leg_*` com a outra metade, escolher o avião na volta punha um avião nas
+    # duas linhas. Os `leg_*` acima continuam sendo os da linha que SEGUE.
+    return_leg_style = models.CharField('Estilo da linha de volta', max_length=10,
+                                         choices=LEG_STYLE_CHOICES, blank=True, default='')
+    return_leg_color = models.CharField('Cor da linha de volta', max_length=20, blank=True, default='')
+    return_leg_icon  = models.CharField('Ícone da volta', max_length=64, blank=True, default='')
+    return_leg_label = models.CharField('Descrição da volta', max_length=120, blank=True, default='')
     order       = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
@@ -570,11 +606,13 @@ class ItineraryImage(models.Model):
     KIND_CHOICES = [
         ('gallery',        'Galeria'),
         ('cover',          'Capa'),
-        # Seção DEDICADA a vídeos (só aceita vídeo). O vídeo também pode ficar na
-        # galeria comum ('gallery'); esta é só um lugar separado, exclusivo de vídeo.
+        # Vídeo dos ANEXOS (só aceita vídeo). O vídeo também pode ficar na galeria
+        # comum ('gallery'). Na tela, 'video' e 'blocking' são um card só —
+        # "Anexos" — com uma fila de posições só (views.SECAO_DO_KIND); no banco
+        # seguem separados porque o site lê galeria/vídeo por eles.
         ('video',          'Vídeo'),
         # Lâminas do bloqueio: pode ter várias, ordenadas; a primeira (menor
-        # `order`) é a padrão que o sistema usa.
+        # `order`) entre as lâminas é a padrão que o sistema usa.
         ('blocking',       'Lâmina do Bloqueio'),
     ]
     # itinerary pode ser nulo: imagens do BANCO GERAL (enviadas pela aba Galeria)
@@ -597,6 +635,30 @@ class ItineraryImage(models.Model):
     # validado na action de upload (imagem: jpg/png; vídeo: mp4/webm/mov/…).
     image     = models.FileField('Arquivo (imagem/vídeo)', upload_to=secure_itinerary_image_path, storage=public_media_storage)
     caption   = models.CharField('Legenda', max_length=300, blank=True)
+    # FIXA (anexos: lâmina ou vídeo): fica no ar SEMPRE — a não ser nos dias em
+    # que uma promoção no ar pede para esconder as fixas daquele tipo. Desligada,
+    # o anexo fica GUARDADO: só aparece nas promoções em que estiver
+    # (`ItineraryPromotion.images`). É o que deixa usar uma lâmina numa campanha,
+    # guardá-la e reutilizá-la depois, ou torná-la fixa. Regra em
+    # `itineraries/laminaDoRoteiro.py`. `db_default`: servidor com código anterior
+    # insere sem a coluna e o NOT NULL não derruba o upload.
+    is_fixed = models.BooleanField('Fixa (no ar sempre)', default=True, db_default=True)
+    # VIGÊNCIA da fixa: de quando até quando ela fica no ar sozinha (pontas
+    # opcionais e inclusivas). Sem datas = sempre; só `live_from` = entra naquele
+    # dia e fica; só `live_until` = sai depois daquele dia; as duas = só naquele
+    # período (um evento). Fora da vigência ela não aparece — a não ser por uma
+    # promoção em que esteja.
+    live_from  = models.DateField('No ar a partir de', null=True, blank=True)
+    live_until = models.DateField('No ar até (inclusive)', null=True, blank=True)
+    # LEGADO (até 14/09/2026 a promoção morava no próprio anexo, uma por anexo).
+    # Migrados para `ItineraryPromotion` na 0156; nada mais lê nem grava. Ficam
+    # até uma migração futura apagá-los — apagar agora quebraria a leitura de
+    # imagem em servidor ainda com o código anterior.
+    promo_from          = models.DateField('(legado) Promocional a partir de', null=True, blank=True)
+    promo_until         = models.DateField('(legado) Promocional até', null=True, blank=True)
+    promo_label         = models.CharField('(legado) Nome da promoção', max_length=60, blank=True, default='', db_default='')
+    promo_hides_laminas = models.BooleanField('(legado) Esconde lâminas', default=True, db_default=True)
+    promo_hides_videos  = models.BooleanField('(legado) Esconde vídeos', default=False, db_default=False)
     # Tipo de conteúdo: paisagem (tem lugar), objeto (texto livre) ou lâmina (nada).
     SUBJECT_CHOICES = [
         ('landscape', 'Paisagem'),
@@ -714,6 +776,45 @@ class ItineraryImage(models.Model):
         except Exception:
             rot = f'#{self.itinerary_id}'
         return f'Imagem ({self.get_kind_display()}) — {rot}'
+
+
+class ItineraryPromotion(models.Model):
+    """PROMOÇÃO da agenda dos anexos (card Anexos → Agenda).
+
+    Um cadastro próprio, ligado a quantas lâminas e vídeos se quiser — e o mesmo
+    anexo pode estar em várias promoções (reutilizar a lâmina da Black Friday no
+    Natal). Enquanto a promoção está no ar (`starts_on`..`ends_on`, pontas
+    opcionais e inclusivas; as duas vazias = no ar até alguém tirar), os anexos
+    dela aparecem e, se ela pedir, fixas somem — todas do tipo (`hides_laminas`,
+    `hides_videos`) ou só as escolhidas (`hides_images`) — e voltam sozinhas
+    quando ela termina.
+
+    A regra do dia mora em `itineraries/laminaDoRoteiro.py` (espelho no front:
+    `utils/laminaQueVale.js`)."""
+    itinerary     = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='promotions')
+    name          = models.CharField('Nome', max_length=60, blank=True, default='')
+    starts_on     = models.DateField('Começa em', null=True, blank=True)
+    ends_on       = models.DateField('Termina em (inclusive)', null=True, blank=True)
+    hides_laminas = models.BooleanField('Esconde as lâminas fixas', default=False, db_default=False)
+    hides_videos  = models.BooleanField('Esconde os vídeos fixos', default=False, db_default=False)
+    images        = models.ManyToManyField(ItineraryImage, blank=True, related_name='promotions',
+                                           verbose_name='Lâminas e vídeos')
+    # Esconder SÓ ESTES anexos enquanto a promoção está no ar (além de, ou em vez
+    # de, "todas as fixas" do tipo). Promoção sem `images` que só esconde é uma
+    # PAUSA: tira uma lâmina do ar por um tempo.
+    hides_images  = models.ManyToManyField(ItineraryImage, blank=True, related_name='hidden_by_promotions',
+                                           verbose_name='Esconde estes anexos')
+    order         = models.PositiveIntegerField(default=0)
+    created_at    = models.DateTimeField(auto_now_add=True)
+    updated_at    = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Promoção dos anexos'
+        verbose_name_plural = 'Promoções dos anexos'
+
+    def __str__(self):
+        return self.name or f'Promoção #{self.pk}'
 
 
 def secure_video_export_path(instance, filename):
@@ -1153,6 +1254,23 @@ class ItineraryPricingConfig(models.Model):
 
     def __str__(self):
         return f'Precificação do roteiro {self.itinerary_id}'
+
+    @classmethod
+    def garantir(cls, itinerary):
+        """A config do cálculo deste roteiro — criando-a com os PADRÕES DA CASA
+        se ainda não existir (`config_api.PricingSettings`).
+
+        Ficam num lugar só porque o roteiro nasce por quatro caminhos diferentes
+        (abrir a aba Valores, calcular preço, duplicar, importar) e nascer com
+        markup diferente conforme o caminho seria impossível de explicar. Mudar o
+        padrão depois NÃO mexe em roteiro que já existe: o cálculo dele é
+        decisão de quem o montou.
+        """
+        from config_api.models import PricingSettings
+        return cls.objects.get_or_create(
+            itinerary=itinerary,
+            defaults=PricingSettings.get().valores_para_roteiro_novo(),
+        )
 
 
 class ItineraryCurrencyRate(models.Model):

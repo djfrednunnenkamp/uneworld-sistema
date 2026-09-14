@@ -8,6 +8,7 @@ router.register('languages',    views.LanguageViewSet,   basename='language')
 router.register('countries',    views.CountryViewSet,    basename='country')
 router.register('states',       views.StateViewSet,      basename='state')
 router.register('cities',       views.CityViewSet,       basename='city')
+router.register('place-names',  views.PlaceNameViewSet,  basename='place-name')
 router.register('vaccines',     views.VaccineViewSet,    basename='vaccine')
 router.register('genders',      views.GenderViewSet,        basename='gender')
 router.register('special-needs', views.SpecialNeedViewSet,  basename='special-need')
@@ -23,7 +24,6 @@ router.register('doc-options',    views.DocFieldOptionViewSet,   basename='docop
 router.register('accommodations', views.AccommodationViewSet,    basename='accommodation')
 router.register('boat-sectors',        views.BoatSectorViewSet,         basename='boat-sector')
 router.register('ship-cabins',     views.ShipCabinViewSet,        basename='ship-cabin')
-router.register('list-categories', views.ListCategoryViewSet,    basename='listcategory')
 router.register('airports',       views.AirportViewSet,          basename='airport')
 router.register('airlines',       views.AirlineViewSet,          basename='airline')
 router.register('ai-connectors',  views.AIConnectorViewSet,      basename='aiconnector')
@@ -34,6 +34,7 @@ router.register('itinerary-categories', views.ItineraryCategoryViewSet,  basenam
 router.register('maritime-companies',   views.MaritimeCompanyViewSet,    basename='maritime-company')
 router.register('currencies',           views.CurrencyViewSet,           basename='currency')
 router.register('cost-categories',       views.CostCategoryViewSet,       basename='cost-category')
+router.register('itinerary-fees',        views.ItineraryFeeViewSet,       basename='itinerary-fee')
 router.register('job-roles',             views.JobRoleViewSet,            basename='job-role')
 router.register('teams',                 views.TeamViewSet,               basename='team')
 router.register('flight-segments',       views.FlightSegmentViewSet,      basename='flight-segment')
@@ -51,6 +52,7 @@ router.register('terrestre-companies',   views.TerrestreCompanyViewSet,   basena
 
 urlpatterns = [
     path('', include(router.urls)),
+    path('geo/busca/',        views.geo_busca,         name='geo-busca'),
     path('geo/export/',       views.geo_export,        name='geo-export'),
     path('geo/import/',       views.geo_import,         name='geo-import'),
     path('geo/analyze/',      views.geo_analyze,        name='geo-analyze'),
@@ -58,6 +60,7 @@ urlpatterns = [
     path('system-settings/',  views.system_settings,    name='system-settings'),
     path('reservation-settings/', views.reservation_settings, name='reservation-settings'),
     path('payment-settings/',     views.payment_settings,     name='payment-settings'),
+    path('pricing-settings/',     views.pricing_settings,     name='pricing-settings'),
     path('branding/',            views.branding_logos,      name='branding-logos'),
     path('branding-title/',      views.branding_title_set,  name='branding-title-set'),
     path('branding-colors/',     views.branding_colors_set, name='branding-colors-set'),

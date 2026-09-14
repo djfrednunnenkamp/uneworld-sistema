@@ -49,6 +49,8 @@ SEM_AUDITORIA = {
     'ItineraryDraft':      'rascunho automático por usuário: grava a cada poucos segundos e some ao salvar — logar seria afogar o log',
     'EmailLog':            'já é um registro de envio, com a sua própria tela',
     'CalendarPreference':  'preferência pessoal de exibição do calendário, não é dado do negócio',
+    'DocumentUploadStaging': ('a foto esperando o formulário — some em minutos, e o que importa '
+                              '(o documento que nasceu dela) é logado no envio'),
     'InviteToken':         'segredo de uso único; o convite enviado é logado como ação do usuário',
     'PasswordResetToken':  'segredo de uso único; o pedido de troca de senha é logado à parte',
     'ItineraryDay':        'entra no log do ROTEIRO (o serializer compara o dia-a-dia inteiro num diff só)',

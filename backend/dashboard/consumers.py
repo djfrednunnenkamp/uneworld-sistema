@@ -59,4 +59,16 @@ class DashboardConsumer(AsyncWebsocketConsumer):
     async def dashboard_job(self, event):
         data = {k: v for k, v in event.items() if k != 'type'}
         data['type'] = 'job'
+        # GUARDA O QUE VEIO DE FORA. O registro de "o que está rodando" é da
+        # memória DESTE processo, e quem recarrega a página pergunta a ele
+        # (GET /api/dashboard/jobs/). Um trabalho disparado em outro processo —
+        # o preparo do catálogo de lugares, que roda no `entrypoint.sh` quando o
+        # sistema sobe — chegava aqui só como evento de WebSocket: a barra
+        # aparecia enquanto a aba estivesse aberta e sumia no primeiro F5.
+        # Anotando o que passa, a barra volta depois de recarregar também.
+        from .jobs import _guardar
+        try:
+            _guardar({k: v for k, v in data.items() if k != 'type'})
+        except Exception:      # noqa: BLE001 — registro é conforto, não função
+            pass
         await self.send(text_data=json.dumps(data))

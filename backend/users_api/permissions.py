@@ -96,6 +96,10 @@ PERMISSION_FIELDS = [
     'roteiros_docs_delete_own',
     'roteiros_images_from_gallery',
     'roteiros_laminas_edit',
+    'roteiros_videos_edit',
+    # Tirar de um roteiro uma cláusula PADRÃO (a da estrelinha): é abrir mão de
+    # uma regra que a casa decidiu que vale para todos os contratos.
+    'roteiros_clausulas_padrao',
     # Botões de IA do roteiro (um por botão)
     'roteiros_ia_roteiro',
     'roteiros_ia_diaadia',
@@ -222,7 +226,6 @@ PERMISSION_FIELDS = [
     'settings_crew_roles_view', 'settings_crew_roles_edit', 'settings_crew_roles_delete', 'settings_crew_roles_bulk_delete', 'settings_crew_roles_bulk_import', 'settings_crew_roles_export',
     'settings_accommodations_view', 'settings_accommodations_edit', 'settings_accommodations_delete', 'settings_accommodations_bulk_delete', 'settings_accommodations_bulk_import', 'settings_accommodations_export',
     'settings_ship_cabins_view', 'settings_ship_cabins_edit', 'settings_ship_cabins_delete', 'settings_ship_cabins_bulk_import', 'settings_ship_cabins_export',
-    'settings_list_categories_view', 'settings_list_categories_edit', 'settings_list_categories_delete', 'settings_list_categories_bulk_delete', 'settings_list_categories_bulk_import', 'settings_list_categories_export',
     'settings_airports_view', 'settings_airports_edit', 'settings_airports_delete', 'settings_airports_bulk_delete', 'settings_airports_bulk_import', 'settings_airports_import_web', 'settings_airports_export',
     'settings_airlines_view', 'settings_airlines_edit', 'settings_airlines_delete', 'settings_airlines_bulk_delete', 'settings_airlines_bulk_import', 'settings_airlines_import_web', 'settings_airlines_export',
     'settings_bus_maps_view', 'settings_bus_maps_edit', 'settings_bus_maps_delete', 'settings_bus_maps_bulk_import', 'settings_bus_maps_export',
@@ -301,7 +304,6 @@ STAFF_PERMISSION_FIELDS = [
     'settings_crew_roles_view', 'settings_crew_roles_edit', 'settings_crew_roles_delete', 'settings_crew_roles_bulk_delete', 'settings_crew_roles_bulk_import', 'settings_crew_roles_export',
     'settings_accommodations_view', 'settings_accommodations_edit', 'settings_accommodations_delete', 'settings_accommodations_bulk_delete', 'settings_accommodations_bulk_import', 'settings_accommodations_export',
     'settings_ship_cabins_view', 'settings_ship_cabins_edit', 'settings_ship_cabins_delete', 'settings_ship_cabins_bulk_import', 'settings_ship_cabins_export',
-    'settings_list_categories_view', 'settings_list_categories_edit', 'settings_list_categories_delete', 'settings_list_categories_bulk_delete', 'settings_list_categories_bulk_import', 'settings_list_categories_export',
     'settings_airports_view', 'settings_airports_edit', 'settings_airports_delete', 'settings_airports_bulk_delete', 'settings_airports_bulk_import', 'settings_airports_import_web', 'settings_airports_export',
     'settings_airlines_view', 'settings_airlines_edit', 'settings_airlines_delete', 'settings_airlines_bulk_delete', 'settings_airlines_bulk_import', 'settings_airlines_import_web', 'settings_airlines_export',
     'settings_bus_maps_view', 'settings_bus_maps_edit', 'settings_bus_maps_delete', 'settings_bus_maps_bulk_import', 'settings_bus_maps_export',
@@ -598,3 +600,19 @@ def RequirePermission(*perm_keys):
             return has_any_perm(request.user, *perm_keys)
 
     return _RequirePermission
+
+
+class IsSuperUser(BasePermission):
+    """SÓ O SUPERUSUÁRIO. Sem permissão configurável, sem cascata.
+
+    Serve ao punhado de ações que mexem no sistema inteiro de uma vez — baixar
+    o catálogo de lugares do mundo, por exemplo. Não é questão de confiança: é
+    que uma ação dessas roda por minutos, baixa centenas de megabytes e muda o
+    que todo o resto usa; quem a dispara tem de ser quem responde pelo sistema,
+    e não quem recebeu a permissão de mexer em Configurações.
+    """
+    message = 'Só o superusuário pode fazer isto.'
+
+    def has_permission(self, request, view):
+        u = getattr(request, 'user', None)
+        return bool(u and u.is_authenticated and u.is_superuser)
