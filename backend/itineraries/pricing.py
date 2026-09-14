@@ -203,7 +203,7 @@ def compute(itinerary, pax=None):
     from .models import ItineraryPricingConfig
     cfg = getattr(itinerary, 'pricing', None)
     if cfg is None:
-        cfg = ItineraryPricingConfig.objects.create(itinerary=itinerary)
+        cfg, _ = ItineraryPricingConfig.garantir(itinerary)
 
     base_cur = itinerary.base_currency or 'USD'
     rates = _rate_map(itinerary)

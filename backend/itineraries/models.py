@@ -93,9 +93,12 @@ class Itinerary(models.Model):
     has_barco      = models.BooleanField('Transporte marítimo (Barco)', default=False)
     has_trem       = models.BooleanField('Transporte ferroviário (Trem)', default=False)
     has_terrestre  = models.BooleanField('Transporte terrestre', default=False)
-    # Categoria puxa da lista "Categorias de acomodação" (Configurações › Categorias),
-    # onde ficam Standard/Luxo/Internacional/Nacional etc.
-    category    = models.ForeignKey('config_api.ConfigListCategory', null=True, blank=True,
+    # Categoria puxa de Configurações › CATEGORIAS DE ROTEIRO. Já puxou de
+    # "Categoria de Acomodações" (`ConfigListCategory`), que é o cadastro das
+    # listas de passageiros: a tela de Categorias de Roteiro existia e não
+    # alimentava nada, e quem cadastrava lá não via a categoria aparecer no
+    # roteiro. A migração 0147 levou os nomes em uso para o cadastro certo.
+    category    = models.ForeignKey('config_api.ConfigItineraryCategory', null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name='itineraries', verbose_name='Categoria')
     continent   = models.ForeignKey('config_api.ConfigContinent', null=True, blank=True,
                                      on_delete=models.SET_NULL, related_name='itineraries', verbose_name='Continente')
@@ -131,6 +134,17 @@ class Itinerary(models.Model):
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
     custom_clauses = models.JSONField('Cláusulas personalizadas', default=list, blank=True)
+    # A CLÁUSULA PADRÃO (a com a estrelinha, `ContractClause.is_default`) vale em
+    # TODO roteiro sem precisar ser marcada: é a regra da casa. Aqui ficam as
+    # exceções — as padrão que ESTE roteiro tirou de propósito.
+    #
+    # Guardar a exceção, e não a marcação, é o que faz a estrelinha nova aparecer
+    # sozinha nos roteiros que já existem (antes, virar padrão só valia para os
+    # roteiros criados depois) e o que impede a retirada de ser desfeita no
+    # próximo carregamento. Tirar uma padrão exige permissão própria
+    # (`roteiros_clausulas_padrao`): é abrir mão de uma regra que a casa decidiu
+    # que vale para todos.
+    clauses_removed = models.JSONField('Cláusulas padrão removidas deste roteiro', default=list, blank=True)
     # CLÁUSULA QUE DEPENDE DO TRANSPORTE — e da escolha de cada passageiro.
     #
     # O mesmo roteiro é vendido com e sem o transporte: quem compra o aéreo junto
@@ -549,6 +563,28 @@ class ItineraryMapPoint(models.Model):
     leg_icon    = models.CharField('Ícone do trecho', max_length=64, blank=True, default='')
     # Texto que aparece ao passar o mouse no ícone (ex.: "Deslocamento de barco").
     leg_label   = models.CharField('Descrição do trecho', max_length=120, blank=True, default='')
+    # ── A VOLTA a uma cidade que JÁ ESTÁ no mapa ─────────────────────────────
+    # Roteiro real vai e volta: sai de Porto Alegre, dorme em Santa Catarina,
+    # VOLTA para Porto Alegre e de lá segue viagem. Sem isto, a única saída era
+    # marcar Porto Alegre duas vezes — e no site a cidade aparecia repetida, com
+    # duas fotos e duas descrições da mesma coisa.
+    # Preenchido, quer dizer: "saindo daqui, o percurso volta para aquele ponto,
+    # e a viagem continua DE LÁ". O trecho seguinte parte do ponto de volta.
+    # Só aponta para um ponto ANTERIOR (é volta, não salto adiante) e do mesmo
+    # roteiro; apagar o ponto de destino desfaz a volta (SET_NULL) em vez de
+    # levar o ponto junto.
+    leg_return_to = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name='+', verbose_name='Volta para o ponto')
+    # A VOLTA TEM APARÊNCIA PRÓPRIA. Ela e a saída de lá são DUAS viagens
+    # diferentes — voltar de avião e seguir de ônibus é o caso comum —, então
+    # cada uma tem o seu estilo, cor, ícone e explicação. Dividindo os campos
+    # `leg_*` com a outra metade, escolher o avião na volta punha um avião nas
+    # duas linhas. Os `leg_*` acima continuam sendo os da linha que SEGUE.
+    return_leg_style = models.CharField('Estilo da linha de volta', max_length=10,
+                                         choices=LEG_STYLE_CHOICES, blank=True, default='')
+    return_leg_color = models.CharField('Cor da linha de volta', max_length=20, blank=True, default='')
+    return_leg_icon  = models.CharField('Ícone da volta', max_length=64, blank=True, default='')
+    return_leg_label = models.CharField('Descrição da volta', max_length=120, blank=True, default='')
     order       = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
@@ -597,6 +633,26 @@ class ItineraryImage(models.Model):
     # validado na action de upload (imagem: jpg/png; vídeo: mp4/webm/mov/…).
     image     = models.FileField('Arquivo (imagem/vídeo)', upload_to=secure_itinerary_image_path, storage=public_media_storage)
     caption   = models.CharField('Legenda', max_length=300, blank=True)
+    # LÂMINA PROMOCIONAL: até que dia esta lâmina substitui a padrão.
+    #
+    # A lâmina padrão do roteiro é a primeira da lista (menor `order`). Uma
+    # promoção ("saída com 20% até 22/09") não muda o roteiro — muda só o cartaz
+    # que a agência vê e baixa, e por um tempo. Sem isto, cada promoção obrigava
+    # a arrastar a lâmina nova para o topo e, no fim, lembrar de arrastar a
+    # antiga de volta — e esquecer disso deixa a promoção vencida no ar.
+    #
+    # A promoção tem JANELA: vale de `promo_from` até `promo_until`, os dois dias
+    # inclusive. Cada ponta é opcional — só o fim ("até 22/09") começa a valer na
+    # hora; só o início ("a partir de 02/10") vale até alguém tirar; os dois
+    # marcam o intervalo exato ("do dia 2 ao dia 4"), que é como se monta um
+    # calendário de campanhas com antecedência.
+    #
+    # Dentro da janela, esta lâmina é a que vale; fora dela, ela some sozinha e a
+    # padrão volta. A regra de QUAL vale mora em `itineraries/laminaDoRoteiro.py`
+    # — um lugar só, porque a galeria da operadora, o site e a tela do roteiro
+    # têm de responder igual.
+    promo_from  = models.DateField('Promocional a partir de', null=True, blank=True)
+    promo_until = models.DateField('Promocional até', null=True, blank=True)
     # Tipo de conteúdo: paisagem (tem lugar), objeto (texto livre) ou lâmina (nada).
     SUBJECT_CHOICES = [
         ('landscape', 'Paisagem'),
@@ -1153,6 +1209,23 @@ class ItineraryPricingConfig(models.Model):
 
     def __str__(self):
         return f'Precificação do roteiro {self.itinerary_id}'
+
+    @classmethod
+    def garantir(cls, itinerary):
+        """A config do cálculo deste roteiro — criando-a com os PADRÕES DA CASA
+        se ainda não existir (`config_api.PricingSettings`).
+
+        Ficam num lugar só porque o roteiro nasce por quatro caminhos diferentes
+        (abrir a aba Valores, calcular preço, duplicar, importar) e nascer com
+        markup diferente conforme o caminho seria impossível de explicar. Mudar o
+        padrão depois NÃO mexe em roteiro que já existe: o cálculo dele é
+        decisão de quem o montou.
+        """
+        from config_api.models import PricingSettings
+        return cls.objects.get_or_create(
+            itinerary=itinerary,
+            defaults=PricingSettings.get().valores_para_roteiro_novo(),
+        )
 
 
 class ItineraryCurrencyRate(models.Model):

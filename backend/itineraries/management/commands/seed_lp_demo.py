@@ -16,7 +16,7 @@ from django.utils.timezone import make_aware
 
 from config_api.models import (
     Airline, Airport, ConfigAccommodation, ConfigCity, ConfigContinent,
-    ConfigCountry, ConfigListCategory, ConfigState,
+    ConfigCountry, ConfigItineraryCategory, ConfigState,
 )
 from itineraries.models import (
     Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryDeparture,
@@ -52,7 +52,7 @@ class Command(BaseCommand):
         # O "tipo de roteiro" saiu do modelo: hoje o que classifica o roteiro é a
         # CATEGORIA (`category`). O comando ainda importava e usava a classe
         # antiga — quebrava no import, antes de semear qualquer coisa.
-        categoria, _ = ConfigListCategory.objects.get_or_create(name='Internacional')
+        categoria, _ = ConfigItineraryCategory.objects.get_or_create(name='Internacional')
 
         aero_origem, _ = Airport.objects.get_or_create(
             iata_code='GRU', defaults={'name': 'Aeroporto Internacional de Guarulhos', 'city': 'São Paulo', 'country': 'Brasil'})

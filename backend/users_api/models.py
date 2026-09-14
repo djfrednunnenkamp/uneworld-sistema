@@ -224,6 +224,8 @@ class UserPermissions(models.Model):
     roteiros_images_from_gallery = models.BooleanField(default=False)  # pode puxar imagens da galeria pros roteiros
     # Permissão restrita: SÓ editar/enviar as imagens das LÂMINAS do roteiro (nada mais).
     roteiros_laminas_edit = models.BooleanField(default=False)
+    # Desmarcar cláusula PADRÃO (estrelinha) num roteiro — ver Itinerary.clauses_removed.
+    roteiros_clausulas_padrao = models.BooleanField(default=False)
     # ── Os botões de IA do roteiro, um a um ──────────────────────────────────
     # Cada "Importar/Montar com IA" tem a sua chave: quem cuida do aéreo pode
     # ganhar a IA dos VOOS sem ganhar a do roteiro inteiro. São permissões de
@@ -469,11 +471,6 @@ class UserPermissions(models.Model):
     settings_ship_cabins_delete          = models.BooleanField(default=False)
     settings_ship_cabins_bulk_import     = models.BooleanField(default=False)
     settings_ship_cabins_export          = models.BooleanField(default=False)
-    settings_list_categories_view         = models.BooleanField(default=False)
-    settings_list_categories_edit         = models.BooleanField(default=False)
-    settings_list_categories_delete       = models.BooleanField(default=False)
-    settings_list_categories_bulk_delete  = models.BooleanField(default=False)
-    settings_list_categories_bulk_import  = models.BooleanField(default=False)
     settings_airports_view           = models.BooleanField(default=False)
     settings_airports_edit           = models.BooleanField(default=False)
     settings_airports_delete         = models.BooleanField(default=False)
@@ -657,7 +654,6 @@ class UserPermissions(models.Model):
     settings_list_additionals_export     = models.BooleanField(default=False)
     settings_crew_roles_export           = models.BooleanField(default=False)
     settings_accommodations_export       = models.BooleanField(default=False)
-    settings_list_categories_export      = models.BooleanField(default=False)
     settings_airports_export             = models.BooleanField(default=False)
     settings_airlines_export             = models.BooleanField(default=False)
     settings_bus_maps_export             = models.BooleanField(default=False)

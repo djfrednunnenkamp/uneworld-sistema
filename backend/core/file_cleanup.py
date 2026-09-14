@@ -29,6 +29,9 @@ _FILE_FIELDS = {
     'itineraries.VideoExport':     ('file',),
     'passengers.Passenger':        ('photo',),
     'passengers.PassengerDocument': ('file',),
+    # A foto que sobe antes do formulário: apagar a linha tem de apagar o
+    # arquivo — inclusive quando ela morre por CASCADE (o pedido apagado).
+    'passengers.DocumentUploadStaging': ('file',),
 }
 
 _handlers = []  # mantém referências fortes (weak=False não basta p/ closures)

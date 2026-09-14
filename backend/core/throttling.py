@@ -76,6 +76,15 @@ class DocRequestRateThrottle(_IPScopedThrottle):
     scope = 'doc_request'
 
 
+class DocRequestFotoRateThrottle(_IPScopedThrottle):
+    """Subir a FOTO para a área de espera, antes do formulário.
+
+    Mais folgado que o envio final: a mesma pessoa sobe a frente, o verso e,
+    se endireitar a foto no meio do caminho, sobe de novo. Mas com teto — é
+    upload de arquivo numa porta sem sessão."""
+    scope = 'doc_request_foto'
+
+
 class DocRequestSubmitRateThrottle(_IPScopedThrottle):
     """Enviar o arquivo. Poucas por hora: o pedido é de uso único, então mais
     de um envio por IP já é sinal de que algo está errado."""

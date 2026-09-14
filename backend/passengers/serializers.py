@@ -340,7 +340,44 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             attrs['original_name'] = original_name
             attrs['file_size']     = f.size
             attrs['mime_type']     = f.content_type or ''
+        return _com_o_formato_do_tipo(attrs, self.instance)
+
+
+# ── O FORMATO DE CADA CAMPO DE TEXTO, APLICADO AO GRAVAR ───────────────────
+# O tipo de documento diz como cada campo de texto se comporta: que caracteres
+# aceita, se aceita espaço e em que caixa grava (`core/formatoDoCampo.py`). A
+# tela já aplica enquanto a pessoa digita — mas a página do LINK está fora do
+# sistema, e regra que só existe na tela não é regra. Aqui é onde ela vale para
+# as duas portas, porque as duas passam por este serializer.
+_CAMPOS_DE_TEXTO = ('doc_number', 'doc_category', 'issued_by', 'doc_model', 'label')
+
+
+def _com_o_formato_do_tipo(attrs, instance=None):
+    tipo = attrs.get('doc_type') or getattr(instance, 'doc_type', '')
+    if not tipo:
         return attrs
+    from config_api.models import CustomDocField
+    from core.formatoDoCampo import aplicar_formato, formato_do_campo, serve_no_padrao, tamanho_do_padrao
+    campos = {f.key: f for f in CustomDocField.objects.filter(doc_type__key=tipo, field_type='text')}
+    erros = {}
+    for k in _CAMPOS_DE_TEXTO:
+        if k not in attrs or not isinstance(attrs[k], str) or k not in campos:
+            continue
+        campo = campos[k]
+        valor = aplicar_formato(attrs[k], **formato_do_campo(campo))
+        # O TETO corta; o DESENHO recusa. São coisas diferentes: passar do
+        # tamanho é excesso (dá para aparar sem inventar), mas não caber na
+        # forma significa que o dado é outro — cortar ali seria gravar um
+        # documento errado calado.
+        teto = campo.max_length or tamanho_do_padrao(campo.pattern)
+        if teto and len(valor) > teto:
+            valor = valor[:teto]
+        if not serve_no_padrao(valor, campo.pattern):
+            erros[k] = [f'"{campo.label}" não está no formato esperado.']
+        attrs[k] = valor
+    if erros:
+        raise serializers.ValidationError(erros)
+    return attrs
 
 
 class DocumentRequestSerializer(serializers.ModelSerializer):

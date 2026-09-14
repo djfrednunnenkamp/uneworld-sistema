@@ -942,6 +942,9 @@ def _payment_plan_snapshot(p):
         # "Escolher forma de pagamento" do roteiro já mostra os favoritos
         # marcados (e desmarcar remove), igual às formas adicionadas à mão.
         '_cfgId': p.id,
+        # `_vinculado`: esta cópia acompanha o modelo enquanto ninguém a editar
+        # dentro do roteiro (ver core/modelosDePagamento.py).
+        '_vinculado': True,
         'name': p.name,
         'a_vista': p.a_vista,
         'has_down_payment': p.has_down_payment,
@@ -1150,12 +1153,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # roteiro ainda não trouxe planos (criação em branco, não duplicação).
         if not it.payment_plans:
             from config_api.models import ConfigPaymentPlan
-            favs = ConfigPaymentPlan.objects.filter(is_favorite=True).order_by('name')
+            from core.modelosDePagamento import plano_serve
+            # E ele traz só os que SERVEM a este roteiro: a modalidade e a origem
+            # escolhidas na criação. Um bloqueio de parceiro não se paga como um
+            # produto próprio, e antes todo favorito caía em todo roteiro novo —
+            # quem montava apagava na mão o que não servia. Modelo sem
+            # classificação continua servindo a qualquer roteiro.
+            favs = [p for p in ConfigPaymentPlan.objects.filter(is_favorite=True).order_by('name')
+                    if plano_serve(p, it.product_kind, it.product_origin)]
             plans = [_payment_plan_snapshot(p) for p in favs]
             if plans:
                 it.payment_plans = plans
                 it.payment_plan = plans[0]   # compat.: contrato ainda lê um só
                 it.save(update_fields=['payment_plans', 'payment_plan'])
+        # E com as TAXAS PADRÃO das Configurações que servem a esta modalidade e
+        # origem (taxa de serviço, de emissão, seguro…): custos que todo roteiro
+        # tem e que eram redigitados um por um na aba Valores — quem esquecia,
+        # vendia sem eles. Cada taxa vira um custo comum, editável ou removível
+        # só neste roteiro. Ver core/taxasPadrao.py.
+        from core.taxasPadrao import aplicar_taxas_padrao
+        aplicar_taxas_padrao(it)
         # Roteiro NOVO já nasce com as cláusulas PADRÃO (is_default) das Configurações
         # marcadas — o usuário pode desmarcar por roteiro (e o contrato feito com ele
         # herda essas marcações). Só na criação em branco (não duplicação).
@@ -1319,6 +1336,15 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # A cópia nasce como rascunho não público → cria a sua lista 1:1.
         from trips.services import sync_passenger_list_for_itinerary
         sync_passenger_list_for_itinerary(copy, allow_create=True)
+
+        # A duplicação não traz os CUSTOS do original (nunca trouxe: eles são a
+        # cotação daquela viagem). Então a cópia também nasce com as taxas
+        # padrão que servem a ela — senão duplicar daria um roteiro com a aba
+        # Valores vazia, o contrário do que criar um roteiro faz. Se um dia a
+        # duplicação passar a copiar custos, a função não faz nada (ver
+        # core/taxasPadrao.py).
+        from core.taxasPadrao import aplicar_taxas_padrao
+        aplicar_taxas_padrao(copy)
 
         return Response({'id': copy.id, 'name': copy.name, 'status': copy.status,
                          'is_published': copy.is_published}, status=status.HTTP_201_CREATED)
@@ -1525,7 +1551,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def pricing_config(self, request, pk=None):
         """Config do cálculo (get-or-create). PATCH atualiza a quantidade-base, margem etc."""
         obj = self.get_object()
-        cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+        cfg, _ = ItineraryPricingConfig.garantir(obj)
         if request.method == 'PATCH':
             # Snapshot ANTES para diff campo-a-campo (a config de preço não é um
             # model rastreado por signal; sem isto o log virava um marcador
@@ -1689,7 +1715,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         Body: { done: true|false }. Visão da operadora/Financeiro."""
         from .models import ItineraryPricingConfig
         obj = self.get_object()
-        cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+        cfg, _ = ItineraryPricingConfig.garantir(obj)
         cfg.custo_real_done = bool(request.data.get('done'))
         cfg.save(update_fields=['custo_real_done', 'updated_at'])
         return Response({'custo_real_done': cfg.custo_real_done})
@@ -1727,7 +1753,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         raw = request.query_params.get('pax', '')
         pax_list = [p for p in (raw.split(',') if raw else []) if p.strip()]
         if not pax_list:
-            cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+            cfg, _ = ItineraryPricingConfig.garantir(obj)
             b = cfg.base_pax or 15
             pax_list = sorted({max(1, b - 5), b, b + 5, b + 10})
         return Response({
@@ -1975,7 +2001,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         except ValueError as e:
             key = str(e)
             msg = {'city': 'Cidade inválida.', 'country': 'País inválido.',
-                   'continent': 'Continente inválido.'}.get(key, 'Valor inválido.')
+                   'continent': 'Continente inválido.',
+                   'promo_from': 'Data de início da promoção inválida.',
+                   'promo_until': 'Data do fim da promoção inválida (não pode ser antes do início).'}.get(key, 'Valor inválido.')
             return Response({key: [msg]}, status=status.HTTP_400_BAD_REQUEST)
         if fields:
             img.save(update_fields=list(fields))
@@ -2105,6 +2133,38 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             pt.leg_icon = (data.get('leg_icon') or '').strip()[:64]
         if 'leg_label' in data:
             pt.leg_label = (data.get('leg_label') or '').strip()[:120]
+        # A volta tem aparência PRÓPRIA (ela e a saída de lá são duas viagens).
+        if 'return_leg_style' in data:
+            style = (data.get('return_leg_style') or '').strip()
+            valid = {c[0] for c in ItineraryMapPoint.LEG_STYLE_CHOICES}
+            pt.return_leg_style = style if style in valid else ''
+        if 'return_leg_color' in data:
+            pt.return_leg_color = (data.get('return_leg_color') or '').strip()[:20]
+        if 'return_leg_icon' in data:
+            pt.return_leg_icon = (data.get('return_leg_icon') or '').strip()[:64]
+        if 'return_leg_label' in data:
+            pt.return_leg_label = (data.get('return_leg_label') or '').strip()[:120]
+        if 'leg_return_to' in data:
+            # A VOLTA a um ponto que já está no mapa (sai de POA, dorme em SC,
+            # volta a POA e segue). Vazio desfaz a volta.
+            alvo_id = data.get('leg_return_to')
+            if alvo_id in (None, '', 'null'):
+                pt.leg_return_to = None
+            else:
+                alvo = itinerary.map_points.filter(pk=alvo_id).first()
+                if alvo is None:
+                    return Response({'leg_return_to': ['Ponto não encontrado neste roteiro.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                if alvo.pk == pt.pk:
+                    return Response({'leg_return_to': ['Um ponto não volta para ele mesmo.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                # Só volta para trás: apontar adiante desenharia o percurso fora
+                # de ordem, e o trecho seguinte partiria de um lugar onde a
+                # viagem ainda não esteve.
+                if (alvo.order, alvo.pk) >= (pt.order, pt.pk):
+                    return Response({'leg_return_to': ['A volta é para um ponto ANTERIOR do roteiro.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                pt.leg_return_to = alvo
         if 'latitude' in data or 'longitude' in data:
             try:
                 pt.latitude, pt.longitude = self._parse_latlng(data)
@@ -2161,8 +2221,20 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
           1) fotos DA CIDADE do ponto;
           2) entre elas, a MAIS USADA (quantos roteiros já usaram aquela foto);
           3) empate, a usada mais RECENTEMENTE;
-          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem.
-        Não mexe se o ponto já tiver foto. Sem candidata, responde 204."""
+          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem;
+          5) e o país pode vir do ROTEIRO. Ponto marcado clicando no mapa não tem
+             cidade nem título que case com o catálogo — a maioria dos pontos é
+             assim —, e sem este passo a busca não tinha por onde começar: a
+             resposta era sempre "a galeria não tem foto para este lugar", mesmo
+             com o destino inteiro fotografado.
+        Não mexe se o ponto já tiver foto — a não ser com `substituir: true`, que
+        é o "recarregar fotos": depois de subir fotos novas na galeria, o ponto
+        troca a que tem pela melhor de agora. Mesmo assim, SÓ troca quando existe
+        candidata: um recarregar não pode deixar o ponto sem foto nenhuma. Se a
+        melhor de agora já é a que está lá, nada muda (responde 200).
+
+        Respostas: 201 = foto nova (ou trocada); 200 = ficou como estava;
+        204 = a galeria não tem candidata para este lugar."""
         import os as _os
         from django.core.files.base import ContentFile
         from config_api.models import ConfigCity, ConfigCountry
@@ -2172,7 +2244,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         pt = itinerary.map_points.filter(pk=pt_id).first()
         if pt is None:
             return Response({'detail': 'Ponto não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
-        if pt.photos.exists():
+        substituir = str(request.data.get('substituir') or '').lower() in ('1', 'true', 'sim', 'on')
+        atuais = list(pt.photos.all())
+        if atuais and not substituir:
             return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         # ── Cidade e país do ponto ──
@@ -2200,6 +2274,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         country = _cidade_ou_pais(ConfigCountry, request.data.get('country'))
         if country is None and city is not None:
             country = getattr(getattr(city, 'state', None), 'country', None)
+        # Sem cidade e sem país, os PAÍSES DO ROTEIRO (aba Destinos). É a última
+        # âncora, e a única que existe para o ponto marcado no clique.
+        paises_do_roteiro = [] if country is not None else list(itinerary.countries.all())
 
         def melhor(qs):
             """A mais usada; empate, a mais recente. `usos` = cópias + o próprio
@@ -2212,15 +2289,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 return (usos, im.created_at or im.id)
             return max(candidatas, key=chave)
 
+        # Foto de PONTO ou de DIA é de outro lugar da tela, não da galeria — essas
+        # ficam de fora. As deste MESMO roteiro entram: subir a foto do destino no
+        # roteiro e mandar recarregar é justamente o que se faz depois de tirar a
+        # foto boa, e excluí-las respondia "não tenho foto" com a foto ali do lado.
         base = (ItineraryImage.objects
                 .filter(map_point__isnull=True, day__isnull=True)
-                .exclude(itinerary_id=itinerary.id)      # já é deste roteiro: não é "da galeria"
                 .select_related('city', 'country'))
         escolhida = melhor(base.filter(city=city)) if city else None
         if escolhida is None and country is not None:
             escolhida = melhor(base.filter(country=country))
+        if escolhida is None and paises_do_roteiro:
+            escolhida = melhor(base.filter(country__in=paises_do_roteiro))
         if escolhida is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
+
+        # A melhor de agora já é a que está no ponto? Então não há o que trocar —
+        # copiar de novo só criaria um arquivo igual ocupando espaço.
+        fonte_escolhida = escolhida.source_id or escolhida.id
+        if atuais and any((im.source_id or im.id) == fonte_escolhida for im in atuais):
+            return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         try:
             escolhida.image.open('rb')
@@ -2241,6 +2329,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                               dominant_color=escolhida.dominant_color, color_bucket=escolhida.color_bucket)
         nova.image.save(f'auto{ext}', ContentFile(data), save=False)
         nova.save()
+        # A troca acontece DEPOIS de a nova existir: se algo falhasse no meio, o
+        # ponto ficaria sem foto por causa de um recarregar.
+        for im in atuais:
+            im.delete()
         _touch_unpublished(itinerary)
         return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
                         status=status.HTTP_201_CREATED)
@@ -2343,6 +2435,26 @@ def _apply_image_meta(img, data):
     if 'caption' in data:
         img.caption = (data.get('caption') or '')[:300]
         fields.add('caption')
+    # LÂMINA PROMOCIONAL: até que dia ela substitui a padrão. Vazio/None tira a
+    # promoção (a padrão volta na hora). Data inválida é recusada em vez de
+    # virar "sem promoção" em silêncio — a lâmina ficaria fora do ar sem motivo.
+    for campo in ('promo_from', 'promo_until'):
+        if campo not in data:
+            continue
+        valor = data.get(campo)
+        if valor in (None, '', 'null'):
+            setattr(img, campo, None)
+        else:
+            from datetime import date
+            try:
+                setattr(img, campo, date.fromisoformat(str(valor)[:10]))
+            except ValueError:
+                raise ValueError(campo)
+        fields.add(campo)
+    # Janela ao contrário não é promoção nenhuma: a lâmina nunca entraria no ar,
+    # e ninguém entenderia por quê.
+    if img.promo_from and img.promo_until and img.promo_until < img.promo_from:
+        raise ValueError('promo_until')
 
     # Geo: resolve na ordem cidade → país → continente. A primeira preenchida vence
     # e deriva as demais; as seguintes só se aplicam quando a mais específica está
@@ -2498,10 +2610,18 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
 
     @staticmethod
     def _operadora_restrict(qs):
-        """Galeria da OPERADORA: só as lâminas PADRÃO (a de menor `order` de cada
-        roteiro) e só de roteiros públicos (como no site) e ainda ABERTOS (que não
-        terminaram). Roteiros que já passaram não mostram mais lâminas."""
-        from django.db.models import Q, OuterRef, Subquery
+        """Galeria da OPERADORA: uma lâmina por roteiro — a QUE VALE HOJE —, e só
+        de roteiros públicos (como no site) e ainda ABERTOS (que não terminaram).
+        Roteiros que já passaram não mostram mais lâminas.
+
+        Qual vale é a regra de `laminaDoRoteiro`: promoção dentro da JANELA
+        (`promo_from`..`promo_until`, as duas pontas opcionais) ganha da padrão e,
+        entre promoções válidas, vale a mais acima na lista. Sem promoção
+        valendo, a padrão (menor `order`). É por isso que são duas subconsultas
+        com um COALESCE, e não um `order_by` só: promoção fora da janela não pode
+        ganhar da padrão nem por engano."""
+        from django.db.models import F, Q, OuterRef, Subquery
+        from django.db.models.functions import Coalesce
         today = timezone.localdate()
         qs = qs.filter(
             kind='blocking',
@@ -2510,11 +2630,19 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             itinerary__status='ativo',
             itinerary__is_deleted=False,
         ).filter(Q(itinerary__end_date__isnull=True) | Q(itinerary__end_date__gte=today))
-        # A lâmina "favorita/publicada" de cada roteiro = a de menor order (a padrão).
-        default_id = (ItineraryImage.objects
-                      .filter(kind='blocking', itinerary=OuterRef('itinerary'))
-                      .order_by('order', 'id').values('id')[:1])
-        return qs.filter(id=Subquery(default_id))
+        do_roteiro = ItineraryImage.objects.filter(kind='blocking', itinerary=OuterRef('itinerary'))
+        # A promoção cuja JANELA cobre hoje (cada ponta é opcional), e entre as
+        # que valem, a mais acima na lista — a mesma ordem que decide a padrão.
+        dentro_da_janela = (
+            (Q(promo_from__isnull=True) | Q(promo_from__lte=today))
+            & (Q(promo_until__isnull=True) | Q(promo_until__gte=today))
+            & (Q(promo_from__isnull=False) | Q(promo_until__isnull=False))
+        )
+        promo_id = do_roteiro.filter(dentro_da_janela).order_by('order', 'id').values('id')[:1]
+        default_id = do_roteiro.order_by('order', 'id').values('id')[:1]
+        return qs.annotate(
+            _lamina_ativa=Coalesce(Subquery(promo_id), Subquery(default_id)),
+        ).filter(id=F('_lamina_ativa'))
 
     VIDEO_EXTS = ItineraryImage.VIDEO_EXTS
 

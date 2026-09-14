@@ -11,6 +11,14 @@ def secure_upload_path(instance, filename):
     return f"passenger_docs/{instance.passenger_id}/{uuid.uuid4().hex}{ext}"
 
 
+def staging_upload_path(instance, filename):
+    """A foto que ainda está esperando o formulário. Mesmo storage privado dos
+    documentos (não é servida por URL nenhuma) e nome sorteado — quem souber o
+    caminho de um não adivinha o do outro."""
+    ext = os.path.splitext(filename)[1].lower()
+    return f"doc_staging/{instance.request_id}/{uuid.uuid4().hex}{ext}"
+
+
 class Passenger(models.Model):
     GENDER_CHOICES = []  # sem choices — aceita qualquer valor da lista de gêneros configurável
     STATUS_CHOICES = [
@@ -124,8 +132,19 @@ class Passenger(models.Model):
         ordering            = ['full_name']
 
     def save(self, *args, **kwargs):
+        """O NOME É GRAVADO EM MAIÚSCULAS, venha de onde vier.
+
+        Aqui e não no serializer de propósito: a tela, a importação de planilha
+        e a API passam todas por este ponto, e o que não passar por ele não
+        grava passageiro nenhum. Fazer isso só na tela deixaria a importação
+        entrar por baixo — e são justamente as importações que trazem nome
+        digitado por outra pessoa, em outro lugar, com outra convenção."""
+        from core.nomeDePassageiro import nome_de_passageiro
+        self.first_name = nome_de_passageiro(self.first_name)
+        self.last_name = nome_de_passageiro(self.last_name)
         if self.first_name or self.last_name:
             self.full_name = f"{self.first_name} {self.last_name}".strip()
+        self.full_name = nome_de_passageiro(self.full_name)
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -285,3 +304,57 @@ class DocumentRequest(models.Model):
         from django.utils import timezone
         if self.expires_at <= timezone.now(): return 'expirado'
         return 'aberto'
+
+
+class DocumentUploadStaging(models.Model):
+    """A FOTO QUE JÁ SUBIU, ESPERANDO O RESTO DO FORMULÁRIO.
+
+    Quem preenche está no celular, muitas vezes numa conexão ruim: subir a foto
+    só no "Enviar" deixava a pessoa olhando um botão travado sem saber se estava
+    acontecendo alguma coisa — e, no 3G do interior, uma foto de 4 MB demora o
+    bastante para ela achar que o site quebrou e fechar a página.
+
+    Agora a foto começa a subir assim que é confirmada, enquanto a pessoa digita
+    o número e as datas. Ela fica AQUI, presa ao pedido, sem virar documento de
+    ninguém: o documento só nasce quando o formulário chega.
+
+    O que protege esta porta:
+      · o arquivo passa pela MESMA validação do envio final (assinatura do
+        conteúdo, não a extensão) e volta re-encodado em WebP — sem EXIF e sem
+        GPS, que numa foto de documento é a casa da pessoa;
+      · ela só existe enquanto o pedido está aberto, e some junto com ele
+        (CASCADE) ou quando o documento é criado;
+      · desistiu (fechou a aba, recarregou), a página avisa e o arquivo é
+        apagado na hora; o que escapar disso morre na varredura por idade;
+      · é UMA por lado de cada tipo do pedido: mandar de novo substitui, então
+        ninguém acumula arquivo no servidor tentando.
+    """
+    LADOS = [('frente', 'Frente'), ('verso', 'Verso')]
+
+    request   = models.ForeignKey(DocumentRequest, on_delete=models.CASCADE, related_name='stagings')
+    doc_type  = models.CharField('Tipo do documento', max_length=30)
+    lado      = models.CharField('Lado', max_length=6, choices=LADOS, default='frente')
+    file      = models.FileField('Arquivo', upload_to=staging_upload_path)
+    original_name = models.CharField('Nome original', max_length=255, blank=True, default='')
+    file_size = models.PositiveIntegerField('Tamanho', default=0)
+    mime_type = models.CharField('Tipo MIME', max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [('request', 'doc_type', 'lado')]
+        verbose_name = 'Foto em espera'
+        verbose_name_plural = 'Fotos em espera'
+
+    def __str__(self):
+        return f'{self.doc_type}/{self.lado} do pedido {self.request_id}'
+
+    def apagar_com_arquivo(self):
+        """Some com o registro — e o arquivo vai junto.
+
+        Quem apaga o arquivo é a limpeza central do sistema
+        (`core/file_cleanup.py`, registrada em `dashboard/apps.py`), a mesma dos
+        documentos e dos contratos: ela cobre o CASCADE e o `delete()` de
+        conjunto, não apaga um arquivo que outro registro ainda aponta, e regista
+        a falha em vez de engoli-la. Um sinal próprio aqui seria esse trabalho de
+        novo, pior."""
+        self.delete()

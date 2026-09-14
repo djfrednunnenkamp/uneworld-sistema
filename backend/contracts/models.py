@@ -185,6 +185,11 @@ class Contract(models.Model):
     # os dados do contrato. Guardado para o aviso de divergências ficar persistente.
     signed_verification = models.JSONField('Conferência do assinado', null=True, blank=True)
     # Momentos das transições de etapa (para a coluna de data por aba).
+    # O DIA EM QUE O FINANCEIRO LIBEROU. É daqui que contam os prazos do cartão:
+    # o cliente só passa o cartão depois desse ok, então é essa a data da compra
+    # para a adquirente (ver contracts/repasseDoCartao.py).
+    finance_approved_at = models.DateTimeField('Liberado pelo financeiro em', null=True, blank=True)
+
     sent_at   = models.DateTimeField('Enviado para assinatura em', null=True, blank=True)
     signed_at = models.DateTimeField('Assinado em', null=True, blank=True)
 

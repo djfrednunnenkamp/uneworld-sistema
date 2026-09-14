@@ -81,7 +81,7 @@ class PedidoDeDocumentoTest(TestCase):
         # iguais). O resto da pessoa e da viagem, não.
         # (o cadastro recalcula o nome completo a partir de primeiro + último;
         #  esta fixture só tem o primeiro)
-        self.assertEqual(r.data['passenger_name'], 'Afonso')
+        self.assertEqual(r.data['passenger_name'], 'AFONSO')
         self.assertNotIn('passenger', r.data)
         self.assertNotIn('birth_date', r.data)
         self.assertNotIn('agencies', r.data)
@@ -89,7 +89,7 @@ class PedidoDeDocumentoTest(TestCase):
         r = anon.post(f'/api/passengers/doc/{pedido["token"]}/verificar/',
                       {'birth_date': '1957-04-04'}, format='json')
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['first_name'], 'Afonso')
+        self.assertEqual(r.data['first_name'], 'AFONSO')
 
         r = anon.post(f'/api/passengers/doc/{pedido["token"]}/enviar/', self._envio(), format='multipart')
         self.assertEqual(r.status_code, 201, r.data)
@@ -374,6 +374,32 @@ class GeografiaDaPortaPublicaTest(TestCase):
         r = self.anon.get(self.url(tipo='cidades', id=self.uf.id))
         self.assertEqual([c['name'] for c in r.json()], ['Florianópolis'])
 
+    def test_o_cliente_digita_e_a_busca_responde(self):
+        """O campo de lugar do link é um só: a pessoa escreve o que sabe e
+        escolhe a linha, em qualquer nível. Sem sessão nenhuma."""
+        r = self.anon.get(self.url(tipo='busca', q='florianopolis'))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([x['cidade'] for x in r.json() if x['nivel'] == 'cidade'], ['Florianópolis'])
+
+        # sem acento, com o país junto, e ainda acha
+        r = self.anon.get(self.url(tipo='busca', q='florianopolis brasil'))
+        self.assertEqual([x['cidade'] for x in r.json() if x['nivel'] == 'cidade'], ['Florianópolis'])
+
+        # o campo "só país" não recebe cidade nenhuma
+        r = self.anon.get(self.url(tipo='busca', q='brasil', niveis='pais'))
+        self.assertTrue(all(x['nivel'] == 'pais' for x in r.json()), r.json())
+
+    def test_a_busca_do_link_nao_abre_outra_porta(self):
+        """Ela responde geografia e nada mais — e só enquanto o pedido está
+        aberto, como o resto do fluxo."""
+        r = self.anon.get(self.url(tipo='busca', q='florianopolis'))
+        for item in r.json():
+            self.assertEqual(set(item) - {'nivel', 'id', 'pais', 'sigla_pais', 'estado', 'uf', 'cidade'}, set())
+        from django.utils import timezone
+        self.pedido.revoked_at = timezone.now()
+        self.pedido.save(update_fields=['revoked_at'])
+        self.assertEqual(self.anon.get(self.url(tipo='busca', q='florianopolis')).status_code, 404)
+
     def test_so_geografia_passa_por_essa_porta(self):
         """Um `tipo` que ninguém previu não vira consulta nenhuma: 404, como
         todo o resto do fluxo público."""
@@ -428,19 +454,19 @@ class ListagemMostraOQueFaltaConferirTest(TestCase):
 
     def test_a_linha_diz_o_que_espera_conferencia(self):
         linhas = self.linhas()
-        pendentes = linhas['Com pendência']['docs_a_conferir']
+        pendentes = linhas['COM PENDÊNCIA']['docs_a_conferir']
         self.assertEqual(len(pendentes), 1)
         self.assertEqual(pendentes[0]['id'], self.doc.id)
         self.assertEqual(pendentes[0]['doc_type_label'], 'Passaporte')
         # O mesmo nome que a ficha do passageiro mostra.
         self.assertEqual(pendentes[0]['display_name'], 'Passaporte — Brasil')
         # Documento da agência não entra: ele não passa por conferência.
-        self.assertEqual(linhas['Sem pendência']['docs_a_conferir'], [])
+        self.assertEqual(linhas['SEM PENDÊNCIA']['docs_a_conferir'], [])
 
     def test_conferido_sai_da_lista(self):
         self.client.post(f'/api/passengers/documents/{self.doc.id}/conferir/',
                          {'aprovar': True}, format='json')
-        self.assertEqual(self.linhas()['Com pendência']['docs_a_conferir'], [])
+        self.assertEqual(self.linhas()['COM PENDÊNCIA']['docs_a_conferir'], [])
 
 
 class FichaDeUmDocumentoTest(TestCase):
@@ -547,7 +573,7 @@ class PortaPublicaAguentaAbusoTest(TestCase):
         # responde só pelo passageiro dele.
         r = self.anon.post(f'/api/passengers/doc/{p2.token}/verificar/',
                            {'birth_date': '1990-05-05'}, format='json')
-        self.assertEqual(r.json()['first_name'], 'Outro')
+        self.assertEqual(r.json()['first_name'], 'OUTRO')
 
     def test_nada_de_sessao_e_nada_de_cookie_de_login(self):
         """A porta pública não cria sessão: um link não pode virar um pé dentro
@@ -572,7 +598,7 @@ class NomeNaPaginaDoClienteTest(PedidoDeDocumentoTest):
         pedido = self._pedir()
         r = APIClient().get(f'/api/passengers/doc/{pedido["token"]}/')
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data['passenger_name'], 'Afonso Antonio Dick')
+        self.assertEqual(r.data['passenger_name'], 'AFONSO ANTONIO DICK')
 
     def test_cadastro_so_com_primeiro_nome_ainda_diz_de_quem_e(self):
         pax = Passenger.objects.create(first_name='Marina', birth_date=date(1990, 5, 2))
@@ -580,7 +606,7 @@ class NomeNaPaginaDoClienteTest(PedidoDeDocumentoTest):
         r = self.client.post('/api/passengers/doc-requests/',
                              {'passenger': pax.id, 'doc_types': ['passport']}, format='json')
         info = APIClient().get(f'/api/passengers/doc/{r.data["token"]}/')
-        self.assertEqual(info.data['passenger_name'], 'Marina')
+        self.assertEqual(info.data['passenger_name'], 'MARINA')
 
     def test_link_fechado_continua_nao_contando_nada(self):
         """A porta fechada responde 404 — sem nome, sem nada."""
