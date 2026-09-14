@@ -96,6 +96,7 @@ PERMISSION_FIELDS = [
     'roteiros_docs_delete_own',
     'roteiros_images_from_gallery',
     'roteiros_laminas_edit',
+    'roteiros_videos_edit',
     # Tirar de um roteiro uma cláusula PADRÃO (a da estrelinha): é abrir mão de
     # uma regra que a casa decidiu que vale para todos os contratos.
     'roteiros_clausulas_padrao',

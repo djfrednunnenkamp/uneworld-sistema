@@ -606,11 +606,13 @@ class ItineraryImage(models.Model):
     KIND_CHOICES = [
         ('gallery',        'Galeria'),
         ('cover',          'Capa'),
-        # Seção DEDICADA a vídeos (só aceita vídeo). O vídeo também pode ficar na
-        # galeria comum ('gallery'); esta é só um lugar separado, exclusivo de vídeo.
+        # Vídeo dos ANEXOS (só aceita vídeo). O vídeo também pode ficar na galeria
+        # comum ('gallery'). Na tela, 'video' e 'blocking' são um card só —
+        # "Anexos" — com uma fila de posições só (views.SECAO_DO_KIND); no banco
+        # seguem separados porque o site lê galeria/vídeo por eles.
         ('video',          'Vídeo'),
         # Lâminas do bloqueio: pode ter várias, ordenadas; a primeira (menor
-        # `order`) é a padrão que o sistema usa.
+        # `order`) entre as lâminas é a padrão que o sistema usa.
         ('blocking',       'Lâmina do Bloqueio'),
     ]
     # itinerary pode ser nulo: imagens do BANCO GERAL (enviadas pela aba Galeria)
@@ -633,26 +635,30 @@ class ItineraryImage(models.Model):
     # validado na action de upload (imagem: jpg/png; vídeo: mp4/webm/mov/…).
     image     = models.FileField('Arquivo (imagem/vídeo)', upload_to=secure_itinerary_image_path, storage=public_media_storage)
     caption   = models.CharField('Legenda', max_length=300, blank=True)
-    # LÂMINA PROMOCIONAL: até que dia esta lâmina substitui a padrão.
-    #
-    # A lâmina padrão do roteiro é a primeira da lista (menor `order`). Uma
-    # promoção ("saída com 20% até 22/09") não muda o roteiro — muda só o cartaz
-    # que a agência vê e baixa, e por um tempo. Sem isto, cada promoção obrigava
-    # a arrastar a lâmina nova para o topo e, no fim, lembrar de arrastar a
-    # antiga de volta — e esquecer disso deixa a promoção vencida no ar.
-    #
-    # A promoção tem JANELA: vale de `promo_from` até `promo_until`, os dois dias
-    # inclusive. Cada ponta é opcional — só o fim ("até 22/09") começa a valer na
-    # hora; só o início ("a partir de 02/10") vale até alguém tirar; os dois
-    # marcam o intervalo exato ("do dia 2 ao dia 4"), que é como se monta um
-    # calendário de campanhas com antecedência.
-    #
-    # Dentro da janela, esta lâmina é a que vale; fora dela, ela some sozinha e a
-    # padrão volta. A regra de QUAL vale mora em `itineraries/laminaDoRoteiro.py`
-    # — um lugar só, porque a galeria da operadora, o site e a tela do roteiro
-    # têm de responder igual.
-    promo_from  = models.DateField('Promocional a partir de', null=True, blank=True)
-    promo_until = models.DateField('Promocional até', null=True, blank=True)
+    # FIXA (anexos: lâmina ou vídeo): fica no ar SEMPRE — a não ser nos dias em
+    # que uma promoção no ar pede para esconder as fixas daquele tipo. Desligada,
+    # o anexo fica GUARDADO: só aparece nas promoções em que estiver
+    # (`ItineraryPromotion.images`). É o que deixa usar uma lâmina numa campanha,
+    # guardá-la e reutilizá-la depois, ou torná-la fixa. Regra em
+    # `itineraries/laminaDoRoteiro.py`. `db_default`: servidor com código anterior
+    # insere sem a coluna e o NOT NULL não derruba o upload.
+    is_fixed = models.BooleanField('Fixa (no ar sempre)', default=True, db_default=True)
+    # VIGÊNCIA da fixa: de quando até quando ela fica no ar sozinha (pontas
+    # opcionais e inclusivas). Sem datas = sempre; só `live_from` = entra naquele
+    # dia e fica; só `live_until` = sai depois daquele dia; as duas = só naquele
+    # período (um evento). Fora da vigência ela não aparece — a não ser por uma
+    # promoção em que esteja.
+    live_from  = models.DateField('No ar a partir de', null=True, blank=True)
+    live_until = models.DateField('No ar até (inclusive)', null=True, blank=True)
+    # LEGADO (até 14/09/2026 a promoção morava no próprio anexo, uma por anexo).
+    # Migrados para `ItineraryPromotion` na 0156; nada mais lê nem grava. Ficam
+    # até uma migração futura apagá-los — apagar agora quebraria a leitura de
+    # imagem em servidor ainda com o código anterior.
+    promo_from          = models.DateField('(legado) Promocional a partir de', null=True, blank=True)
+    promo_until         = models.DateField('(legado) Promocional até', null=True, blank=True)
+    promo_label         = models.CharField('(legado) Nome da promoção', max_length=60, blank=True, default='', db_default='')
+    promo_hides_laminas = models.BooleanField('(legado) Esconde lâminas', default=True, db_default=True)
+    promo_hides_videos  = models.BooleanField('(legado) Esconde vídeos', default=False, db_default=False)
     # Tipo de conteúdo: paisagem (tem lugar), objeto (texto livre) ou lâmina (nada).
     SUBJECT_CHOICES = [
         ('landscape', 'Paisagem'),
@@ -770,6 +776,45 @@ class ItineraryImage(models.Model):
         except Exception:
             rot = f'#{self.itinerary_id}'
         return f'Imagem ({self.get_kind_display()}) — {rot}'
+
+
+class ItineraryPromotion(models.Model):
+    """PROMOÇÃO da agenda dos anexos (card Anexos → Agenda).
+
+    Um cadastro próprio, ligado a quantas lâminas e vídeos se quiser — e o mesmo
+    anexo pode estar em várias promoções (reutilizar a lâmina da Black Friday no
+    Natal). Enquanto a promoção está no ar (`starts_on`..`ends_on`, pontas
+    opcionais e inclusivas; as duas vazias = no ar até alguém tirar), os anexos
+    dela aparecem e, se ela pedir, fixas somem — todas do tipo (`hides_laminas`,
+    `hides_videos`) ou só as escolhidas (`hides_images`) — e voltam sozinhas
+    quando ela termina.
+
+    A regra do dia mora em `itineraries/laminaDoRoteiro.py` (espelho no front:
+    `utils/laminaQueVale.js`)."""
+    itinerary     = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='promotions')
+    name          = models.CharField('Nome', max_length=60, blank=True, default='')
+    starts_on     = models.DateField('Começa em', null=True, blank=True)
+    ends_on       = models.DateField('Termina em (inclusive)', null=True, blank=True)
+    hides_laminas = models.BooleanField('Esconde as lâminas fixas', default=False, db_default=False)
+    hides_videos  = models.BooleanField('Esconde os vídeos fixos', default=False, db_default=False)
+    images        = models.ManyToManyField(ItineraryImage, blank=True, related_name='promotions',
+                                           verbose_name='Lâminas e vídeos')
+    # Esconder SÓ ESTES anexos enquanto a promoção está no ar (além de, ou em vez
+    # de, "todas as fixas" do tipo). Promoção sem `images` que só esconde é uma
+    # PAUSA: tira uma lâmina do ar por um tempo.
+    hides_images  = models.ManyToManyField(ItineraryImage, blank=True, related_name='hidden_by_promotions',
+                                           verbose_name='Esconde estes anexos')
+    order         = models.PositiveIntegerField(default=0)
+    created_at    = models.DateTimeField(auto_now_add=True)
+    updated_at    = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Promoção dos anexos'
+        verbose_name_plural = 'Promoções dos anexos'
+
+    def __str__(self):
+        return self.name or f'Promoção #{self.pk}'
 
 
 def secure_video_export_path(instance, filename):

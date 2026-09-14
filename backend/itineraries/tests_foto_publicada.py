@@ -39,6 +39,7 @@ NO_SERIALIZER_DO_ROTEIRO = {
     'ItineraryDay':                'days',
     'ItineraryMapPoint':           'map_points',
     'ItineraryImage':              'images',
+    'ItineraryPromotion':          'promotions',   # agenda dos anexos: decide o que a agência vê
     'ItineraryAccommodationLine':  'accommodation_lines',
 }
 

@@ -1,30 +1,43 @@
-"""QUAL LÂMINA DO ROTEIRO VALE HOJE.
+"""O QUE ESTÁ NO AR — lâminas e vídeos dos Anexos do roteiro.
 
-O roteiro pode ter várias lâminas, e a PADRÃO é a primeira da lista (menor
-`order`). Uma promoção — "saída com 20%, do dia 2 ao dia 4" — não muda o
-roteiro: muda só o cartaz, e por um tempo.
+Peças independentes, que se combinam (é o que deixa a agenda modular):
 
-A promoção tem JANELA, com as duas pontas opcionais:
+    FIXA + VIGÊNCIA (`ItineraryImage.is_fixed`, `live_from`, `live_until`) — o
+        anexo fica no ar sozinho dentro da vigência (pontas opcionais e
+        inclusivas; sem datas = sempre). `is_fixed` desligado = GUARDADO: só
+        aparece pelas promoções.
+    PROMOÇÃO (`ItineraryPromotion`) — nome, `starts_on`..`ends_on` (pontas
+        opcionais; as duas vazias = até alguém tirar), os anexos dela (vários; o
+        mesmo anexo pode estar em várias promoções) e o que ela esconde enquanto
+        está no ar: todas as fixas de um tipo (`hides_laminas`, `hides_videos`)
+        e/ou só as escolhidas (`hides_images`).
 
-    de 02/10 até 04/10 → o intervalo exato (dá para deixar o calendário de
-                         campanhas montado com semanas de antecedência);
-    só "até 22/09"     → começa a valer agora e termina naquele dia;
-    só "a partir de 02/10" → começa naquele dia e vale até alguém tirar.
+A regra de um dia, para cada tipo (lâmina ou vídeo):
 
-Os dois dias contam por inteiro: uma promoção "até 22/09" ainda está no ar no
-dia 22.
+    no ar = os desse tipo que estão em alguma promoção no ar
+          + os fixos NA VIGÊNCIA desse tipo que nenhuma promoção no ar esconde.
 
-QUANDO DUAS PROMOÇÕES VALEM NO MESMO DIA, ganha a que estiver MAIS ACIMA na
-lista (menor `order`) — a mesma coisa que decide a padrão. É uma regra só para
-aprender: a lista manda, e uma promoção dentro da janela passa na frente da
-padrão. Quem quiser trocar a ordem de prioridade arrasta o card, que é o gesto
-que ele já usa para escolher a padrão.
+Estar numa promoção no ar ganha de ser escondido por outra.
 
-A regra mora aqui, num lugar só, porque a galeria da operadora, o site e a tela
-do roteiro precisam responder a mesma coisa. O espelho no front é
-`Uni_Front/src/utils/laminaQueVale.js`.
+Receitas que a regra cobre sem caso especial:
+  · só durante um evento          → vigência de X a Y (ou promoção sem esconder);
+  · no ar e depois some           → vigência até Y;
+  · entra numa data e fica        → vigência a partir de X;
+  · troca temporária              → promoção + esconder todas as fixas;
+  · pausar uma lâmina por um tempo→ promoção sem anexos escondendo só ela;
+  · campanha que volta            → a mesma lâmina em outra promoção;
+  · promoção que depois vira fixa → promoção + vigência a partir do dia seguinte.
+
+Tudo fora do ar num dia = sem cartaz; a tela avisa, mas vale a escolha.
+
+A regra mora aqui, num lugar só, porque a galeria da operadora e a tela do
+roteiro precisam responder a mesma coisa. O espelho no front é
+`Uni_Front/src/utils/laminaQueVale.js`; a galeria faz a mesma conta em SQL
+(`GalleryImageViewSet._operadora_restrict`).
 """
 from django.utils import timezone
+
+ESCONDE = {'blocking': 'hides_laminas', 'video': 'hides_videos'}
 
 
 def _dia(valor):
@@ -42,57 +55,69 @@ def _dia(valor):
     return valor
 
 
-def _campo(lamina, nome):
-    return lamina.get(nome) if isinstance(lamina, dict) else getattr(lamina, nome, None)
+def _campo(obj, nome):
+    return obj.get(nome) if isinstance(obj, dict) else getattr(obj, nome, None)
 
 
-def janela_da_promocao(lamina):
-    "(início, fim) da promoção — cada ponta pode ser None (sem limite daquele lado)."
-    return _dia(_campo(lamina, 'promo_from')), _dia(_campo(lamina, 'promo_until'))
+def promocao_no_ar(promo, hoje=None):
+    "O dia está dentro da promoção? (pontas inclusivas; ponta vazia = sem limite)"
+    hoje = hoje or timezone.localdate()
+    inicio, fim = _dia(_campo(promo, 'starts_on')), _dia(_campo(promo, 'ends_on'))
+    return (inicio is None or inicio <= hoje) and (fim is None or fim >= hoje)
 
 
-def tem_promocao(lamina):
-    "A lâmina foi marcada como promocional (tem pelo menos uma ponta)?"
-    inicio, fim = janela_da_promocao(lamina)
-    return inicio is not None or fim is not None
+def ids_da_promocao(promo):
+    "Os anexos da promoção — de um dict serializado (`image_ids`) ou do model."
+    if isinstance(promo, dict):
+        return set(promo.get('image_ids') or [])
+    return {i.pk for i in promo.images.all()}
 
 
-def promocao_no_prazo(lamina, hoje=None):
-    "Hoje está DENTRO da janela? (os dois dias das pontas contam)"
-    inicio, fim = janela_da_promocao(lamina)
-    if inicio is None and fim is None:
+def ids_escondidos_pela_promocao(promo):
+    "Os anexos que a promoção esconde um a um (`hides_image_ids` / `hides_images`)."
+    if isinstance(promo, dict):
+        return set(promo.get('hides_image_ids') or [])
+    return {i.pk for i in promo.hides_images.all()}
+
+
+def eh_fixo(anexo):
+    valor = _campo(anexo, 'is_fixed')
+    return True if valor is None else bool(valor)
+
+
+def fixo_no_dia(anexo, hoje=None):
+    "Fixo e dentro da própria vigência (`live_from`..`live_until`)?"
+    if not eh_fixo(anexo):
         return False
     hoje = hoje or timezone.localdate()
-    if inicio is not None and hoje < inicio:
-        return False
-    if fim is not None and hoje > fim:
-        return False
-    return True
+    inicio, fim = _dia(_campo(anexo, 'live_from')), _dia(_campo(anexo, 'live_until'))
+    return (inicio is None or inicio <= hoje) and (fim is None or fim >= hoje)
 
 
-def _ordem(lamina):
-    return _campo(lamina, 'order') or 0
+def _ordem(a):
+    return (_campo(a, 'order') or 0, _campo(a, 'id') or 0)
 
 
-def _id(lamina):
-    return _campo(lamina, 'id') or 0
-
-
-def lamina_que_vale(laminas, hoje=None):
-    """A lâmina que o mundo de fora vê hoje — ou None se o roteiro não tem nenhuma.
-
-    Promoção dentro da janela ganha da padrão; entre promoções válidas, a que
-    está mais acima na lista. Sem promoção valendo, a padrão (menor `order`)."""
-    lista = [l for l in (laminas or [])]
-    if not lista:
-        return None
+def no_ar(anexos, promocoes=(), kind='blocking', hoje=None):
+    "Os anexos do tipo `kind` no ar no dia, na ordem da lista."
     hoje = hoje or timezone.localdate()
-    ordenar = lambda l: (_ordem(l), _id(l))          # noqa: E731 — a lista é quem manda
-    promos = [l for l in lista if promocao_no_prazo(l, hoje)]
-    return sorted(promos or lista, key=ordenar)[0]
+    ativas = [p for p in (promocoes or []) if promocao_no_ar(p, hoje)]
+    em_promocao = set().union(*(ids_da_promocao(p) for p in ativas)) if ativas else set()
+    escondidos = set().union(*(ids_escondidos_pela_promocao(p) for p in ativas)) if ativas else set()
+    esconde_todos = kind in ESCONDE and any(bool(_campo(p, ESCONDE[kind])) for p in ativas)
+    lista = sorted((a for a in (anexos or []) if (_campo(a, 'kind') or kind) == kind), key=_ordem)
+    return [a for a in lista if _campo(a, 'id') in em_promocao
+            or (fixo_no_dia(a, hoje) and not esconde_todos and _campo(a, 'id') not in escondidos)]
 
 
-def id_da_lamina_que_vale(itinerary, hoje=None):
+def lamina_que_vale(laminas, promocoes=(), hoje=None):
+    """A PRIMEIRA lâmina no ar — ou None. (O que a agência vê é a lista de `no_ar`.)"""
+    lista = no_ar(laminas, promocoes, 'blocking', hoje)
+    return lista[0] if lista else None
+
+
+def ids_no_ar(itinerary, kind='blocking', hoje=None):
     "Atalho para um roteiro do banco."
-    escolhida = lamina_que_vale(list(itinerary.images.filter(kind='blocking')), hoje)
-    return escolhida.id if escolhida is not None else None
+    anexos = list(itinerary.images.filter(kind__in=('blocking', 'video'), day__isnull=True, map_point__isnull=True))
+    promocoes = list(itinerary.promotions.prefetch_related('images', 'hides_images'))
+    return [a.id for a in no_ar(anexos, promocoes, kind, hoje)]
