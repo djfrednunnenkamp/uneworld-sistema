@@ -1,25 +1,30 @@
-"""O QUE ESTÁ NO AR HOJE — lâminas e vídeos dos Anexos do roteiro.
+"""O QUE ESTÁ NO AR — lâminas e vídeos dos Anexos do roteiro.
 
-Cada anexo (lâmina `kind='blocking'` ou vídeo `kind='video'`) pode ter uma
-JANELA — `promo_from`..`promo_until`, as duas pontas opcionais e inclusivas:
+Cada anexo (lâmina `kind='blocking'` ou vídeo `kind='video'`) é NORMAL ou está
+numa PROMOÇÃO. Promoção é a JANELA `promo_from`..`promo_until` (as duas pontas
+opcionais e inclusivas) mais duas escolhas:
 
-    de 02/10 até 04/10     → o intervalo exato (a agenda de campanhas montada
-                             com semanas de antecedência);
-    só "até 22/09"         → começa a valer agora e termina naquele dia;
-    só "a partir de 02/10" → começa naquele dia e vale até alguém tirar.
+    promo_hides_laminas → enquanto ela está no ar, as lâminas NORMAIS somem;
+    promo_hides_videos  → idem para os vídeos normais.
 
-Na AGENDA (pop-up do card Anexos) os anexos com a mesma janela formam um
-PERÍODO, e os sem janela formam o grupo SEMPRE. A regra de um dia, que vale
-para lâminas e para vídeos SEPARADAMENTE:
+Anexos com a mesma janela, o mesmo `promo_label` e as mesmas escolhas formam
+UMA promoção no pop-up "Agenda" do card Anexos.
 
-    1. há período cobrindo o dia → no ar, TODOS os daquele(s) período(s);
-    2. senão                     → no ar, todos os do grupo Sempre;
-    3. sem ninguém em Sempre     → a primeira da lista (menor `order`), para a
-                                   agência nunca ficar sem cartaz.
+A regra de um dia, para cada tipo (lâmina ou vídeo):
 
-Até 14/09/2026 era UMA lâmina só (a promoção mais acima, senão a primeira da
-lista). O Fred decidiu que o período mostra todas as suas lâminas — "essas duas
-lâminas, esses dois vídeos, de X a X" — e, fora dos períodos, todas as de Sempre.
+    no ar = os desse tipo em promoção no prazo
+          + os NORMAIS desse tipo — a menos que alguma promoção no prazo
+            (de qualquer tipo) peça para escondê-los.
+
+O caso do Fred: "promoção com duas lâminas; a lâmina normal some; quando a
+promoção termina, ela volta" — promoção com as duas lâminas e esconder lâminas
+ligado. Promoção que só SOMA (aparece junto das normais) é a mesma coisa com o
+esconder desligado.
+
+Sem nada no ar, sem promoção escondendo e sem nenhum normal (todos os anexos
+têm janela e nenhuma vale hoje), fica o primeiro da lista — a agência nunca fica
+sem cartaz por descuido. Se uma promoção esconde as normais de propósito, vale
+o que ela manda, mesmo que não sobre nada.
 
 A regra mora aqui, num lugar só, porque a galeria da operadora e a tela do
 roteiro precisam responder a mesma coisa. O espelho no front é
@@ -80,29 +85,51 @@ def _id(lamina):
     return _campo(lamina, 'id') or 0
 
 
-def no_ar(itens, hoje=None):
-    """Os anexos (de UM kind) no ar no dia, na ordem da lista — [] se não há nenhum.
+ESCONDE = {'blocking': 'promo_hides_laminas', 'video': 'promo_hides_videos'}
 
-    Período cobrindo o dia ganha: todos os dele. Sem período, todos os de Sempre
-    (sem janela). Sem ninguém em Sempre, o primeiro da lista."""
-    lista = sorted((l for l in (itens or [])), key=lambda l: (_ordem(l), _id(l)))
+
+def esconde_normais(anexos, kind, hoje=None):
+    "Alguma promoção no prazo (de qualquer tipo) esconde os normais deste tipo?"
+    hoje = hoje or timezone.localdate()
+    campo = ESCONDE.get(kind)
+    if not campo:
+        return False
+
+    def pede(a):
+        valor = _campo(a, campo)
+        # Foto publicada antiga (dict sem o campo): vale a regra de antes — a
+        # promoção esconde os normais do PRÓPRIO tipo.
+        return (_campo(a, 'kind') or kind) == kind if valor is None else bool(valor)
+    return any(promocao_no_prazo(a, hoje) and pede(a) for a in (anexos or []))
+
+
+def no_ar(anexos, kind='blocking', hoje=None):
+    """Os anexos do tipo `kind` no ar no dia, na ordem da lista — [] se nenhum.
+
+    `anexos` pode trazer os dois tipos (é o que permite uma promoção de vídeo
+    esconder as lâminas normais); os de outro tipo só contam para isso."""
+    hoje = hoje or timezone.localdate()
+    todos = [a for a in (anexos or [])]
+    lista = sorted((a for a in todos if (_campo(a, 'kind') or kind) == kind), key=lambda a: (_ordem(a), _id(a)))
     if not lista:
         return []
-    hoje = hoje or timezone.localdate()
-    no_periodo = [l for l in lista if promocao_no_prazo(l, hoje)]
-    if no_periodo:
-        return no_periodo
-    sempre = [l for l in lista if not tem_promocao(l)]
-    return sempre or lista[:1]
+    em_promocao = [a for a in lista if promocao_no_prazo(a, hoje)]
+    normais = [a for a in lista if not tem_promocao(a)]
+    escondidas = esconde_normais(todos, kind, hoje)
+    no_ar_hoje = em_promocao + ([] if escondidas else normais)
+    if not no_ar_hoje and not escondidas and not normais:
+        return lista[:1]
+    return sorted(no_ar_hoje, key=lambda a: (_ordem(a), _id(a)))
 
 
 def lamina_que_vale(laminas, hoje=None):
-    """A PRIMEIRA lâmina no ar hoje — ou None se o roteiro não tem nenhuma.
+    """A PRIMEIRA lâmina no ar — ou None se o roteiro não tem nenhuma.
     (Resumo de uma linha; o que a agência vê é a lista inteira de `no_ar`.)"""
-    lista = no_ar(laminas, hoje)
+    lista = no_ar(laminas, 'blocking', hoje)
     return lista[0] if lista else None
 
 
 def ids_no_ar(itinerary, kind='blocking', hoje=None):
     "Atalho para um roteiro do banco."
-    return [l.id for l in no_ar(list(itinerary.images.filter(kind=kind, day__isnull=True)), hoje)]
+    anexos = list(itinerary.images.filter(kind__in=('blocking', 'video'), day__isnull=True))
+    return [a.id for a in no_ar(anexos, kind, hoje)]

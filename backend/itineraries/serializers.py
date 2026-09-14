@@ -429,7 +429,7 @@ class ItineraryImageSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer)
         fields = ['id', 'image', 'caption', 'kind', 'order', 'is_video', 'subject_type',
                   # Lâmina promocional: a JANELA em que ela substitui a padrão
                   # (`itineraries/laminaDoRoteiro.py`).
-                  'promo_from', 'promo_until',
+                  'promo_from', 'promo_until', 'promo_label', 'promo_hides_laminas', 'promo_hides_videos',
                   'city', 'country', 'continent', 'city_data', 'country_data', 'continent_name',
                   'dominant_color', 'color_bucket', 'created_at', 'itinerary', 'itinerary_name',
                   'status', 'video_url', 'webm_url', 'thumb_url', 'download_url', 'download_urls',

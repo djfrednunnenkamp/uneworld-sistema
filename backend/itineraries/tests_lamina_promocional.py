@@ -19,6 +19,7 @@ from itineraries.laminaDoRoteiro import lamina_que_vale, no_ar, promocao_no_praz
 
 
 def _img(**kw):
+    kw.setdefault('kind', 'blocking')
     return ItineraryImage(**kw)
 
 
@@ -94,12 +95,12 @@ class RegraDaLaminaTests(TestCase):
         sempre = _img(id=1, order=0)
         a = _img(id=2, order=1, promo_from=date(2026, 9, 1), promo_until=date(2026, 9, 30))
         b = _img(id=3, order=2, promo_from=date(2026, 9, 1), promo_until=date(2026, 9, 30))
-        self.assertEqual([l.id for l in no_ar([b, sempre, a], self.hoje)], [2, 3])
+        self.assertEqual([l.id for l in no_ar([b, sempre, a], 'blocking', self.hoje)], [2, 3])
 
     def test_fora_dos_periodos_valem_TODAS_as_de_sempre(self):
         s1, s2 = _img(id=1, order=0), _img(id=2, order=1)
         futura = _img(id=3, order=2, promo_from=date(2026, 12, 1))
-        self.assertEqual([l.id for l in no_ar([futura, s2, s1], self.hoje)], [1, 2])
+        self.assertEqual([l.id for l in no_ar([futura, s2, s1], 'blocking', self.hoje)], [1, 2])
 
     def test_periodos_em_sequencia_e_depois_sempre(self):
         """O caso do Fred: setembro, depois outubro, depois as de sempre para todo o sempre."""
@@ -107,15 +108,43 @@ class RegraDaLaminaTests(TestCase):
         out = _img(id=3, order=2, promo_from=date(2026, 10, 1), promo_until=date(2026, 10, 31))
         sempre = _img(id=1, order=0)
         itens = [set_, out, sempre]
-        self.assertEqual([l.id for l in no_ar(itens, date(2026, 9, 30))], [2])
-        self.assertEqual([l.id for l in no_ar(itens, date(2026, 10, 1))], [3])
-        self.assertEqual([l.id for l in no_ar(itens, date(2027, 1, 1))], [1])
+        self.assertEqual([l.id for l in no_ar(itens, 'blocking', date(2026, 9, 30))], [2])
+        self.assertEqual([l.id for l in no_ar(itens, 'blocking', date(2026, 10, 1))], [3])
+        self.assertEqual([l.id for l in no_ar(itens, 'blocking', date(2027, 1, 1))], [1])
 
     def test_sem_ninguem_em_sempre_a_primeira_da_lista_segura_o_cartaz(self):
         vencida = _img(id=2, order=0, promo_until=date(2026, 9, 1))
         futura = _img(id=3, order=1, promo_from=date(2026, 12, 1))
-        self.assertEqual([l.id for l in no_ar([futura, vencida], self.hoje)], [2])
-        self.assertEqual(no_ar([], self.hoje), [])
+        self.assertEqual([l.id for l in no_ar([futura, vencida], 'blocking', self.hoje)], [2])
+        self.assertEqual(no_ar([], 'blocking', self.hoje), [])
+
+    # ── Esconder as normais é ESCOLHA da promoção ────────────────────────────
+    def test_promocao_que_so_SOMA_nao_esconde_a_normal(self):
+        normal = _img(id=1, order=0)
+        extra = _img(id=2, order=1, promo_until=date(2026, 9, 30), promo_hides_laminas=False)
+        self.assertEqual([l.id for l in no_ar([normal, extra], 'blocking', self.hoje)], [1, 2])
+
+    def test_promocao_com_duas_laminas_esconde_a_normal_e_ela_VOLTA(self):
+        """O caso do Fred: duas lâminas na promoção, a normal some e volta no fim."""
+        normal = _img(id=1, order=0)
+        p1 = _img(id=2, order=1, promo_from=date(2026, 9, 10), promo_until=date(2026, 9, 20))
+        p2 = _img(id=3, order=2, promo_from=date(2026, 9, 10), promo_until=date(2026, 9, 20))
+        itens = [normal, p1, p2]
+        self.assertEqual([l.id for l in no_ar(itens, 'blocking', date(2026, 9, 9))], [1])
+        self.assertEqual([l.id for l in no_ar(itens, 'blocking', date(2026, 9, 15))], [2, 3])
+        self.assertEqual([l.id for l in no_ar(itens, 'blocking', date(2026, 9, 21))], [1])
+
+    def test_promocao_de_VIDEO_pode_esconder_as_laminas_normais(self):
+        normal = _img(id=1, order=0)
+        video = _img(id=9, kind='video', order=5, promo_until=date(2026, 9, 30),
+                     promo_hides_laminas=True, promo_hides_videos=True)
+        self.assertEqual(no_ar([normal, video], 'blocking', self.hoje), [], 'escondeu de propósito: vale o que ela manda')
+        self.assertEqual([v.id for v in no_ar([normal, video], 'video', self.hoje)], [9])
+
+    def test_videos_normais_ficam_se_a_promocao_nao_pede(self):
+        v_normal = _img(id=8, kind='video', order=0)
+        lam = _img(id=2, order=1, promo_until=date(2026, 9, 30))   # esconde lâminas, não vídeos
+        self.assertEqual([v.id for v in no_ar([v_normal, lam], 'video', self.hoje)], [8])
 
     def test_a_regra_aceita_dicionario_tambem(self):
         """O front manda a lista serializada; a foto publicada também é dict."""
@@ -196,6 +225,20 @@ class GaleriaDaOperadoraTests(TestCase):
             img.promo_until = ontem
             img.save(update_fields=['promo_until'])
         self.assertEqual(self._visiveis(), [self.padrao.id])
+
+    def test_promocao_que_so_soma_a_agencia_ve_as_duas(self):
+        self.promo.promo_until = timezone.localdate() + timedelta(days=5)
+        self.promo.promo_hides_laminas = False
+        self.promo.save(update_fields=['promo_until', 'promo_hides_laminas'])
+        self.assertEqual(self._visiveis(), sorted([self.padrao.id, self.promo.id]))
+
+    def test_promocao_de_video_escondendo_laminas_a_agencia_nao_ve_a_normal(self):
+        self.promo.promo_from = timezone.localdate() + timedelta(days=30)   # fora do ar
+        self.promo.save(update_fields=['promo_from'])
+        ItineraryImage.objects.create(itinerary=self.it, kind='video', order=5, promo_hides_laminas=True,
+                                      promo_until=timezone.localdate() + timedelta(days=3),
+                                      image=SimpleUploadedFile('v.mp4', b'x'))
+        self.assertEqual(self._visiveis(), [])
 
     def test_cada_roteiro_tem_a_propria_agenda(self):
         outro = Itinerary.objects.create(name='ZZ Outro', is_published=True, status='ativo',
@@ -291,6 +334,18 @@ class ApiDaAgendaTests(TestCase):
         for img in (self.lamina, self.video):
             img.refresh_from_db()
             self.assertEqual((img.promo_from, img.promo_until), (date(2026, 10, 1), date(2026, 10, 15)))
+
+    def test_grava_nome_e_escolhas_da_promocao(self):
+        r = self._post([{'id': self.video.id, 'promo_from': '2026-11-20', 'promo_until': '2026-11-30',
+                         'promo_label': '  Black Friday ', 'promo_hides_laminas': False, 'promo_hides_videos': True}])
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.promo_label, self.video.promo_hides_laminas, self.video.promo_hides_videos),
+                         ('Black Friday', False, True))
+        # Voltar a normal zera nome e escolhas.
+        self._post([{'id': self.video.id, 'promo_from': None, 'promo_until': None, 'promo_label': 'x'}])
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.promo_label, self.video.promo_hides_laminas, self.video.promo_hides_videos), ('', True, False))
 
     def test_voltar_para_sempre_limpa_as_datas(self):
         self.video.promo_until = date(2026, 10, 1)
