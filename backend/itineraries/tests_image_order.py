@@ -69,6 +69,17 @@ class ImageOrderTest(APITestCase):
         self.assertEqual(ItineraryImage.objects.get(pk=capa).order, 0)
         self.assertEqual([ItineraryImage.objects.get(pk=i).order for i in (gal1, gal2)], [0, 1])
 
+    def test_lamina_e_video_dividem_a_fila_dos_anexos(self):
+        """Card "Anexos": lâmina e vídeo são kinds diferentes, mas a fila é uma só —
+        o item novo entra no FIM do card, não empatado com o primeiro do outro kind."""
+        video = ItineraryImage.objects.create(itinerary=self.it, kind='video', order=0,
+                                              image=SimpleUploadedFile('v.mp4', b'x', content_type='video/mp4'))
+        lamina = self.enviar('blocking')['id']
+        self.assertEqual(ItineraryImage.objects.get(pk=lamina).order, 1)
+        self.assertEqual(ItineraryImage.objects.get(pk=video.id).kind, 'video')   # o kind não muda
+        # E as capas continuam com a própria contagem.
+        self.assertEqual(ItineraryImage.objects.get(pk=self.enviar('cover')['id']).order, 0)
+
     def test_adotar_da_galeria_entra_no_fim(self):
         a, b = [self.enviar('gallery')['id'] for _ in range(2)]
         self.client.post(f'/api/itineraries/{self.it.id}/images/reorder/', {'order': [b, a]}, format='json')

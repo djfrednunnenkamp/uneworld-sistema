@@ -1819,9 +1819,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         is_video = _os.path.splitext(upload.name or '')[1].lower() in GALLERY_VIDEO_EXTENSIONS
         try:
             if is_video:
-                # Vídeo vai para a GALERIA comum ou para a seção dedicada de vídeos.
+                # Vídeo vai para a GALERIA comum ou para os ANEXOS (kind='video').
                 if kind not in ('gallery', 'video'):
-                    return Response({'image': ['Vídeos só podem ir para a galeria ou a seção de vídeos.']},
+                    return Response({'image': ['Vídeos só podem ir para a galeria ou para os anexos.']},
                                     status=status.HTTP_400_BAD_REQUEST)
                 validate_video_file(upload, allowed_exts=GALLERY_VIDEO_EXTENSIONS)
             else:
@@ -1960,10 +1960,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         valid = {c[0] for c in ItineraryImage.KIND_CHOICES}
         if kind not in valid:
             return Response({'detail': 'Tipo inválido.'}, status=status.HTTP_400_BAD_REQUEST)
-        # Regras de vídeo: um vídeo só pode ficar na galeria ou na seção de vídeos; a
-        # seção de vídeos não aceita imagem.
+        # Regras de vídeo: um vídeo só pode ficar na galeria ou nos anexos (kind='video');
+        # kind='video' não aceita imagem (imagem nos anexos é lâmina, kind='blocking').
         if img.is_video and kind not in ('gallery', 'video'):
-            return Response({'detail': 'Vídeos só podem ficar na galeria ou na seção de vídeos.'},
+            return Response({'detail': 'Vídeos só podem ficar na galeria ou nos anexos.'},
                             status=status.HTTP_400_BAD_REQUEST)
         if kind == 'video' and not img.is_video:
             return Response({'detail': 'A seção de vídeos aceita apenas vídeos.'},
@@ -2351,17 +2351,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+# Kinds que a tela mostra num campo SÓ. Lâminas e vídeos são o card "Anexos"
+# (aba Imagens e vídeos): continuam dois `kind` no banco — é por eles que o site
+# separa a galeria dos vídeos —, mas dividem a mesma fila de posições.
+SECAO_DO_KIND = {'blocking': ('blocking', 'video'), 'video': ('blocking', 'video')}
+
+
 def _next_image_order(itinerary, kind, day=None, map_point=None):
-    """Próxima posição LIVRE no fim da seção (capa, galeria, vídeos, lâminas).
+    """Próxima posição LIVRE no fim da seção (capa, galeria, anexos).
 
     `order` tem default 0. Enquanto ninguém reordena isso não incomoda — tudo é
     zero e vale a ordem de criação. Mas depois da primeira reordenação as
     posições viram 0,1,2… e a imagem nova, com order=0, empata com a PRIMEIRA e
     aparece lá no começo em vez de no fim, onde acabou de ser colocada.
+
+    Lâmina e vídeo contam juntos (`SECAO_DO_KIND`): contados separados, o vídeo
+    novo ganhava a posição 1 e caía no meio das lâminas, no card de Anexos.
     """
     from django.db.models import Max
     ultimo = (ItineraryImage.objects
-              .filter(itinerary=itinerary, kind=kind, day=day, map_point=map_point)
+              .filter(itinerary=itinerary, kind__in=SECAO_DO_KIND.get(kind, (kind,)), day=day, map_point=map_point)
               .aggregate(m=Max('order'))['m'])
     return 0 if ultimo is None else ultimo + 1
 

@@ -606,11 +606,13 @@ class ItineraryImage(models.Model):
     KIND_CHOICES = [
         ('gallery',        'Galeria'),
         ('cover',          'Capa'),
-        # Seção DEDICADA a vídeos (só aceita vídeo). O vídeo também pode ficar na
-        # galeria comum ('gallery'); esta é só um lugar separado, exclusivo de vídeo.
+        # Vídeo dos ANEXOS (só aceita vídeo). O vídeo também pode ficar na galeria
+        # comum ('gallery'). Na tela, 'video' e 'blocking' são um card só —
+        # "Anexos" — com uma fila de posições só (views.SECAO_DO_KIND); no banco
+        # seguem separados porque o site lê galeria/vídeo por eles.
         ('video',          'Vídeo'),
         # Lâminas do bloqueio: pode ter várias, ordenadas; a primeira (menor
-        # `order`) é a padrão que o sistema usa.
+        # `order`) entre as lâminas é a padrão que o sistema usa.
         ('blocking',       'Lâmina do Bloqueio'),
     ]
     # itinerary pode ser nulo: imagens do BANCO GERAL (enviadas pela aba Galeria)
