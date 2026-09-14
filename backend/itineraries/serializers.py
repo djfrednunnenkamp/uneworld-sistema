@@ -428,7 +428,7 @@ class ItineraryImageSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer)
         model  = ItineraryImage
         fields = ['id', 'image', 'caption', 'kind', 'order', 'is_video', 'subject_type',
                   # Anexos: fica no ar sempre? (a agenda — `itineraries/laminaDoRoteiro.py`)
-                  'is_fixed',
+                  'is_fixed', 'live_from', 'live_until',
                   'city', 'country', 'continent', 'city_data', 'country_data', 'continent_name',
                   'dominant_color', 'color_bucket', 'created_at', 'itinerary', 'itinerary_name',
                   'status', 'video_url', 'webm_url', 'thumb_url', 'download_url', 'download_urls',
@@ -662,14 +662,18 @@ class ItineraryMapPointSerializer(serializers.ModelSerializer):
 class ItineraryPromotionSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     """Promoção da agenda dos anexos. Só leitura aqui: grava-se tudo de uma vez
     por `PUT itineraries/{id}/promotions/agenda/`."""
-    image_ids = serializers.SerializerMethodField()
+    image_ids       = serializers.SerializerMethodField()
+    hides_image_ids = serializers.SerializerMethodField()
 
     class Meta:
         model  = ItineraryPromotion
-        fields = ['id', 'name', 'starts_on', 'ends_on', 'hides_laminas', 'hides_videos', 'image_ids', 'order']
+        fields = ['id', 'name', 'starts_on', 'ends_on', 'hides_laminas', 'hides_videos', 'image_ids', 'hides_image_ids', 'order']
 
     def get_image_ids(self, obj):
         return sorted(im.pk for im in obj.images.all())
+
+    def get_hides_image_ids(self, obj):
+        return sorted(im.pk for im in obj.hides_images.all())
 
 
 class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):

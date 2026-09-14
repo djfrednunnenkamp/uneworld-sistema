@@ -85,8 +85,46 @@ class RegraDoDiaTests(TestCase):
         v = _img(id=8, kind='video', order=0)
         self.assertEqual(self.ids([v, self.l2], [_promo([2], ends_on='2026-09-30')], 'video'), [8])
 
-    def test_promocao_VAZIA_nao_esconde_nada(self):
-        self.assertEqual(self.ids([self.fixa], [_promo([], ends_on='2026-09-30')]), [1])
+    def test_PAUSA_promocao_sem_anexos_que_esconde_so_uma(self):
+        """Tirar uma lâmina do ar por um tempo, sem pôr nada no lugar."""
+        l4 = _img(id=4, order=3)
+        pausa = _promo([], starts_on='2026-09-10', ends_on='2026-09-20', hides_laminas=False, hides_image_ids=[1])
+        self.assertEqual(self.ids([self.fixa, l4], [pausa]), [4])
+        self.assertEqual(self.ids([self.fixa, l4], [pausa], dia=date(2026, 9, 21)), [1, 4])
+
+    def test_esconder_so_as_escolhidas(self):
+        l4 = _img(id=4, order=3)
+        promo = _promo([2], ends_on='2026-09-30', hides_laminas=False, hides_image_ids=[4])
+        self.assertEqual(self.ids([self.fixa, self.l2, l4], [promo]), [1, 2])
+
+    def test_estar_em_promocao_ganha_de_ser_escondido(self):
+        esconde = _promo([], hides_laminas=True)
+        mostra = _promo([1], hides_laminas=False)
+        self.assertEqual(self.ids([self.fixa], [esconde, mostra]), [1])
+
+    # ── Vigência da fixa ─────────────────────────────────────────────────────
+    def test_vigencia_so_durante_um_EVENTO(self):
+        evento = _img(id=5, order=4, live_from=date(2026, 9, 10), live_until=date(2026, 9, 20))
+        self.assertEqual(self.ids([evento], [], dia=date(2026, 9, 9)), [])
+        self.assertEqual(self.ids([evento], [], dia=date(2026, 9, 20)), [5])
+        self.assertEqual(self.ids([evento], [], dia=date(2026, 9, 21)), [])
+
+    def test_vigencia_ATE_uma_data_e_depois_some(self):
+        ate = _img(id=5, order=4, live_until=date(2026, 9, 20))
+        self.assertEqual(self.ids([ate], [], dia=date(2020, 1, 1)), [5])
+        self.assertEqual(self.ids([ate], [], dia=date(2026, 9, 21)), [])
+
+    def test_vigencia_A_PARTIR_de_uma_data_e_fica(self):
+        desde = _img(id=5, order=4, live_from=date(2026, 9, 20))
+        self.assertEqual(self.ids([desde], [], dia=date(2026, 9, 19)), [])
+        self.assertEqual(self.ids([desde], [], dia=date(2030, 1, 1)), [5])
+
+    def test_promocao_e_depois_vira_fixa_sozinha(self):
+        l = _img(id=5, order=4, live_from=date(2026, 9, 21))
+        promo = _promo([5], starts_on='2026-09-10', ends_on='2026-09-20', hides_laminas=True)
+        anexos = [self.fixa, l]
+        self.assertEqual(self.ids(anexos, [promo], dia=date(2026, 9, 15)), [5])
+        self.assertEqual(self.ids(anexos, [promo], dia=date(2026, 9, 25)), [1, 5])
 
     def test_prazo_da_promocao(self):
         self.assertTrue(promocao_no_ar(_promo([1]), self.hoje), 'sem datas: no ar até alguém tirar')
@@ -139,7 +177,7 @@ class GaleriaDaOperadoraTests(TestCase):
         self.confere_com_a_regra()
 
     def test_promocao_no_ar_com_duas_laminas_esconde_a_fixa(self):
-        self._promo([self.l2, self.l3])
+        self._promo([self.l2, self.l3], hides_laminas=True)
         self.assertEqual(self._visiveis(), sorted([self.l2.id, self.l3.id]))
         self.confere_com_a_regra()
 
@@ -150,7 +188,7 @@ class GaleriaDaOperadoraTests(TestCase):
         self.confere_com_a_regra()
 
     def test_o_dia_do_fim_ainda_conta(self):
-        self._promo([self.l2], de=None, ate=0)
+        self._promo([self.l2], de=None, ate=0, hides_laminas=True)
         self.assertEqual(self._visiveis(), [self.l2.id])
 
     def test_promocao_que_so_soma(self):
@@ -159,14 +197,36 @@ class GaleriaDaOperadoraTests(TestCase):
         self.confere_com_a_regra()
 
     def test_mesma_lamina_em_duas_promocoes_no_ar_aparece_uma_vez(self):
-        self._promo([self.l2])
+        self._promo([self.l2], hides_laminas=True)
         self._promo([self.l2, self.l3], hides_laminas=False)
         self.assertEqual(self._visiveis(), sorted([self.l2.id, self.l3.id]))
         self.confere_com_a_regra()
 
-    def test_promocao_vazia_nao_esconde(self):
-        self._promo([])
-        self.assertEqual(self._visiveis(), [self.fixa.id])
+    def test_promocao_nova_nao_esconde_nada_por_padrao(self):
+        self._promo([self.l2])
+        self.assertEqual(self._visiveis(), sorted([self.fixa.id, self.l2.id]))
+        self.confere_com_a_regra()
+
+    def test_pausa_esconde_so_a_escolhida(self):
+        outra = self._anexo('o.jpg', order=3)
+        p = self._promo([])
+        p.hides_images.set([self.fixa])
+        self.assertEqual(self._visiveis(), [outra.id])
+        self.confere_com_a_regra()
+
+    def test_vigencia_da_fixa_na_galeria(self):
+        hoje = timezone.localdate()
+        evento = self._anexo('e.jpg', order=3)
+        evento.live_from, evento.live_until = hoje - timedelta(days=1), hoje + timedelta(days=1)
+        evento.save()
+        passou = self._anexo('p.jpg', order=4)
+        passou.live_until = hoje - timedelta(days=1)
+        passou.save()
+        futura = self._anexo('f.jpg', order=5)
+        futura.live_from = hoje + timedelta(days=1)
+        futura.save()
+        self.assertEqual(self._visiveis(), sorted([self.fixa.id, evento.id]))
+        self.confere_com_a_regra()
 
     def test_promocao_de_video_escondendo_laminas(self):
         video = self._anexo('v.mp4', order=5, kind='video', is_fixed=False)
@@ -178,7 +238,7 @@ class GaleriaDaOperadoraTests(TestCase):
         outro = Itinerary.objects.create(name='ZZ Outro', is_published=True, status='ativo',
                                          end_date=timezone.localdate() + timedelta(days=90))
         dele = self._anexo('d.jpg', order=0, itinerary=outro)
-        self._promo([self.l2])
+        self._promo([self.l2], hides_laminas=True)
         self.assertEqual(self._visiveis(), sorted([self.l2.id, dele.id]))
 
 
@@ -197,14 +257,14 @@ class ApiDaAgendaTests(TestCase):
         self.video = mk('video', 'v.mp4', 2)
         self.capa = mk('cover', 'c.jpg', 0)
 
-    def _put(self, promotions, fixed=None):
+    def _put(self, promotions, anexos=None):
         return self.client.put(f'/api/itineraries/{self.it.id}/promotions/agenda/',
-                               data={'promotions': promotions, 'fixed': fixed or {}}, content_type='application/json')
+                               data={'promotions': promotions, 'anexos': anexos or {}}, content_type='application/json')
 
     def test_cria_promocao_com_lamina_e_video_e_desliga_fixa(self):
         r = self._put([{'name': ' Black Friday ', 'starts_on': '2026-11-20', 'ends_on': '2026-11-30',
                         'hides_laminas': True, 'hides_videos': False, 'image_ids': [self.lamina2.id, self.video.id]}],
-                      fixed={str(self.lamina2.id): False})
+                      anexos={str(self.lamina2.id): {'is_fixed': False}})
         self.assertEqual(r.status_code, 200, r.content[:300])
         p = ItineraryPromotion.objects.get(itinerary=self.it)
         self.assertEqual((p.name, p.starts_on, p.ends_on), ('Black Friday', date(2026, 11, 20), date(2026, 11, 30)))
@@ -212,6 +272,17 @@ class ApiDaAgendaTests(TestCase):
         self.lamina2.refresh_from_db()
         self.assertFalse(self.lamina2.is_fixed)
         self.assertEqual(r.json()['promotions'][0]['image_ids'], sorted([self.lamina2.id, self.video.id]))
+
+    def test_grava_vigencia_e_esconder_escolhidos(self):
+        r = self._put([{'name': 'Pausa', 'starts_on': '2026-10-01', 'ends_on': '2026-10-05', 'image_ids': [],
+                        'hides_image_ids': [self.lamina.id]}],
+                      anexos={str(self.lamina2.id): {'is_fixed': True, 'live_from': '2026-10-01', 'live_until': '2026-10-31'}})
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        self.assertEqual(r.json()['promotions'][0]['hides_image_ids'], [self.lamina.id])
+        self.lamina2.refresh_from_db()
+        self.assertEqual((self.lamina2.live_from, self.lamina2.live_until), (date(2026, 10, 1), date(2026, 10, 31)))
+        r = self._put([], anexos={str(self.lamina2.id): {'is_fixed': True, 'live_from': '2026-10-31', 'live_until': '2026-10-01'}})
+        self.assertEqual(r.status_code, 400)
 
     def test_REUTILIZAR_a_mesma_lamina_em_duas_promocoes(self):
         r = self._put([{'name': 'BF', 'ends_on': '2026-11-30', 'image_ids': [self.lamina2.id]},
@@ -230,7 +301,7 @@ class ApiDaAgendaTests(TestCase):
     def test_TUDO_OU_NADA(self):
         r = self._put([{'name': 'ok', 'image_ids': [self.lamina.id]},
                        {'name': 'ruim', 'starts_on': '2026-10-20', 'ends_on': '2026-10-02', 'image_ids': [self.video.id]}],
-                      fixed={str(self.lamina.id): False})
+                      anexos={str(self.lamina.id): {'is_fixed': False}})
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.json()['index'], 1)
         self.assertFalse(ItineraryPromotion.objects.exists())
@@ -239,7 +310,7 @@ class ApiDaAgendaTests(TestCase):
 
     def test_so_anexos_entram(self):
         self.assertEqual(self._put([{'image_ids': [self.capa.id]}]).status_code, 400)
-        self.assertEqual(self._put([], fixed={str(self.capa.id): False}).status_code, 400)
+        self.assertEqual(self._put([], anexos={str(self.capa.id): {'is_fixed': False}}).status_code, 400)
 
     def test_quem_so_edita_videos(self):
         from users_api.models import UserPermissions
@@ -250,11 +321,13 @@ class ApiDaAgendaTests(TestCase):
         perms.save()
         self.client.force_login(u)
         self.assertEqual(self._put([{'image_ids': [self.lamina.id], 'hides_laminas': False}]).status_code, 403)
+        self.assertEqual(self._put([{'image_ids': [], 'hides_image_ids': [self.lamina.id]}]).status_code, 403,
+                         'pausar uma lâmina é mexer nas lâminas')
         self.assertEqual(self._put([{'image_ids': [self.video.id], 'hides_laminas': True}]).status_code, 403,
                          'esconder as lâminas fixas é mexer nas lâminas')
-        self.assertEqual(self._put([], fixed={str(self.lamina.id): False}).status_code, 403)
+        self.assertEqual(self._put([], anexos={str(self.lamina.id): {'is_fixed': False}}).status_code, 403)
         r = self._put([{'image_ids': [self.video.id], 'hides_laminas': False, 'hides_videos': True}],
-                      fixed={str(self.video.id): False})
+                      anexos={str(self.video.id): {'is_fixed': False}})
         self.assertEqual(r.status_code, 200, r.content[:300])
 
     def test_duplicar_o_roteiro_leva_as_promocoes(self):
@@ -289,3 +362,19 @@ class MigracaoDasPromocoesTests(TestCase):
         for img, fixo in ((fixa, True), (a, False), (b, False), (c, False)):
             img.refresh_from_db()
             self.assertEqual(img.is_fixed, fixo)
+
+
+class MigracaoDaPromocaoVaziaTests(TestCase):
+    def test_promocao_vazia_que_ja_existia_nao_passa_a_esconder(self):
+        from importlib import import_module
+        from django.apps import apps
+        mig = import_module('itineraries.migrations.0157_vigencia_e_esconder_escolhidos')
+        it = Itinerary.objects.create(name='ZZ Mig2')
+        img = ItineraryImage.objects.create(itinerary=it, kind='blocking', image=SimpleUploadedFile('a.jpg', b'x'))
+        vazia = ItineraryPromotion.objects.create(itinerary=it, hides_laminas=True, hides_videos=True)
+        cheia = ItineraryPromotion.objects.create(itinerary=it, hides_laminas=True)
+        cheia.images.set([img])
+        mig.promocao_vazia_nao_passa_a_esconder(apps, None)
+        vazia.refresh_from_db(); cheia.refresh_from_db()
+        self.assertEqual((vazia.hides_laminas, vazia.hides_videos), (False, False))
+        self.assertTrue(cheia.hides_laminas)

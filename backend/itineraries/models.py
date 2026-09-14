@@ -643,6 +643,13 @@ class ItineraryImage(models.Model):
     # `itineraries/laminaDoRoteiro.py`. `db_default`: servidor com código anterior
     # insere sem a coluna e o NOT NULL não derruba o upload.
     is_fixed = models.BooleanField('Fixa (no ar sempre)', default=True, db_default=True)
+    # VIGÊNCIA da fixa: de quando até quando ela fica no ar sozinha (pontas
+    # opcionais e inclusivas). Sem datas = sempre; só `live_from` = entra naquele
+    # dia e fica; só `live_until` = sai depois daquele dia; as duas = só naquele
+    # período (um evento). Fora da vigência ela não aparece — a não ser por uma
+    # promoção em que esteja.
+    live_from  = models.DateField('No ar a partir de', null=True, blank=True)
+    live_until = models.DateField('No ar até (inclusive)', null=True, blank=True)
     # LEGADO (até 14/09/2026 a promoção morava no próprio anexo, uma por anexo).
     # Migrados para `ItineraryPromotion` na 0156; nada mais lê nem grava. Ficam
     # até uma migração futura apagá-los — apagar agora quebraria a leitura de
@@ -778,8 +785,9 @@ class ItineraryPromotion(models.Model):
     anexo pode estar em várias promoções (reutilizar a lâmina da Black Friday no
     Natal). Enquanto a promoção está no ar (`starts_on`..`ends_on`, pontas
     opcionais e inclusivas; as duas vazias = no ar até alguém tirar), os anexos
-    dela aparecem e, se ela pedir, as FIXAS do tipo somem (`hides_laminas`,
-    `hides_videos`) — e voltam sozinhas quando ela termina.
+    dela aparecem e, se ela pedir, fixas somem — todas do tipo (`hides_laminas`,
+    `hides_videos`) ou só as escolhidas (`hides_images`) — e voltam sozinhas
+    quando ela termina.
 
     A regra do dia mora em `itineraries/laminaDoRoteiro.py` (espelho no front:
     `utils/laminaQueVale.js`)."""
@@ -787,10 +795,15 @@ class ItineraryPromotion(models.Model):
     name          = models.CharField('Nome', max_length=60, blank=True, default='')
     starts_on     = models.DateField('Começa em', null=True, blank=True)
     ends_on       = models.DateField('Termina em (inclusive)', null=True, blank=True)
-    hides_laminas = models.BooleanField('Esconde as lâminas fixas', default=True, db_default=True)
+    hides_laminas = models.BooleanField('Esconde as lâminas fixas', default=False, db_default=False)
     hides_videos  = models.BooleanField('Esconde os vídeos fixos', default=False, db_default=False)
     images        = models.ManyToManyField(ItineraryImage, blank=True, related_name='promotions',
                                            verbose_name='Lâminas e vídeos')
+    # Esconder SÓ ESTES anexos enquanto a promoção está no ar (além de, ou em vez
+    # de, "todas as fixas" do tipo). Promoção sem `images` que só esconde é uma
+    # PAUSA: tira uma lâmina do ar por um tempo.
+    hides_images  = models.ManyToManyField(ItineraryImage, blank=True, related_name='hidden_by_promotions',
+                                           verbose_name='Esconde estes anexos')
     order         = models.PositiveIntegerField(default=0)
     created_at    = models.DateTimeField(auto_now_add=True)
     updated_at    = models.DateTimeField(auto_now=True)

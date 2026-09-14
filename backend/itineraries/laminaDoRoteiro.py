@@ -1,29 +1,34 @@
 """O QUE ESTÁ NO AR — lâminas e vídeos dos Anexos do roteiro.
 
-Duas peças, independentes uma da outra (é o que deixa a agenda modular):
+Peças independentes, que se combinam (é o que deixa a agenda modular):
 
-    FIXA (`ItineraryImage.is_fixed`) — o anexo fica no ar sempre. Desligada, ele
-        fica GUARDADO e só aparece pelas promoções.
+    FIXA + VIGÊNCIA (`ItineraryImage.is_fixed`, `live_from`, `live_until`) — o
+        anexo fica no ar sozinho dentro da vigência (pontas opcionais e
+        inclusivas; sem datas = sempre). `is_fixed` desligado = GUARDADO: só
+        aparece pelas promoções.
     PROMOÇÃO (`ItineraryPromotion`) — nome, `starts_on`..`ends_on` (pontas
-        opcionais e inclusivas; as duas vazias = no ar até alguém tirar), os
-        anexos dela (vários, e o mesmo anexo pode estar em várias promoções) e o
-        que ela esconde enquanto está no ar: `hides_laminas`, `hides_videos`.
+        opcionais; as duas vazias = até alguém tirar), os anexos dela (vários; o
+        mesmo anexo pode estar em várias promoções) e o que ela esconde enquanto
+        está no ar: todas as fixas de um tipo (`hides_laminas`, `hides_videos`)
+        e/ou só as escolhidas (`hides_images`).
 
 A regra de um dia, para cada tipo (lâmina ou vídeo):
 
     no ar = os desse tipo que estão em alguma promoção no ar
-          + os FIXOS desse tipo — a menos que alguma promoção no ar (com anexos)
-            peça para escondê-los.
+          + os fixos NA VIGÊNCIA desse tipo que nenhuma promoção no ar esconde.
 
-Exemplos que a regra cobre sem caso especial:
-  · promoção com duas lâminas escondendo as fixas → a fixa some e volta no fim;
-  · promoção que só SOMA → esconder desligado;
-  · reutilizar a lâmina da Black Friday no Natal → ela está nas duas;
-  · lâmina que depois vira fixa → liga `is_fixed`;
-  · promoção de vídeo que esconde as lâminas fixas → pode.
+Estar numa promoção no ar ganha de ser escondido por outra.
 
-Não há "primeira da lista por segurança": se tudo está guardado e nada está
-em promoção, não há cartaz — foi o que a pessoa escolheu, e a tela avisa.
+Receitas que a regra cobre sem caso especial:
+  · só durante um evento          → vigência de X a Y (ou promoção sem esconder);
+  · no ar e depois some           → vigência até Y;
+  · entra numa data e fica        → vigência a partir de X;
+  · troca temporária              → promoção + esconder todas as fixas;
+  · pausar uma lâmina por um tempo→ promoção sem anexos escondendo só ela;
+  · campanha que volta            → a mesma lâmina em outra promoção;
+  · promoção que depois vira fixa → promoção + vigência a partir do dia seguinte.
+
+Tudo fora do ar num dia = sem cartaz; a tela avisa, mas vale a escolha.
 
 A regra mora aqui, num lugar só, porque a galeria da operadora e a tela do
 roteiro precisam responder a mesma coisa. O espelho no front é
@@ -68,9 +73,25 @@ def ids_da_promocao(promo):
     return {i.pk for i in promo.images.all()}
 
 
+def ids_escondidos_pela_promocao(promo):
+    "Os anexos que a promoção esconde um a um (`hides_image_ids` / `hides_images`)."
+    if isinstance(promo, dict):
+        return set(promo.get('hides_image_ids') or [])
+    return {i.pk for i in promo.hides_images.all()}
+
+
 def eh_fixo(anexo):
     valor = _campo(anexo, 'is_fixed')
     return True if valor is None else bool(valor)
+
+
+def fixo_no_dia(anexo, hoje=None):
+    "Fixo e dentro da própria vigência (`live_from`..`live_until`)?"
+    if not eh_fixo(anexo):
+        return False
+    hoje = hoje or timezone.localdate()
+    inicio, fim = _dia(_campo(anexo, 'live_from')), _dia(_campo(anexo, 'live_until'))
+    return (inicio is None or inicio <= hoje) and (fim is None or fim >= hoje)
 
 
 def _ordem(a):
@@ -80,11 +101,13 @@ def _ordem(a):
 def no_ar(anexos, promocoes=(), kind='blocking', hoje=None):
     "Os anexos do tipo `kind` no ar no dia, na ordem da lista."
     hoje = hoje or timezone.localdate()
-    ativas = [p for p in (promocoes or []) if promocao_no_ar(p, hoje) and ids_da_promocao(p)]
+    ativas = [p for p in (promocoes or []) if promocao_no_ar(p, hoje)]
     em_promocao = set().union(*(ids_da_promocao(p) for p in ativas)) if ativas else set()
-    esconde_fixos = any(bool(_campo(p, ESCONDE[kind])) for p in ativas) if kind in ESCONDE else False
+    escondidos = set().union(*(ids_escondidos_pela_promocao(p) for p in ativas)) if ativas else set()
+    esconde_todos = kind in ESCONDE and any(bool(_campo(p, ESCONDE[kind])) for p in ativas)
     lista = sorted((a for a in (anexos or []) if (_campo(a, 'kind') or kind) == kind), key=_ordem)
-    return [a for a in lista if _campo(a, 'id') in em_promocao or (eh_fixo(a) and not esconde_fixos)]
+    return [a for a in lista if _campo(a, 'id') in em_promocao
+            or (fixo_no_dia(a, hoje) and not esconde_todos and _campo(a, 'id') not in escondidos)]
 
 
 def lamina_que_vale(laminas, promocoes=(), hoje=None):
@@ -96,5 +119,5 @@ def lamina_que_vale(laminas, promocoes=(), hoje=None):
 def ids_no_ar(itinerary, kind='blocking', hoje=None):
     "Atalho para um roteiro do banco."
     anexos = list(itinerary.images.filter(kind__in=('blocking', 'video'), day__isnull=True, map_point__isnull=True))
-    promocoes = list(itinerary.promotions.prefetch_related('images'))
+    promocoes = list(itinerary.promotions.prefetch_related('images', 'hides_images'))
     return [a.id for a in no_ar(anexos, promocoes, kind, hoje)]
