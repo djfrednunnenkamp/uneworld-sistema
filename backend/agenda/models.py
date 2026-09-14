@@ -91,6 +91,18 @@ class CalendarPreference(models.Model):
     # Nº de colunas da grade da Galeria escolhido pelo usuário. 0 = automático
     # (responsivo, padrão); 1..N = quantidade fixa de colunas.
     gallery_columns      = models.PositiveSmallIntegerField('Colunas da galeria', default=0)
+    # Com que APARÊNCIA os mapas abrem para este usuário (mapa do roteiro, prévia
+    # do lugar, mapa do log). É preferência de olho, e de PESSOA: quem gosta de
+    # ver o relevo de verdade abre no satélite, quem quer ler nomes de rua abre
+    # no claro. O padrão é o satélite porque é o que mais informa sobre o lugar
+    # sem ninguém precisar configurar nada. As chaves são as mesmas do front
+    # (`utils/mapTiles.js`) e as mesmas que já viviam no navegador — quem já
+    # tinha escolhido não perde a escolha.
+    MAP_STYLE_CHOICES = [('claro', 'Claro'), ('colorido', 'Colorido'),
+                         ('satelite', 'Satélite'), ('ruas', 'Ruas'),
+                         ('ilustrado', 'Ilustrado')]
+    map_style            = models.CharField('Aparência dos mapas', max_length=12,
+                                            choices=MAP_STYLE_CHOICES, default='satelite')
     # Cores das abas dos Vouchers, por status: {"geral":"#RRGGBB","em_edicao":..,
     # "publicado":..,"finalizado":..}. Chave ausente/vazia = cor padrão do tema.
     voucher_tab_colors   = models.JSONField('Cores das abas dos vouchers', default=dict, blank=True)
