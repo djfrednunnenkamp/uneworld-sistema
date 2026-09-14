@@ -198,6 +198,56 @@ def _group_divisor(item, cfg, base_pax, dep_pax):
     return D(base_pax) or Decimal('1')
 
 
+def _valor_opcional_item(item, base_pax, base_cur):
+    """Valor POR PESSOA de um custo preso a um opcional (`optional_id`).
+
+    Porta `computeItemBase` (frontend/src/utils/itineraryPricing.js) para o
+    servidor, SEM fator de gratuidade de propósito: opcional é vendido à
+    parte, quem compra o pacote não paga por ele — quem leva paga o seu (ver
+    opcionaisDoRoteiro.js). É por isso que este item nunca entra em `compute()`
+    (ver `_entra` acima) e por isso a conta aqui é mais simples que a de lá."""
+    unit = D(item.unit_value)
+    qty = D(item.quantity) or Decimal('1')
+    mult = D(item.nights or 1) if item.basis in ('per_person_night', 'per_room_night') else Decimal('1')
+    supplier = unit * qty * mult
+    tax_val = D(item.tax_value)
+    tax = tax_val if item.tax_kind == 'fixed' else supplier * tax_val / Decimal('100')
+    total = supplier + tax
+    cur = item.currency or base_cur
+    if cur != base_cur:
+        total *= D(item.exchange_rate) or Decimal('1')
+    bp = D(base_pax)
+    if item.cost_type == 'group':
+        if item.rateio_rule == 'none':
+            # 'Sem divisão': o valor lançado já é por pessoa.
+            return total
+        div = D(item.rateio_qty) if item.rateio_rule == 'custom' else bp
+        return total / div if div > 0 else ZERO
+    if item.basis == 'block_total':
+        return total / bp if bp > 0 else total
+    return total
+
+
+def optional_values(itinerary):
+    """{optional_id: valor por pessoa} e {optional_id: rótulo}, somando os
+    custos de cada opcional (aba Valores › Opcionais). Um opcional pode ter
+    mais de um custo lançado (o passeio e o traslado até ele) — o valor por
+    pessoa é a soma deles. Fonte para o payload do roteiro publicado (a
+    vitrine casa pelo mesmo id com o `<li data-id>` de `info_optionals`)."""
+    cfg = getattr(itinerary, 'pricing', None)
+    base_pax = getattr(cfg, 'base_pax', None) or 15
+    base_cur = itinerary.base_currency or 'USD'
+    valores, labels = {}, {}
+    for item in itinerary.cost_items.all():
+        oid = (item.optional_id or '').strip()
+        if not oid:
+            continue
+        valores[oid] = valores.get(oid, ZERO) + _valor_opcional_item(item, base_pax, base_cur)
+        if not labels.get(oid) and (item.optional_label or '').strip():
+            labels[oid] = item.optional_label.strip()
+    return valores, labels
+
+
 def compute(itinerary, pax=None):
     """Cálculo consolidado. `pax` sobrescreve a quantidade-base (simulação)."""
     from .models import ItineraryPricingConfig
