@@ -1,30 +1,29 @@
 """O QUE ESTÁ NO AR — lâminas e vídeos dos Anexos do roteiro.
 
-Cada anexo (lâmina `kind='blocking'` ou vídeo `kind='video'`) é NORMAL ou está
-numa PROMOÇÃO. Promoção é a JANELA `promo_from`..`promo_until` (as duas pontas
-opcionais e inclusivas) mais duas escolhas:
+Duas peças, independentes uma da outra (é o que deixa a agenda modular):
 
-    promo_hides_laminas → enquanto ela está no ar, as lâminas NORMAIS somem;
-    promo_hides_videos  → idem para os vídeos normais.
-
-Anexos com a mesma janela, o mesmo `promo_label` e as mesmas escolhas formam
-UMA promoção no pop-up "Agenda" do card Anexos.
+    FIXA (`ItineraryImage.is_fixed`) — o anexo fica no ar sempre. Desligada, ele
+        fica GUARDADO e só aparece pelas promoções.
+    PROMOÇÃO (`ItineraryPromotion`) — nome, `starts_on`..`ends_on` (pontas
+        opcionais e inclusivas; as duas vazias = no ar até alguém tirar), os
+        anexos dela (vários, e o mesmo anexo pode estar em várias promoções) e o
+        que ela esconde enquanto está no ar: `hides_laminas`, `hides_videos`.
 
 A regra de um dia, para cada tipo (lâmina ou vídeo):
 
-    no ar = os desse tipo em promoção no prazo
-          + os NORMAIS desse tipo — a menos que alguma promoção no prazo
-            (de qualquer tipo) peça para escondê-los.
+    no ar = os desse tipo que estão em alguma promoção no ar
+          + os FIXOS desse tipo — a menos que alguma promoção no ar (com anexos)
+            peça para escondê-los.
 
-O caso do Fred: "promoção com duas lâminas; a lâmina normal some; quando a
-promoção termina, ela volta" — promoção com as duas lâminas e esconder lâminas
-ligado. Promoção que só SOMA (aparece junto das normais) é a mesma coisa com o
-esconder desligado.
+Exemplos que a regra cobre sem caso especial:
+  · promoção com duas lâminas escondendo as fixas → a fixa some e volta no fim;
+  · promoção que só SOMA → esconder desligado;
+  · reutilizar a lâmina da Black Friday no Natal → ela está nas duas;
+  · lâmina que depois vira fixa → liga `is_fixed`;
+  · promoção de vídeo que esconde as lâminas fixas → pode.
 
-Sem nada no ar, sem promoção escondendo e sem nenhum normal (todos os anexos
-têm janela e nenhuma vale hoje), fica o primeiro da lista — a agência nunca fica
-sem cartaz por descuido. Se uma promoção esconde as normais de propósito, vale
-o que ela manda, mesmo que não sobre nada.
+Não há "primeira da lista por segurança": se tudo está guardado e nada está
+em promoção, não há cartaz — foi o que a pessoa escolheu, e a tela avisa.
 
 A regra mora aqui, num lugar só, porque a galeria da operadora e a tela do
 roteiro precisam responder a mesma coisa. O espelho no front é
@@ -32,6 +31,8 @@ roteiro precisam responder a mesma coisa. O espelho no front é
 (`GalleryImageViewSet._operadora_restrict`).
 """
 from django.utils import timezone
+
+ESCONDE = {'blocking': 'hides_laminas', 'video': 'hides_videos'}
 
 
 def _dia(valor):
@@ -49,87 +50,51 @@ def _dia(valor):
     return valor
 
 
-def _campo(lamina, nome):
-    return lamina.get(nome) if isinstance(lamina, dict) else getattr(lamina, nome, None)
+def _campo(obj, nome):
+    return obj.get(nome) if isinstance(obj, dict) else getattr(obj, nome, None)
 
 
-def janela_da_promocao(lamina):
-    "(início, fim) da promoção — cada ponta pode ser None (sem limite daquele lado)."
-    return _dia(_campo(lamina, 'promo_from')), _dia(_campo(lamina, 'promo_until'))
-
-
-def tem_promocao(lamina):
-    "A lâmina foi marcada como promocional (tem pelo menos uma ponta)?"
-    inicio, fim = janela_da_promocao(lamina)
-    return inicio is not None or fim is not None
-
-
-def promocao_no_prazo(lamina, hoje=None):
-    "Hoje está DENTRO da janela? (os dois dias das pontas contam)"
-    inicio, fim = janela_da_promocao(lamina)
-    if inicio is None and fim is None:
-        return False
+def promocao_no_ar(promo, hoje=None):
+    "O dia está dentro da promoção? (pontas inclusivas; ponta vazia = sem limite)"
     hoje = hoje or timezone.localdate()
-    if inicio is not None and hoje < inicio:
-        return False
-    if fim is not None and hoje > fim:
-        return False
-    return True
+    inicio, fim = _dia(_campo(promo, 'starts_on')), _dia(_campo(promo, 'ends_on'))
+    return (inicio is None or inicio <= hoje) and (fim is None or fim >= hoje)
 
 
-def _ordem(lamina):
-    return _campo(lamina, 'order') or 0
+def ids_da_promocao(promo):
+    "Os anexos da promoção — de um dict serializado (`image_ids`) ou do model."
+    if isinstance(promo, dict):
+        return set(promo.get('image_ids') or [])
+    return {i.pk for i in promo.images.all()}
 
 
-def _id(lamina):
-    return _campo(lamina, 'id') or 0
+def eh_fixo(anexo):
+    valor = _campo(anexo, 'is_fixed')
+    return True if valor is None else bool(valor)
 
 
-ESCONDE = {'blocking': 'promo_hides_laminas', 'video': 'promo_hides_videos'}
+def _ordem(a):
+    return (_campo(a, 'order') or 0, _campo(a, 'id') or 0)
 
 
-def esconde_normais(anexos, kind, hoje=None):
-    "Alguma promoção no prazo (de qualquer tipo) esconde os normais deste tipo?"
+def no_ar(anexos, promocoes=(), kind='blocking', hoje=None):
+    "Os anexos do tipo `kind` no ar no dia, na ordem da lista."
     hoje = hoje or timezone.localdate()
-    campo = ESCONDE.get(kind)
-    if not campo:
-        return False
-
-    def pede(a):
-        valor = _campo(a, campo)
-        # Foto publicada antiga (dict sem o campo): vale a regra de antes — a
-        # promoção esconde os normais do PRÓPRIO tipo.
-        return (_campo(a, 'kind') or kind) == kind if valor is None else bool(valor)
-    return any(promocao_no_prazo(a, hoje) and pede(a) for a in (anexos or []))
+    ativas = [p for p in (promocoes or []) if promocao_no_ar(p, hoje) and ids_da_promocao(p)]
+    em_promocao = set().union(*(ids_da_promocao(p) for p in ativas)) if ativas else set()
+    esconde_fixos = any(bool(_campo(p, ESCONDE[kind])) for p in ativas) if kind in ESCONDE else False
+    lista = sorted((a for a in (anexos or []) if (_campo(a, 'kind') or kind) == kind), key=_ordem)
+    return [a for a in lista if _campo(a, 'id') in em_promocao or (eh_fixo(a) and not esconde_fixos)]
 
 
-def no_ar(anexos, kind='blocking', hoje=None):
-    """Os anexos do tipo `kind` no ar no dia, na ordem da lista — [] se nenhum.
-
-    `anexos` pode trazer os dois tipos (é o que permite uma promoção de vídeo
-    esconder as lâminas normais); os de outro tipo só contam para isso."""
-    hoje = hoje or timezone.localdate()
-    todos = [a for a in (anexos or [])]
-    lista = sorted((a for a in todos if (_campo(a, 'kind') or kind) == kind), key=lambda a: (_ordem(a), _id(a)))
-    if not lista:
-        return []
-    em_promocao = [a for a in lista if promocao_no_prazo(a, hoje)]
-    normais = [a for a in lista if not tem_promocao(a)]
-    escondidas = esconde_normais(todos, kind, hoje)
-    no_ar_hoje = em_promocao + ([] if escondidas else normais)
-    if not no_ar_hoje and not escondidas and not normais:
-        return lista[:1]
-    return sorted(no_ar_hoje, key=lambda a: (_ordem(a), _id(a)))
-
-
-def lamina_que_vale(laminas, hoje=None):
-    """A PRIMEIRA lâmina no ar — ou None se o roteiro não tem nenhuma.
-    (Resumo de uma linha; o que a agência vê é a lista inteira de `no_ar`.)"""
-    lista = no_ar(laminas, 'blocking', hoje)
+def lamina_que_vale(laminas, promocoes=(), hoje=None):
+    """A PRIMEIRA lâmina no ar — ou None. (O que a agência vê é a lista de `no_ar`.)"""
+    lista = no_ar(laminas, promocoes, 'blocking', hoje)
     return lista[0] if lista else None
 
 
 def ids_no_ar(itinerary, kind='blocking', hoje=None):
     "Atalho para um roteiro do banco."
-    anexos = list(itinerary.images.filter(kind__in=('blocking', 'video'), day__isnull=True))
-    return [a.id for a in no_ar(anexos, kind, hoje)]
+    anexos = list(itinerary.images.filter(kind__in=('blocking', 'video'), day__isnull=True, map_point__isnull=True))
+    promocoes = list(itinerary.promotions.prefetch_related('images'))
+    return [a.id for a in no_ar(anexos, promocoes, kind, hoje)]

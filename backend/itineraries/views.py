@@ -25,7 +25,7 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
                      ItineraryInventoryBlock, ItineraryCostPayment, ItineraryMapPoint)
 from .serializers import (ItinerarySerializer, ItineraryListSerializer,
-                          ItineraryImageSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
+                          ItineraryImageSerializer, ItineraryPromotionSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
                           ItineraryHotelSerializer, ItineraryBoatSerializer, ItineraryBusSerializer,
                           ItineraryTerrestreDepartureSerializer, ItineraryTerrestreLegSerializer,
@@ -1020,6 +1020,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         'cities__state__country__continent', 'countries__continent', 'airports', 'inclusions',
         'special_dates', 'continents',
         'days__city', 'days__images', 'images', 'shared_agencies', 'map_points__photos',
+        'promotions__images',
     )
     pagination_class = StandardResultsPagination
     filter_backends  = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
@@ -1288,14 +1289,24 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 day_map[old] = d
 
             # Imagens (galeria/capa/lâminas + imagens de dia) — copiando os arquivos
+            img_map = {}
             for img in list(ItineraryImage.objects.filter(Q(itinerary=orig) | Q(day_id__in=old_day_ids)).distinct()):
                 fname, data = grab(img.image)
                 new_day = day_map.get(img.day_id) if img.day_id else None
+                old_img = img.pk
                 img.pk = None; img.id = None; img._state.adding = True
                 img.itinerary = copy; img.day = new_day
                 if data is not None:
                     img.image.save(fname, ContentFile(data), save=False)
                 img.save()
+                img_map[old_img] = img.pk
+
+            # Promoções da agenda dos anexos, apontando para as cópias das imagens.
+            for promo in list(orig.promotions.prefetch_related('images')):
+                ids = [img_map[i.pk] for i in promo.images.all() if i.pk in img_map]
+                promo.pk = None; promo.id = None; promo._state.adding = True; promo.itinerary = copy
+                promo.save()
+                promo.images.set(ids)
 
             # Linhas de acomodação (preços) — remapear as partidas
             for al in list(orig.accommodation_lines.all()):
@@ -1402,7 +1413,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # lâminas / só vídeos). O limite de kind é aplicado dentro de cada ação
         # (`_kinds_restritos`).
         if self.action in ('upload_image', 'delete_image', 'reorder_images',
-                           'set_image_kind', 'update_image_meta', 'images_agenda'):
+                           'set_image_kind', 'update_image_meta', 'promotions_agenda'):
             return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit', 'roteiros_videos_edit')()]
         if self.action in ('update', 'partial_update', 'restore', 'purge', 'reorder', 'draft',
                            'pricing_config', 'set_pending',
@@ -2018,74 +2029,126 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         except ValueError as e:
             key = str(e)
             msg = {'city': 'Cidade inválida.', 'country': 'País inválido.',
-                   'continent': 'Continente inválido.',
-                   'promo_from': 'Data de início da promoção inválida.',
-                   'promo_until': 'Data do fim da promoção inválida (não pode ser antes do início).'}.get(key, 'Valor inválido.')
+                   'continent': 'Continente inválido.'}.get(key, 'Valor inválido.')
             return Response({key: [msg]}, status=status.HTTP_400_BAD_REQUEST)
         if fields:
             img.save(update_fields=list(fields))
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_200_OK)
 
-    @action(detail=True, methods=['post'], url_path='images/agenda')
-    def images_agenda(self, request, pk=None):
-        """POST /api/itineraries/{id}/images/agenda/
-        body: {"items": [{id, promo_from, promo_until, promo_label, promo_hides_laminas, promo_hides_videos}]}.
+    @action(detail=True, methods=['put'], url_path='promotions/agenda')
+    def promotions_agenda(self, request, pk=None):
+        """PUT /api/itineraries/{id}/promotions/agenda/
+        body: {"promotions": [{id?, name, starts_on, ends_on, hides_laminas, hides_videos, image_ids}],
+               "fixed": {"<image_id>": true|false}}
 
-        Grava a AGENDA do card Anexos de uma vez: a janela de cada lâmina/vídeo
-        (as duas datas null = grupo Sempre). Tudo ou nada — agenda gravada pela
-        metade poria no ar uma campanha sem as peças dela. Só lâminas e vídeos dos
-        anexos; quem tem permissão restrita só mexe no kind liberado."""
+        Grava a AGENDA do card Anexos inteira, de uma vez e tudo ou nada: a lista
+        de promoções substitui a atual (sem `id` = nova; ausente = apagada) e
+        `fixed` liga/desliga a chave FIXA dos anexos citados. Quem tem permissão
+        restrita (só lâminas / só vídeos) só pode tocar no que é do seu tipo —
+        inclusive promoção que esconde o outro tipo."""
         from datetime import date
+        from .models import ItineraryPromotion
         itinerary = self.get_object()
-        itens = request.data.get('items')
-        if not isinstance(itens, list) or not itens:
-            return Response({'detail': 'Nada para gravar.'}, status=status.HTTP_400_BAD_REQUEST)
-        por_id = {im.id: im for im in itinerary.images.filter(day__isnull=True, map_point__isnull=True,
+        dados_promos = request.data.get('promotions')
+        dados_fixos = request.data.get('fixed') or {}
+        if not isinstance(dados_promos, list) or not isinstance(dados_fixos, dict):
+            return Response({'detail': 'Formato inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        anexos = {im.id: im for im in itinerary.images.filter(day__isnull=True, map_point__isnull=True,
                                                                kind__in=('blocking', 'video'))}
+        atuais = {p.id: p for p in itinerary.promotions.prefetch_related('images')}
 
-        def _data(v, campo, item_id):
+        def erro(msg, **extra):
+            return Response({'detail': msg, **extra}, status=status.HTTP_400_BAD_REQUEST)
+
+        def data(v):
             if v in (None, '', 'null'):
                 return None
-            try:
-                return date.fromisoformat(str(v)[:10])
-            except ValueError:
-                raise ValueError(f'{campo}:{item_id}')
+            return date.fromisoformat(str(v)[:10])
 
-        mudancas = []
-        try:
-            for it in itens:
-                img = por_id.get(it.get('id') if isinstance(it, dict) else None)
-                if img is None:
-                    return Response({'detail': 'Anexo não encontrado neste roteiro.'}, status=status.HTTP_400_BAD_REQUEST)
-                if self._fora_do_permitido(img.kind):
-                    return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
-                de, ate = _data(it.get('promo_from'), 'promo_from', img.id), _data(it.get('promo_until'), 'promo_until', img.id)
-                if de and ate and ate < de:
-                    raise ValueError(f'promo_until:{img.id}')
-                # Normal (sem janela) não guarda nome nem escolhas: volta aos padrões.
-                promo = de is not None or ate is not None
-                extra = {
-                    'promo_label': str(it.get('promo_label') or '')[:60].strip() if promo else '',
-                    'promo_hides_laminas': bool(it.get('promo_hides_laminas', True)) if promo else True,
-                    'promo_hides_videos': bool(it.get('promo_hides_videos', False)) if promo else False,
-                }
-                mudancas.append((img, de, ate, extra))
-        except ValueError as e:
-            campo, item_id = str(e).split(':')
-            msg = 'O fim do período não pode ser antes do início.' if campo == 'promo_until' else 'Data inválida.'
-            return Response({'detail': msg, 'field': campo, 'id': int(item_id)}, status=status.HTTP_400_BAD_REQUEST)
+        novas = []
+        for i, d in enumerate(dados_promos):
+            if not isinstance(d, dict):
+                return erro('Promoção inválida.', index=i)
+            pid = d.get('id')
+            if pid is not None and pid not in atuais:
+                return erro('Promoção não encontrada neste roteiro.', index=i)
+            try:
+                de, ate = data(d.get('starts_on')), data(d.get('ends_on'))
+            except ValueError:
+                return erro('Data inválida.', index=i)
+            if de and ate and ate < de:
+                return erro('O fim da promoção não pode ser antes do início.', index=i)
+            ids = []
+            for x in (d.get('image_ids') or []):
+                if x not in anexos:
+                    return erro('Anexo não encontrado neste roteiro.', index=i)
+                if x not in ids:
+                    ids.append(x)
+            novas.append({'id': pid, 'name': str(d.get('name') or '').strip()[:60], 'starts_on': de, 'ends_on': ate,
+                          'hides_laminas': bool(d.get('hides_laminas', True)), 'hides_videos': bool(d.get('hides_videos', False)),
+                          'image_ids': ids, 'order': i})
+        fixos = {}
+        for chave, valor in dados_fixos.items():
+            try:
+                iid = int(chave)
+            except (TypeError, ValueError):
+                return erro('Anexo inválido.')
+            if iid not in anexos:
+                return erro('Anexo não encontrado neste roteiro.')
+            fixos[iid] = bool(valor)
+
+        # Permissão restrita: o que cada mudança TOCA, em tipos de anexo.
+        permitidos = self._kinds_restritos()
+        if permitidos is not None:
+            tocados = set()
+            kinds = lambda ids: {anexos[x].kind for x in ids if x in anexos}   # noqa: E731
+            escondidos = lambda p: ({'blocking'} if p['hides_laminas'] else set()) | ({'video'} if p['hides_videos'] else set())  # noqa: E731
+            vistas = set()
+            for n in novas:
+                if n['id'] is None:
+                    tocados |= kinds(n['image_ids']) | escondidos(n)
+                    continue
+                vistas.add(n['id'])
+                velha = atuais[n['id']]
+                v = {'name': velha.name, 'starts_on': velha.starts_on, 'ends_on': velha.ends_on,
+                     'hides_laminas': velha.hides_laminas, 'hides_videos': velha.hides_videos,
+                     'image_ids': [im.pk for im in velha.images.all()]}
+                tocados |= kinds(set(v['image_ids']) ^ set(n['image_ids']))
+                if (v['name'], v['starts_on'], v['ends_on']) != (n['name'], n['starts_on'], n['ends_on']):
+                    tocados |= kinds(set(v['image_ids']) | set(n['image_ids'])) | escondidos(v) | escondidos(n)
+                if v['hides_laminas'] != n['hides_laminas']:
+                    tocados.add('blocking')
+                if v['hides_videos'] != n['hides_videos']:
+                    tocados.add('video')
+            for pid, velha in atuais.items():
+                if pid not in vistas:
+                    tocados |= kinds([im.pk for im in velha.images.all()])
+                    tocados |= ({'blocking'} if velha.hides_laminas else set()) | ({'video'} if velha.hides_videos else set())
+            tocados |= {anexos[iid].kind for iid, v in fixos.items() if anexos[iid].is_fixed != v}
+            if tocados - permitidos:
+                return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
 
         with transaction.atomic():
-            for img, de, ate, extra in mudancas:
-                img.promo_from, img.promo_until = de, ate
-                for campo, valor in extra.items():
-                    setattr(img, campo, valor)
-                img.save(update_fields=['promo_from', 'promo_until', *extra])
-        _audit(request, 'update', itinerary,
-               changes={'Agenda dos anexos': {'antes': '—', 'depois': f'{len(mudancas)} anexo(s) com período atualizado'}})
-        out = ItineraryImageSerializer([m[0] for m in mudancas], many=True, context=self.get_serializer_context())
-        return Response(out.data, status=status.HTTP_200_OK)
+            mantidas = {n['id'] for n in novas if n['id'] is not None}
+            itinerary.promotions.exclude(id__in=mantidas).delete()
+            for n in novas:
+                promo = atuais[n['id']] if n['id'] is not None else ItineraryPromotion(itinerary=itinerary)
+                for campo in ('name', 'starts_on', 'ends_on', 'hides_laminas', 'hides_videos', 'order'):
+                    setattr(promo, campo, n[campo])
+                promo.save()
+                promo.images.set(n['image_ids'])
+            for iid, valor in fixos.items():
+                if anexos[iid].is_fixed != valor:
+                    anexos[iid].is_fixed = valor
+                    anexos[iid].save(update_fields=['is_fixed'])
+        _audit(request, 'update', itinerary, changes={'Agenda dos anexos': {
+            'antes': f'{len(atuais)} promoção(ões)', 'depois': f'{len(novas)} promoção(ões); {len(fixos)} anexo(s) conferidos'}})
+        promos = itinerary.promotions.prefetch_related('images')
+        return Response({
+            'promotions': ItineraryPromotionSerializer(promos, many=True).data,
+            'images': [{'id': im.id, 'is_fixed': im.is_fixed} for im in itinerary.images.filter(id__in=list(anexos))],
+        }, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], url_path='images/reorder')
     def reorder_images(self, request, pk=None):
@@ -2523,27 +2586,6 @@ def _apply_image_meta(img, data):
     if 'caption' in data:
         img.caption = (data.get('caption') or '')[:300]
         fields.add('caption')
-    # LÂMINA PROMOCIONAL: até que dia ela substitui a padrão. Vazio/None tira a
-    # promoção (a padrão volta na hora). Data inválida é recusada em vez de
-    # virar "sem promoção" em silêncio — a lâmina ficaria fora do ar sem motivo.
-    for campo in ('promo_from', 'promo_until'):
-        if campo not in data:
-            continue
-        valor = data.get(campo)
-        if valor in (None, '', 'null'):
-            setattr(img, campo, None)
-        else:
-            from datetime import date
-            try:
-                setattr(img, campo, date.fromisoformat(str(valor)[:10]))
-            except ValueError:
-                raise ValueError(campo)
-        fields.add(campo)
-    # Janela ao contrário não é promoção nenhuma: a lâmina nunca entraria no ar,
-    # e ninguém entenderia por quê.
-    if img.promo_from and img.promo_until and img.promo_until < img.promo_from:
-        raise ValueError('promo_until')
-
     # Geo: resolve na ordem cidade → país → continente. A primeira preenchida vence
     # e deriva as demais; as seguintes só se aplicam quando a mais específica está
     # ausente (por isso o país manual funciona mesmo com `city: null` no payload).
@@ -2702,12 +2744,12 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
         roteiros públicos (como no site) e ainda ABERTOS (que não terminaram).
         Roteiros que já passaram não mostram mais lâminas.
 
-        No ar é a regra de `laminaDoRoteiro.no_ar` (a agenda do card Anexos):
-        lâminas em promoção no prazo + as normais, a menos que alguma promoção no
-        prazo (de lâmina OU de vídeo) peça para escondê-las; sem nada e sem nenhuma
-        normal, a primeira da lista. Em SQL são EXISTS por roteiro — promoção fora
-        da janela não pode entrar nem por engano."""
-        from django.db.models import Exists, F, Q, OuterRef, Subquery
+        No ar é a regra de `laminaDoRoteiro.no_ar` (a agenda do card Anexos): a
+        lâmina está numa promoção no ar, OU é fixa e nenhuma promoção no ar (com
+        anexos) do roteiro pede para esconder as lâminas fixas. Em SQL são dois
+        EXISTS — promoção fora do prazo não entra nem por engano."""
+        from django.db.models import Exists, Q, OuterRef
+        from .models import ItineraryPromotion
         today = timezone.localdate()
         qs = qs.filter(
             kind='blocking',
@@ -2716,26 +2758,14 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             itinerary__status='ativo',
             itinerary__is_deleted=False,
         ).filter(Q(itinerary__end_date__isnull=True) | Q(itinerary__end_date__gte=today))
-        anexos = ItineraryImage.objects.filter(itinerary=OuterRef('itinerary'), day__isnull=True,
-                                               map_point__isnull=True, kind__in=('blocking', 'video'))
-        laminas = anexos.filter(kind='blocking')
-        sem_janela = Q(promo_from__isnull=True) & Q(promo_until__isnull=True)
-        # A JANELA cobre hoje (cada ponta é opcional, mas pelo menos uma existe).
-        dentro_da_janela = (
-            (Q(promo_from__isnull=True) | Q(promo_from__lte=today))
-            & (Q(promo_until__isnull=True) | Q(promo_until__gte=today))
-            & ~sem_janela
-        )
+        no_ar = (ItineraryPromotion.objects
+                 .filter(Q(starts_on__isnull=True) | Q(starts_on__lte=today))
+                 .filter(Q(ends_on__isnull=True) | Q(ends_on__gte=today))
+                 .filter(images__isnull=False))
         return qs.annotate(
-            _esconde_normais=Exists(anexos.filter(dentro_da_janela, promo_hides_laminas=True)),
-            _tem_normal=Exists(laminas.filter(sem_janela)),
-            _promo_hoje=Exists(laminas.filter(dentro_da_janela)),
-            _primeira=Subquery(laminas.order_by('order', 'id').values('id')[:1]),
-        ).filter(
-            dentro_da_janela
-            | (Q(_esconde_normais=False) & sem_janela)
-            | (Q(_esconde_normais=False) & Q(_tem_normal=False) & Q(_promo_hoje=False) & Q(id=F('_primeira')))
-        )
+            _em_promocao=Exists(no_ar.filter(images=OuterRef('pk'))),
+            _fixas_escondidas=Exists(no_ar.filter(itinerary=OuterRef('itinerary'), hides_laminas=True)),
+        ).filter(Q(_em_promocao=True) | (Q(is_fixed=True) & Q(_fixas_escondidas=False)))
 
     VIDEO_EXTS = ItineraryImage.VIDEO_EXTS
 

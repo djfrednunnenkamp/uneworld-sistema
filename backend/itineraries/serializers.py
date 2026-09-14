@@ -9,7 +9,7 @@ from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, Itiner
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
-                     ItineraryInventoryBlock, ItineraryCostPayment, VideoExport)
+                     ItineraryInventoryBlock, ItineraryCostPayment, ItineraryPromotion, VideoExport)
 from . import onlyoffice
 
 TEMP_DAY_BASE = 100000  # base de day_number temporário no upsert (evita colisão da UniqueConstraint)
@@ -427,9 +427,8 @@ class ItineraryImageSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer)
     class Meta:
         model  = ItineraryImage
         fields = ['id', 'image', 'caption', 'kind', 'order', 'is_video', 'subject_type',
-                  # Lâmina promocional: a JANELA em que ela substitui a padrão
-                  # (`itineraries/laminaDoRoteiro.py`).
-                  'promo_from', 'promo_until', 'promo_label', 'promo_hides_laminas', 'promo_hides_videos',
+                  # Anexos: fica no ar sempre? (a agenda — `itineraries/laminaDoRoteiro.py`)
+                  'is_fixed',
                   'city', 'country', 'continent', 'city_data', 'country_data', 'continent_name',
                   'dominant_color', 'color_bucket', 'created_at', 'itinerary', 'itinerary_name',
                   'status', 'video_url', 'webm_url', 'thumb_url', 'download_url', 'download_urls',
@@ -660,6 +659,19 @@ class ItineraryMapPointSerializer(serializers.ModelSerializer):
                   'return_leg_label', 'order']
 
 
+class ItineraryPromotionSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
+    """Promoção da agenda dos anexos. Só leitura aqui: grava-se tudo de uma vez
+    por `PUT itineraries/{id}/promotions/agenda/`."""
+    image_ids = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = ItineraryPromotion
+        fields = ['id', 'name', 'starts_on', 'ends_on', 'hides_laminas', 'hides_videos', 'image_ids', 'order']
+
+    def get_image_ids(self, obj):
+        return sorted(im.pk for im in obj.images.all())
+
+
 class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     category_name  = serializers.CharField(source='category.name', read_only=True, default=None)
     continent_name = serializers.CharField(source='continent.name', read_only=True, default=None)
@@ -689,7 +701,12 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     transport_clauses_data = serializers.SerializerMethodField()   # os textos por trás das escolhas
     days          = ItineraryDaySerializer(many=True, required=False)      # gravável (upsert)
     images        = serializers.SerializerMethodField()                    # só galeria (dia nulo)
+    promotions    = serializers.SerializerMethodField()                    # agenda dos anexos; escrita por action
     map_points    = ItineraryMapPointSerializer(many=True, read_only=True)  # mapa nativo; escrita por actions
+
+    def get_promotions(self, obj):
+        # Entra na FOTO publicada: é o que decide o que a agência vê.
+        return ItineraryPromotionSerializer(obj.promotions.all(), many=True).data
 
     def get_images(self, obj):
         # Só as imagens da GALERIA do roteiro (day nulo). As de cada dia vão aninhadas
@@ -862,7 +879,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
                   'airports', 'airports_data',
                   'inclusions', 'inclusions_data', 'inclusion_counts',
                   'special_dates', 'special_dates_data',
-                  'days', 'images', 'map_points',
+                  'days', 'images', 'map_points', 'promotions',
                   'status', 'is_published', 'has_unpublished_changes', 'published_at',
                   'visibility', 'shared_agencies', 'shared_agencies_data',
                   'created_at', 'updated_at', 'is_deleted', 'deleted_at']
