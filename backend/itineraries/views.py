@@ -1398,11 +1398,12 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # (sem ela, devolve lista vazia). Assim a aba só tem conteúdo com as duas.
             return [RequirePermission('roteiros_view', 'roteiros_open', 'roteiros_edit',
                                       'roteiros_create', 'roteiros_delete')()]
-        # Ações de imagem: quem edita o roteiro OU tem a permissão restrita de
-        # lâminas. A restrição a kind='blocking' é aplicada dentro de cada ação.
+        # Ações de imagem: quem edita o roteiro OU tem uma permissão restrita (só
+        # lâminas / só vídeos). O limite de kind é aplicado dentro de cada ação
+        # (`_kinds_restritos`).
         if self.action in ('upload_image', 'delete_image', 'reorder_images',
                            'set_image_kind', 'update_image_meta'):
-            return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit')()]
+            return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit', 'roteiros_videos_edit')()]
         if self.action in ('update', 'partial_update', 'restore', 'purge', 'reorder', 'draft',
                            'pricing_config', 'set_pending',
                            'add_map_point', 'map_point_detail', 'map_point_image', 'reorder_map_points',
@@ -1420,23 +1421,39 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Também quem faz contratos (seletor de roteiro) e quem cuida do Financeiro
             # (aba Custo real lista os roteiros). O get_queryset limita a agência a
             # público/compartilhado.
-            return [RequirePermission('roteiros_view', 'roteiros_laminas_edit',
+            return [RequirePermission('roteiros_view', 'roteiros_laminas_edit', 'roteiros_videos_edit',
                                       'contracts_view', 'contracts_edit',
                                       'financeiro_view', 'financeiro_payables')()]
         # retrieve/config/published/demais leituras de UM roteiro = abrir (só leitura),
         # ou quem faz contratos (precisa ler a foto pública p/ travar os valores).
         return [RequirePermission('roteiros_open', 'roteiros_edit', 'roteiros_create',
-                                  'roteiros_delete', 'roteiros_laminas_edit',
+                                  'roteiros_delete', 'roteiros_laminas_edit', 'roteiros_videos_edit',
                                   'contracts_view', 'contracts_edit')()]
 
-    def _laminas_only(self):
-        """True quando o usuário só tem a permissão restrita de lâminas (pode mexer
-        SÓ nas imagens de lâmina — kind='blocking'). Superusuário e quem tem
-        roteiros_edit não são restritos."""
+    def _kinds_restritos(self):
+        """Em quais `kind` de imagem o usuário pode mexer — ou None, sem limite.
+
+        Superusuário e quem tem roteiros_edit mexem em tudo (None). Os demais só no
+        que as permissões restritas liberam: `roteiros_laminas_edit` → lâminas
+        ('blocking'); `roteiros_videos_edit` → vídeos dos anexos ('video'). As duas
+        juntas liberam o card Anexos inteiro; nenhuma, nada (conjunto vazio)."""
         u = self.request.user
-        if getattr(u, 'is_superuser', False):
-            return False
-        return has_any_perm(u, 'roteiros_laminas_edit') and not has_any_perm(u, 'roteiros_edit')
+        if getattr(u, 'is_superuser', False) or has_any_perm(u, 'roteiros_edit'):
+            return None
+        kinds = set()
+        if has_any_perm(u, 'roteiros_laminas_edit'):
+            kinds.add('blocking')
+        if has_any_perm(u, 'roteiros_videos_edit'):
+            kinds.add('video')
+        return kinds
+
+    def _fora_do_permitido(self, *kinds):
+        """True quando algum dos kinds está fora do que o usuário restrito pode mexer."""
+        permitidos = self._kinds_restritos()
+        return permitidos is not None and any(k not in permitidos for k in kinds)
+
+    _SEM_PERMISSAO_DE_KIND = 'Sem permissão: você só pode mexer nas lâminas e/ou vídeos liberados para você.'
+
 
     @action(detail=False, methods=['post'])
     def reorder(self, request):
@@ -1807,10 +1824,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         kind = ser.validated_data.get('kind') or 'gallery'
         if day is not None or map_point is not None:
             kind = 'gallery'
-        # Permissão restrita de lâminas: só pode enviar imagem de LÂMINA (blocking).
-        if self._laminas_only() and kind != 'blocking':
-            return Response({'detail': 'Sem permissão: só é permitido enviar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        # Permissão restrita (só lâminas / só vídeos): só envia para o kind liberado.
+        if self._fora_do_permitido(kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         # Vídeo só é aceito na GALERIA (não em capa/lâminas). Imagem: jpg/png com
         # re-processamento; vídeo: validação de contêiner (mesma base dos passageiros).
         import os as _os
@@ -1869,9 +1885,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         img = itinerary.images.filter(pk=image_id).first()
         if img is None:
             return Response({'detail': 'Imagem não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
-        if self._laminas_only() and img.kind != 'blocking':
-            return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        if self._fora_do_permitido(img.kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         if (request.query_params.get('scope') or 'system') == 'roteiro':
             img.itinerary = None
             img.save(update_fields=['itinerary'])
@@ -1910,6 +1925,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             kind = 'gallery'
         elif src.is_video and kind not in ('gallery', 'video'):
             kind = 'gallery'
+        # Quem só mexe em lâminas/vídeos só traz da galeria para o kind liberado
+        # (foto de ponto do mapa entra como 'gallery'). Checado antes de ler o arquivo.
+        if self._fora_do_permitido('gallery' if map_point is not None else kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         try:
             src.image.open('rb')
             data = src.image.read()
@@ -1968,10 +1987,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if kind == 'video' and not img.is_video:
             return Response({'detail': 'A seção de vídeos aceita apenas vídeos.'},
                             status=status.HTTP_400_BAD_REQUEST)
-        # Restrito a lâminas: só pode mexer numa lâmina e mantê-la como lâmina.
-        if self._laminas_only() and (kind != 'blocking' or img.kind != 'blocking'):
-            return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        # Restrito: só mexe num kind liberado e ela continua num kind liberado.
+        if self._fora_do_permitido(kind, img.kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         if kind != img.kind:
             # A posição que ela tinha na seção antiga não quer dizer nada na nova
             # (as duas contam do zero). Entra no fim; quem arrastou para um lugar
@@ -1993,9 +2011,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         img = itinerary.images.filter(pk=image_id).first()
         if img is None:
             return Response({'detail': 'Imagem não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
-        if self._laminas_only() and img.kind != 'blocking':
-            return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        if self._fora_do_permitido(img.kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         try:
             fields = _apply_image_meta(img, request.data)
         except ValueError as e:
@@ -2017,9 +2034,11 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         itinerary = self.get_object()
         order = request.data.get('order') or []
         imgs = itinerary.images.filter(day__isnull=True)
-        # Restrito a lâminas: só reordena entre lâminas (ignora outros tipos).
-        if self._laminas_only():
-            imgs = imgs.filter(kind='blocking')
+        # Restrito: só reordena o que é dele (ignora os outros kinds). As posições
+        # vêm da lista inteira, então a ordem relativa do card continua valendo.
+        permitidos = self._kinds_restritos()
+        if permitidos is not None:
+            imgs = imgs.filter(kind__in=permitidos)
         valid = set(imgs.values_list('id', flat=True))
         with transaction.atomic():
             for pos, img_id in enumerate(order):
