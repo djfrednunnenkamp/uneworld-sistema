@@ -57,7 +57,7 @@ class Agency(models.Model):
     phone    = models.CharField('Telefone', max_length=20, blank=True)
     mobile   = models.CharField('Celular',  max_length=20, blank=True)
     email    = models.EmailField('E-mail', blank=True)
-    website  = models.URLField('Website', max_length=300, blank=True)
+    website  = models.URLField('Website', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
 
     # Financeiro
     commission_rate = models.DecimalField('Comissão %', max_digits=5, decimal_places=2, null=True, blank=True)
