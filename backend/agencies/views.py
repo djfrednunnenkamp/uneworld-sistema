@@ -163,7 +163,7 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
         'state_registration', 'municipal_registration', 'responsible',
         'phone', 'mobile', 'email', 'website',
         'cep', 'street', 'number', 'complement', 'neighborhood', 'city', 'state', 'country',
-        'receives_mail', 'pix_key_type', 'pix_key', 'use_agency_pix', 'notes',
+        'receives_mail', 'pix_key_type', 'pix_key', 'use_agency_pix', 'pix_keys', 'bank_accounts', 'notes',
     }
 
     @action(detail=True, methods=['patch'], url_path='self-update')

@@ -30,7 +30,7 @@ class AgencySerializer(serializers.ModelSerializer):
             'municipal_registration', 'responsible', 'phone', 'mobile', 'email',
             'website', 'commission_rate', 'cep', 'street', 'number', 'complement',
             'neighborhood', 'city', 'state', 'country', 'receives_mail',
-            'pix_key_type', 'pix_key', 'use_agency_pix',
+            'pix_key_type', 'pix_key', 'use_agency_pix', 'pix_keys', 'bank_accounts',
             'auto_sign_allowed', 'auto_sign', 'autentique_email', 'has_autentique_token',
             'promoter', 'promoter_name',
             'notes', 'logo_url',
@@ -42,6 +42,70 @@ class AgencySerializer(serializers.ModelSerializer):
         # Só auto_sign_allowed (permissão) é editável pela operadora (agencies_edit).
         read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at', 'logo_crop',
                             'auto_sign', 'autentique_email']
+
+    # ── Dados bancários ──────────────────────────────────────────────────────
+    PIX_TIPOS = {'cpf', 'cnpj', 'email', 'telefone', 'aleatorio'}
+    TIPOS_DE_CONTA = {'corrente', 'poupanca', 'pagamento'}
+    LIMITE_DE_ITENS = 20
+
+    def validate_pix_keys(self, valor):
+        """Só as chaves preenchidas, sem repetir, com o tipo que o sistema conhece."""
+        if not isinstance(valor, list):
+            raise serializers.ValidationError('Envie uma lista de chaves PIX.')
+        saida, vistas = [], set()
+        for item in valor:
+            if not isinstance(item, dict):
+                continue
+            chave = str(item.get('key') or '').strip()[:200]
+            tipo = str(item.get('key_type') or '').strip()
+            if not chave:
+                continue
+            if tipo and tipo not in self.PIX_TIPOS:
+                raise serializers.ValidationError(f'Tipo de chave PIX desconhecido: {tipo}.')
+            if (tipo, chave.lower()) in vistas:
+                continue
+            vistas.add((tipo, chave.lower()))
+            saida.append({'key_type': tipo, 'key': chave})
+        if len(saida) > self.LIMITE_DE_ITENS:
+            raise serializers.ValidationError(f'No máximo {self.LIMITE_DE_ITENS} chaves PIX.')
+        return saida
+
+    def validate_bank_accounts(self, valor):
+        """Conta sem banco, agência nem número é linha em branco: sai."""
+        if not isinstance(valor, list):
+            raise serializers.ValidationError('Envie uma lista de contas bancárias.')
+        limites = {'bank': 120, 'branch': 20, 'account': 30}
+        saida = []
+        for item in valor:
+            if not isinstance(item, dict):
+                continue
+            conta = {k: str(item.get(k) or '').strip()[:n] for k, n in limites.items()}
+            conta['account_type'] = str(item.get('account_type') or '').strip()
+            conta['currency'] = str(item.get('currency') or '').strip().upper()[:10]
+            if conta['account_type'] and conta['account_type'] not in self.TIPOS_DE_CONTA:
+                raise serializers.ValidationError(f'Tipo de conta desconhecido: {conta["account_type"]}.')
+            if not any(conta[k] for k in ('bank', 'branch', 'account')):
+                continue
+            saida.append({k: conta[k] for k in ('bank', 'account_type', 'currency', 'branch', 'account')})
+        if len(saida) > self.LIMITE_DE_ITENS:
+            raise serializers.ValidationError(f'No máximo {self.LIMITE_DE_ITENS} contas bancárias.')
+        return saida
+
+    def validate(self, attrs):
+        """A chave PRINCIPAL (a primeira da lista) é espelhada em `pix_key_type`/
+        `pix_key` — é o que o contrato e as importações leem. E quem ainda manda
+        só o par antigo (a importação de CSV) entra na lista como principal."""
+        attrs = super().validate(attrs)
+        if 'pix_keys' in attrs:
+            principal = attrs['pix_keys'][0] if attrs['pix_keys'] else {}
+            attrs['pix_key_type'] = principal.get('key_type', '')
+            attrs['pix_key'] = principal.get('key', '')
+        elif 'pix_key' in attrs:
+            chave = (attrs.get('pix_key') or '').strip()
+            tipo = attrs.get('pix_key_type', self.instance.pix_key_type if self.instance else '')
+            resto = list((self.instance.pix_keys or [])[1:]) if self.instance else []
+            attrs['pix_keys'] = ([{'key_type': tipo or '', 'key': chave}] if chave else []) + resto
+        return attrs
 
     def to_internal_value(self, data):
         # O site pode ser informado só com o domínio (ex.: "exemplo.com.br").
