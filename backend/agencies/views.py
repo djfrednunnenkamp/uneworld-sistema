@@ -18,7 +18,7 @@ from .models import Agency, AgencyMember
 from .serializers import AgencySerializer, AgencyListSerializer
 from .importer import (
     parse_csv_bytes, analyze_rows, apply_rows, ImportError_,
-    CANON_COLUMNS, STATUS_LABELS,
+    CANON_COLUMNS, STATUS_LABELS, pix_keys_para_csv, contas_para_csv,
 )
 from fornecedores.normalize import format_cpf, format_cnpj, only_digits
 from core.search import AccentInsensitiveSearchFilter
@@ -479,6 +479,8 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
                 o.country,
                 o.pix_key_type,
                 o.pix_key,
+                pix_keys_para_csv(o.pix_keys),
+                contas_para_csv(o.bank_accounts),
                 o.notes,
             ])
             n += 1
@@ -508,6 +510,8 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
             'Maria da Silva', '12', 'Luciano',
             '90000-000', 'Rua Exemplo', '100', 'Sala 1', 'Centro',
             'Porto Alegre', 'RS', 'Brasil', 'cnpj', '12.345.678/0001-90',
+            'cnpj:12.345.678/0001-90 // email:contato@agenciamodelo.com.br',
+            '001 — Banco do Brasil|Conta corrente|BRL|3007-4|102888-0',
             'Importada do modelo de exemplo',
         ])
         content = buf.getvalue().encode('utf-8-sig')

@@ -8,6 +8,7 @@ import importlib
 
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
+from django.test import TestCase
 from rest_framework.test import APITestCase
 
 from .models import Agency
@@ -99,3 +100,102 @@ class DadosBancariosTest(APITestCase):
         self.ag.refresh_from_db()
         self.assertEqual([k['preferred'] for k in self.ag.pix_keys], [True, False])
         self.assertEqual(self.ag.bank_accounts[0]['preferred'], True)
+
+
+class ImportacaoDoSistemaAnteriorTest(TestCase):
+    """O CSV que vem do sistema antigo (Infotravel) traz a conta bancária numa
+    célula só ("BANCO|TIPO|MOEDA|AGÊNCIA|CONTA"), o número no meio do endereço e
+    colunas que aqui não têm campo próprio. Nada disso pode se perder."""
+
+    def test_le_a_coluna_conta_com_tudo_junto(self):
+        from agencies.importer import normalize_bank_accounts
+        contas, avisos = normalize_bank_accounts('BANCO DO BRASIL S.A.|CONTA CORRENTE|BRL|3007-4|102888-0')
+        self.assertEqual(avisos, [])
+        self.assertEqual(contas, [{'bank': 'BANCO DO BRASIL S.A.', 'account_type': 'Conta corrente',
+                                   'currency': 'BRL', 'branch': '3007-4', 'account': '102888-0', 'preferred': True}])
+        # Fora do analyze o nome fica como veio; quem casa com Configurações › Bancos é o BancoIndex.
+
+    def test_varias_contas_e_formatos_mais_curtos(self):
+        from agencies.importer import normalize_bank_accounts
+        contas, _ = normalize_bank_accounts('Itaú|POUPANÇA|BRL|1234|5678-9 // Nubank|0001|22222-2')
+        self.assertEqual(len(contas), 2)
+        self.assertEqual([c['preferred'] for c in contas], [True, False])
+        # Sem a coluna de moeda, o 3º campo é a agência.
+        self.assertEqual((contas[1]['branch'], contas[1]['account'], contas[1]['currency']), ('0001', '22222-2', ''))
+        self.assertEqual(normalize_bank_accounts('')[0], [])
+
+    def test_chaves_pix_da_coluna_nova_e_da_antiga(self):
+        from agencies.importer import normalize_pix_keys
+        novas = normalize_pix_keys('cnpj:28.888.222/0001-01 // email:fin@ag.com', '', '')
+        self.assertEqual([k['key_type'] for k in novas], ['cnpj', 'email'])
+        self.assertEqual([k['preferred'] for k in novas], [True, False])
+        antiga = normalize_pix_keys('', 'email', 'fin@ag.com')
+        self.assertEqual(antiga, [{'key_type': 'email', 'key': 'fin@ag.com', 'preferred': True}])
+        self.assertEqual(normalize_pix_keys('', '', 'Aguardando PIX'), [])
+        # A coluna antiga com duas chaves na mesma célula vira duas chaves.
+        duas = normalize_pix_keys('', '', 'fin@ag.com // 51999990000')
+        self.assertEqual([(k['key_type'], k['key']) for k in duas], [('email', 'fin@ag.com'), ('telefone', '51999990000')])
+
+    def test_numero_sai_do_meio_do_endereco(self):
+        from agencies.importer import separar_numero
+        self.assertEqual(separar_numero('Rua Gino Benuzzi Nº 60 Cidade Industrial'),
+                         ('Rua Gino Benuzzi Cidade Industrial', '60'))
+        self.assertEqual(separar_numero('Av. Ipiranga, 1000'), ('Av. Ipiranga', '1000'))
+        self.assertEqual(separar_numero('Rua Sem Número'), ('Rua Sem Número', ''))
+
+    def test_o_que_nao_tem_campo_proprio_vai_para_as_observacoes(self):
+        from agencies.importer import observacoes_com_os_extras
+        texto = observacoes_com_os_extras('', {
+            'extra_meios_de_pagamento': 'CARTÃO DE CRÉDITO,DINHEIRO,PIX',
+            'extra_unidade_responsavel': 'UNEWORLD VIAGENS E TURISMO',
+            'unit_category': 'AGENCIAS (14),Tarifa NET',
+        })
+        self.assertIn('Meios de pagamento: CARTÃO DE CRÉDITO,DINHEIRO,PIX', texto)
+        self.assertIn('Unidade responsável: UNEWORLD VIAGENS E TURISMO', texto)
+        self.assertEqual(observacoes_com_os_extras('nota', {}), 'nota')
+
+    def test_a_linha_inteira_do_relatorio_antigo(self):
+        from agencies.importer import parse_csv_bytes, analyze_rows
+        cabecalho = ('Id;Nome;Razão Social;Email;CNPJ;CPF;CEP;Endereço;Cidade;Estado;Bairro;Contato;Telefone;'
+                     'Celular;Unidade Categoria;Promotor;Unidade Responsável;Atendente;Virtual;Meios de pagamento;'
+                     'Comissão;Ativo?;Incluido por;Conta;Chave Pix;Limites;Faturamentos;Pontos de venda;Anexos;Categoria de venda')
+        linha = ('472;PROMOTRIP VIAGENS;PROMOTRIP AGENCIA DE VIAGENS LTDA;evrrandro@promotrip.com.br;28888222000101;;'
+                 '81350-070;Rua Gino Benuzzi Nº 60 Cidade Industrial ;CURITIBA;PR;Cidade Industrial;Evandro;41 33337030;'
+                 '41 997898864;AGENCIAS (14),Tarifa NET;Vanessa - Promotora;UNEWORLD VIAGENS E TURISMO;Não definido;Não;'
+                 'CARTÃO DE CRÉDITO,DINHEIRO,PIX;14%;Sim;27/01/21 09:06 - Charles;'
+                 'BANCO DO BRASIL S.A.|CONTA CORRENTE|BRL|3007-4|102888-0;;;;;;AGENCIAS (14):14%, Tarifa NET:0% - Tarifa NET')
+        linhas, mapa = parse_csv_bytes((cabecalho + '\n' + linha).encode('latin-1'))
+        self.assertEqual(len(linhas), 1)
+        for campo in ('name', 'company_name', 'email', 'cnpj', 'cep', 'street', 'city', 'state',
+                      'neighborhood', 'responsible', 'phone', 'mobile', 'promoter', 'commission_rate',
+                      'status', 'bank_accounts'):
+            self.assertIn(campo, mapa, f'a coluna de {campo} não foi reconhecida')
+        (r,), _ = analyze_rows(linhas)
+        n = r['normalized']
+        self.assertEqual(r['errors'], [])
+        self.assertEqual(n['name'], 'PROMOTRIP VIAGENS')
+        self.assertEqual(n['company_name'], 'PROMOTRIP AGENCIA DE VIAGENS LTDA')
+        self.assertEqual(n['cnpj'], '28888222000101')
+        self.assertEqual(n['email'], 'evrrandro@promotrip.com.br')
+        self.assertEqual((n['cep'], n['city'], n['state'], n['neighborhood']), ('81350-070', 'CURITIBA', 'PR', 'Cidade Industrial'))
+        self.assertEqual((n['street'], n['number']), ('Rua Gino Benuzzi Cidade Industrial', '60'))
+        self.assertEqual((n['phone'], n['mobile'], n['responsible']), ('41 33337030', '41 997898864', 'Evandro'))
+        self.assertEqual(str(n['commission_rate']), '14')
+        self.assertEqual(n['status'], 'active')
+        self.assertEqual(n['promoter_name'], 'Vanessa - Promotora')
+        # O banco do arquivo casou com o cadastro (Configurações › Bancos).
+        self.assertEqual(n['bank_accounts'], [{'bank': '001 — Banco do Brasil', 'account_type': 'Conta corrente',
+                                               'currency': 'BRL', 'branch': '3007-4', 'account': '102888-0', 'preferred': True}])
+        self.assertIn('Meios de pagamento: CARTÃO DE CRÉDITO,DINHEIRO,PIX', n['notes'])
+        self.assertIn('Unidade responsável: UNEWORLD VIAGENS E TURISMO', n['notes'])
+
+    def test_o_documento_e_gravado_com_mascara(self):
+        from agencies.importer import parse_csv_bytes, analyze_rows, apply_rows
+        from django.contrib.auth import get_user_model
+        u = get_user_model().objects.create_superuser('zz_imp', 'zz_imp@teste.local', 'x')
+        csv = ('Nome;CNPJ;Email\n'
+               'ZZ Máscara;28888222000101;mascara@zzteste.local\n')
+        linhas, _ = parse_csv_bytes(csv.encode('utf-8'))
+        apply_rows(linhas, 'create', u)
+        ag = Agency.objects.get(name='ZZ Máscara')
+        self.assertEqual(ag.cnpj, '28.888.222/0001-01')

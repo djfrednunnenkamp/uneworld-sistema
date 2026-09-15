@@ -55,6 +55,10 @@ CANON_COLUMNS = [
     ('country',         'País'),
     ('pix_key_type',    'Tipo Chave PIX'),
     ('pix_key',         'Chave PIX'),
+    # As listas de Dados bancários: várias chaves e várias contas numa célula só.
+    # Cada item é separado por " // "; dentro da conta, os campos por "|".
+    ('pix_keys',        'Chaves PIX'),
+    ('bank_accounts',   'Contas bancárias'),
     ('notes',           'Observações'),
 ]
 CANON_LABELS = {k: v for k, v in CANON_COLUMNS}
@@ -92,6 +96,23 @@ HEADER_ALIASES = {
     # PIX
     'tipo chave pix': 'pix_key_type', 'tipo de chave pix': 'pix_key_type',
     'chave pix': 'pix_key', 'pix': 'pix_key',
+    'chaves pix': 'pix_keys',
+    # Conta bancária — no relatório do Infotravel a coluna se chama "Conta" e traz
+    # tudo numa célula: "BANCO DO BRASIL S.A.|CONTA CORRENTE|BRL|3007-4|102888-0".
+    'contas bancarias': 'bank_accounts', 'conta': 'bank_accounts',
+    'conta bancaria': 'bank_accounts', 'contas': 'bank_accounts',
+    'dados bancarios': 'bank_accounts', 'banco': 'bank_accounts',
+    # Colunas do sistema antigo que não têm campo próprio aqui: vão para as
+    # Observações, nomeadas, em vez de se perderem na importação.
+    'meios de pagamento': 'extra_meios_de_pagamento',
+    'unidade responsavel': 'extra_unidade_responsavel',
+    'atendente': 'extra_atendente',
+    'virtual': 'extra_virtual',
+    'categoria de venda': 'extra_categoria_de_venda',
+    'incluido por': 'extra_incluido_por',
+    'limites': 'extra_limites',
+    'faturamentos': 'extra_faturamentos',
+    'pontos de venda': 'extra_pontos_de_venda',
     # Observações
     'observacoes': 'notes', 'observacao': 'notes', 'obs': 'notes',
 }
@@ -273,6 +294,189 @@ def _cut(s, n):
     return (s or '')[:n]
 
 
+# ── O que sai na exportação (o mesmo formato que a importação entende) ───────
+
+def pix_keys_para_csv(chaves):
+    """[{key_type, key}] → "cnpj:12345678000190 // email:fin@ag.com"."""
+    return ' // '.join(f"{c.get('key_type') or ''}:{c.get('key') or ''}".lstrip(':')
+                       for c in (chaves or []) if (c or {}).get('key'))
+
+
+def contas_para_csv(contas):
+    """[{bank, account_type, currency, branch, account}] →
+    "001 — Banco do Brasil|Conta corrente|BRL|3007-4|102888-0 // …"."""
+    return ' // '.join(
+        '|'.join([c.get('bank') or '', c.get('account_type') or '', c.get('currency') or '',
+                  c.get('branch') or '', c.get('account') or ''])
+        for c in (contas or []) if any((c or {}).get(k) for k in ('bank', 'branch', 'account')))
+
+
+# ── Dados bancários: chaves PIX e contas ─────────────────────────────────────
+
+SEPARADOR_DE_ITENS = re.compile(r'\s*(?://|\n|;)\s*')   # " // ", quebra de linha ou ";"
+
+TIPOS_DE_CONTA_CONHECIDOS = [
+    ('corrente', 'Conta corrente'),
+    ('poupanca', 'Poupança'),
+    ('pagamento', 'Conta de pagamento'),
+    ('salario', 'Conta salário'),
+]
+
+
+def _tipo_de_conta(texto):
+    """"CONTA CORRENTE" → "Conta corrente". O que não se reconhece volta como
+    veio (a lista de Configurações aceita qualquer nome cadastrado)."""
+    f = _fold(texto)
+    if not f:
+        return ''
+    for chave, rotulo in TIPOS_DE_CONTA_CONHECIDOS:
+        if chave in f:
+            return rotulo
+    return clean_text(texto)[:80]
+
+
+_MOEDA_RE = re.compile(r'^[A-Za-z]{3}$')
+
+
+def normalize_bank_accounts(bruto):
+    """A célula "Conta" do sistema antigo vira a lista de contas bancárias.
+
+    Formato de cada conta: banco|tipo|moeda|agência|conta —
+    "BANCO DO BRASIL S.A.|CONTA CORRENTE|BRL|3007-4|102888-0". Várias contas na
+    mesma célula se separam por " // ", ";" ou quebra de linha. Falta de campo
+    no fim é normal (nem todo sistema exporta moeda ou agência).
+
+    Devolve (contas, avisos). A primeira conta é a preferida (a estrelinha).
+    """
+    texto = clean_text(bruto)
+    if not texto:
+        return [], []
+    contas, avisos = [], []
+    for pedaco in SEPARADOR_DE_ITENS.split(texto):
+        pedaco = pedaco.strip()
+        if not pedaco:
+            continue
+        partes = [clean_text(x) for x in pedaco.split('|') if clean_text(x)]
+        if not partes:
+            continue
+        banco, resto = partes[0], partes[1:]
+        # Cada campo é reconhecido pelo que ele É, não pela posição: nem todo
+        # sistema exporta moeda ou tipo, e aí "banco|agência|conta" tem 3 campos.
+        moeda = ''
+        for i, p in enumerate(resto):
+            if _MOEDA_RE.match(p):
+                moeda, resto = p, resto[:i] + resto[i + 1:]
+                break
+        tipo = ''
+        if resto and re.search(r'[A-Za-zÀ-ÿ]{3}', resto[0]):
+            tipo, resto = resto[0], resto[1:]
+        conta = resto[-1] if resto else ''
+        agencia = resto[-2] if len(resto) >= 2 else ''
+        if not any((banco, agencia, conta)):
+            continue
+        contas.append({
+            'bank': _cut(banco, 150),
+            'account_type': _tipo_de_conta(tipo),
+            'currency': moeda.upper()[:3] if _MOEDA_RE.match(moeda or '') else '',
+            'branch': _cut(agencia, 20),
+            'account': _cut(conta, 30),
+            'preferred': False,
+        })
+    if len(contas) > 20:
+        avisos.append(f'{len(contas)} contas bancárias na linha — só as 20 primeiras entram.')
+        contas = contas[:20]
+    if contas:
+        contas[0]['preferred'] = True
+    return contas, avisos
+
+
+def normalize_pix_keys(bruto_lista, bruto_tipo, bruto_chave):
+    """As chaves PIX da linha. Aceita a coluna nova ("Chaves PIX", vários itens
+    separados por " // ", cada um como "tipo:chave") e a antiga (Tipo + Chave,
+    uma só). A primeira é a preferida — é a que vai no contrato."""
+    chaves = []
+    texto = clean_text(bruto_lista)
+    for pedaco in (SEPARADOR_DE_ITENS.split(texto) if texto else []):
+        pedaco = pedaco.strip()
+        if not pedaco:
+            continue
+        tipo, _, resto = pedaco.partition(':')
+        if resto and _fold(tipo).replace('aleatoria', 'aleatorio') in _PIX_TYPES:
+            t, k = normalize_pix(tipo, resto)
+        else:
+            t, k = normalize_pix('', pedaco)
+        if k:
+            chaves.append({'key_type': t, 'key': _cut(k, 200), 'preferred': False})
+    if not chaves:
+        # A coluna antiga ("Chave Pix") às vezes traz mais de uma chave na mesma
+        # célula ("fin@ag.com // 51999990000") — cada pedaço é uma chave.
+        bruta = clean_text(bruto_chave)
+        for pedaco in (SEPARADOR_DE_ITENS.split(bruta) if bruta else []):
+            t, k = normalize_pix(bruto_tipo, pedaco)
+            if k:
+                chaves.append({'key_type': t, 'key': _cut(k, 200), 'preferred': False})
+    # Sem repetir a mesma chave duas vezes.
+    vistas, unicas = set(), []
+    for c in chaves[:20]:
+        if c['key'].lower() in vistas:
+            continue
+        vistas.add(c['key'].lower())
+        unicas.append(c)
+    if unicas:
+        unicas[0]['preferred'] = True
+    return unicas
+
+
+_NUMERO_NO_ENDERECO = re.compile(
+    r',?\s*\b(?:n[º°ºo]?\.?|numero|num\.?)\s*:?\s*(\d+[A-Za-z]?)\b\.?', re.IGNORECASE)
+# "Av. Ipiranga, 1000" — o número no fim, depois da vírgula, sem a palavra "nº".
+_NUMERO_NO_FIM = re.compile(r',\s*(\d{1,6}[A-Za-z]?)\s*$')
+
+
+def separar_numero(endereco):
+    """"Rua Gino Benuzzi Nº 60 Cidade Industrial" → ("Rua Gino Benuzzi Cidade
+    Industrial", "60"). O sistema antigo não tem coluna de número: ele vem no
+    meio do endereço, e sem separar o campo Número fica sempre vazio."""
+    texto = clean_text(endereco)
+    if not texto:
+        return '', ''
+    m = _NUMERO_NO_ENDERECO.search(texto)
+    if not m:
+        fim = _NUMERO_NO_FIM.search(texto)
+        if fim:
+            return texto[:fim.start()].strip(' ,'), fim.group(1)
+        return texto, ''
+    numero = m.group(1)
+    resto = (texto[:m.start()] + ' ' + texto[m.end():]).strip(' ,')
+    return re.sub(r'\s{2,}', ' ', resto), numero
+
+
+# As colunas do sistema antigo que viram linhas nas Observações.
+EXTRAS_PARA_OBSERVACOES = [
+    ('extra_meios_de_pagamento', 'Meios de pagamento'),
+    ('extra_categoria_de_venda', 'Categoria de venda'),
+    ('unit_category', 'Unidade/Categoria'),
+    ('extra_unidade_responsavel', 'Unidade responsável'),
+    ('extra_atendente', 'Atendente'),
+    ('extra_virtual', 'Virtual'),
+    ('extra_limites', 'Limites'),
+    ('extra_faturamentos', 'Faturamentos'),
+    ('extra_pontos_de_venda', 'Pontos de venda'),
+    ('extra_incluido_por', 'Incluído por'),
+]
+
+
+def observacoes_com_os_extras(notas, raw):
+    """O que o sistema antigo traz e aqui não tem campo próprio não se perde: vai
+    para as Observações, cada coisa com o nome dela."""
+    linhas = [f'{rotulo}: {clean_text(raw.get(campo))}'
+              for campo, rotulo in EXTRAS_PARA_OBSERVACOES if clean_text(raw.get(campo))]
+    if not linhas:
+        return notas
+    bloco = 'Importado do sistema anterior:\n' + '\n'.join(linhas)
+    return f'{notas}\n\n{bloco}' if notas else bloco
+
+
 def normalize_row(raw):
     """Normaliza uma linha crua. Retorna (normalized, errors, warnings)."""
     errors, warnings = [], []
@@ -310,7 +514,17 @@ def normalize_row(raw):
     if w:
         warnings.append(w)
 
-    pix_key_type, pix_key = normalize_pix(raw.get('pix_key_type'), raw.get('pix_key'))
+    pix_keys = normalize_pix_keys(raw.get('pix_keys'), raw.get('pix_key_type'), raw.get('pix_key'))
+    preferida = pix_keys[0] if pix_keys else {}
+    pix_key_type, pix_key = preferida.get('key_type', ''), preferida.get('key', '')
+    bank_accounts, avisos_de_conta = normalize_bank_accounts(raw.get('bank_accounts'))
+    warnings.extend(avisos_de_conta)
+
+    # Endereço: o número vem no meio do texto quando não há coluna própria.
+    street = _cut(clean_text(raw.get('street')), 200)
+    number = _cut(clean_text(raw.get('number')), 20)
+    if not number:
+        street, number = separar_numero(street)
 
     normalized = {
         'name': name,
@@ -327,8 +541,8 @@ def normalize_row(raw):
         'commission_rate': commission,
         'promoter_name': clean_text(raw.get('promoter')),
         'cep': _cut(clean_text(raw.get('cep')), 10),
-        'street': _cut(clean_text(raw.get('street')), 200),
-        'number': _cut(clean_text(raw.get('number')), 20),
+        'street': street,
+        'number': number,
         'complement': _cut(clean_text(raw.get('complement')), 100),
         'neighborhood': _cut(clean_text(raw.get('neighborhood')), 100),
         'city': _cut(clean_text(raw.get('city')), 100),
@@ -336,7 +550,9 @@ def normalize_row(raw):
         'country': _cut(clean_text(raw.get('country')), 100) or 'Brasil',
         'pix_key_type': pix_key_type,
         'pix_key': _cut(pix_key, 200),
-        'notes': clean_text(raw.get('notes')),
+        'pix_keys': pix_keys,
+        'bank_accounts': bank_accounts,
+        'notes': observacoes_com_os_extras(clean_text(raw.get('notes')), raw),
         'doc_corrupted': doc_corrupted,
     }
     return normalized, errors, warnings
@@ -423,6 +639,31 @@ class PromoterIndex:
         return None
 
 
+class BancoIndex:
+    """Casa o banco escrito no arquivo ("BANCO DO BRASIL S.A.") com o cadastro de
+    Configurações › Bancos ("001 — Banco do Brasil"), para a conta importada
+    apontar para o mesmo item que a tela oferece. Sem correspondente, fica o
+    texto do arquivo — a tela mostra como "fora da lista"."""
+    def __init__(self):
+        from config_api.models import ConfigBank
+        self.por_essencia = {}
+        for nome in ConfigBank.objects.values_list('name', flat=True):
+            chave = self._essencia(nome)
+            if chave:
+                self.por_essencia.setdefault(chave, nome)
+
+    @staticmethod
+    def _essencia(texto):
+        f = _fold(texto)
+        f = re.sub(r'[^a-z0-9 ]', ' ', f)
+        f = re.sub(r'\b(banco|s ?a|sa|ltda|do|da|de|s)\b', ' ', f)
+        f = re.sub(r'\b\d{1,4}\b', ' ', f)      # o código COMPE do cadastro ("001 — …")
+        return re.sub(r'\s+', ' ', f).strip()
+
+    def casar(self, nome):
+        return self.por_essencia.get(self._essencia(nome), nome)
+
+
 class ExistingIndex:
     """Índices em memória das agências atuais, p/ achar duplicidade em O(1)."""
     def __init__(self):
@@ -470,6 +711,7 @@ def analyze_rows(raw_rows):
     """
     idx = ExistingIndex()
     promoters = PromoterIndex()
+    bancos = BancoIndex()
     results = []
     seen_strong = {}   # identificador → linha (duplicidade DENTRO do arquivo)
     seen_email  = {}   # e-mail → linha (só aviso: e-mail é compartilhado)
@@ -496,6 +738,11 @@ def analyze_rows(raw_rows):
                 warnings.append(
                     f'Promotor "{normalized["promoter_name"]}" não encontrado — deixado em branco.')
         normalized['promoter_id'] = promoter_id
+
+        # Banco do arquivo → banco do cadastro (Configurações › Bancos).
+        for conta in normalized['bank_accounts']:
+            if conta['bank']:
+                conta['bank'] = _cut(bancos.casar(conta['bank']), 150)
 
         existing_id, matched_by = idx.find_strong(normalized)
 
@@ -582,8 +829,16 @@ EDITABLE = [
     'name', 'company_name', 'status', 'person_type', 'cnpj', 'cpf', 'email',
     'phone', 'mobile', 'website', 'responsible', 'cep', 'street', 'number',
     'complement', 'neighborhood', 'city', 'state', 'country',
-    'pix_key_type', 'pix_key', 'notes',
+    'pix_key_type', 'pix_key', 'pix_keys', 'bank_accounts', 'notes',
 ]
+
+
+def _documento_com_mascara(n):
+    """O documento é gravado COM máscara, como no cadastro à mão — a importação
+    guarda os dígitos para casar duplicidade, mas a tela mostra o que a pessoa
+    espera ver ("28.888.222/0001-01")."""
+    return (format_cnpj(n['cnpj']) if n['cnpj'] else '',
+            format_cpf(n['cpf']) if n['cpf'] else '')
 
 
 from .provisioning import ensure_agency_admin_user
@@ -700,6 +955,7 @@ def apply_rows(raw_rows, mode, user, progress=None):
                     obj = Agency(created_by=user)   # sumiu no meio do caminho → cria
                 for f in EDITABLE:
                     setattr(obj, f, n[f])
+                obj.cnpj, obj.cpf = _documento_com_mascara(n)
                 if commission is not None:
                     obj.commission_rate = commission
                 if n['promoter_id']:
@@ -713,6 +969,7 @@ def apply_rows(raw_rows, mode, user, progress=None):
 
             # 'new' ou 'duplicate' → cria
             obj = Agency(created_by=user, **{f: n[f] for f in EDITABLE})
+            obj.cnpj, obj.cpf = _documento_com_mascara(n)
             obj.commission_rate = commission
             obj.promoter_id = n['promoter_id']
             obj.save()
