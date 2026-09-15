@@ -512,6 +512,10 @@ class UserPermissions(models.Model):
     settings_currencies_edit             = models.BooleanField(default=False)
     settings_currencies_delete           = models.BooleanField(default=False)
     # Bancos e tipos de conta — as listas das contas bancárias da agência.
+    # Prompts de IA — o texto que o sistema manda para a IA, editável.
+    settings_ai_prompts_view             = models.BooleanField(default=False, db_default=False)
+    settings_ai_prompts_edit             = models.BooleanField(default=False, db_default=False)
+    settings_ai_prompts_delete           = models.BooleanField(default=False, db_default=False)
     settings_banks_view                  = models.BooleanField(default=False, db_default=False)
     settings_banks_edit                  = models.BooleanField(default=False, db_default=False)
     settings_banks_delete                = models.BooleanField(default=False, db_default=False)

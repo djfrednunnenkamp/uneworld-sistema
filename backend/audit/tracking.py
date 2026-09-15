@@ -114,6 +114,7 @@ TRACKED_MODELS = {
     'ConfigMaritimeCompany':'Companhia marítima',
     'ConfigTerrestreCompany':'Empresa terrestre',
     'ConfigCurrency':       'Moeda',
+    'AIPrompt':             'Prompt de IA',
     'ConfigBank':           'Banco',
     'ConfigBankAccountType':'Tipo de conta bancária',
     'ConfigInclusion':      'Item incluso',

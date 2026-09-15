@@ -1512,6 +1512,34 @@ class ConfigCurrency(models.Model):
         return f'{self.code} — {self.name}'
 
 
+class AIPrompt(models.Model):
+    """O TEXTO de um prompt de IA, quando a operadora quis mudar o padrão.
+
+    Todo prompt do sistema (montar o roteiro, importar hotéis, pontos do mapa,
+    lâmina, slides…) nasce com um texto escrito no código — é ele que produz o
+    resultado que o sistema espera de volta. Esta tabela guarda SÓ a versão
+    editada: sem linha aqui, vale o padrão. É o que permite mexer no texto sem
+    mexer no sistema, e voltar atrás apagando a linha ("Restaurar padrão").
+
+    `key` é a chave do prompt no catálogo do front (`utils/promptsDaIA.js`) —
+    prompt que sai do catálogo simplesmente para de ser usado, e a linha órfã
+    não atrapalha ninguém.
+    """
+    key        = models.CharField('Prompt', max_length=60, unique=True)
+    text       = models.TextField('Texto')
+    updated_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+', verbose_name='Alterado por')
+    updated_at = models.DateTimeField('Alterado em', auto_now=True)
+
+    class Meta:
+        ordering = ['key']
+        verbose_name = 'Prompt de IA'
+        verbose_name_plural = 'Prompts de IA'
+
+    def __str__(self):
+        return self.key
+
+
 class ConfigBank(models.Model):
     """Banco — a lista do campo "Banco" das contas bancárias da agência
     (Agências › Dados bancários). O nome já traz o código COMPE quando há

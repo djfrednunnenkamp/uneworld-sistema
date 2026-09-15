@@ -34,6 +34,7 @@ router.register('itinerary-categories', views.ItineraryCategoryViewSet,  basenam
 router.register('maritime-companies',   views.MaritimeCompanyViewSet,    basename='maritime-company')
 router.register('currencies',           views.CurrencyViewSet,           basename='currency')
 router.register('banks',                views.BankViewSet,               basename='bank')
+router.register('ai-prompts',            views.AIPromptViewSet,           basename='ai-prompt')
 router.register('bank-account-types',   views.BankAccountTypeViewSet,    basename='bank-account-type')
 router.register('cost-categories',       views.CostCategoryViewSet,       basename='cost-category')
 router.register('itinerary-fees',        views.ItineraryFeeViewSet,       basename='itinerary-fee')
