@@ -1301,6 +1301,8 @@ class ItineraryCostItem(models.Model):
         ('base', 'Quantidade-base'), ('custom', 'Quantidade específica'),
         ('departure', 'Passageiros da saída'), ('accommodation', 'Passageiros da acomodação'),
         ('none', 'Sem divisão (informativo)'),
+        # O valor é do QUARTO (ou da cabine): cada pessoa paga ÷ ocupação do custo.
+        ('room', 'Por quarto (divide pela ocupação)'),
     ]
     # Como o fornecedor apresentou o preço (usado principalmente na hospedagem).
     BASIS_CHOICES = [
