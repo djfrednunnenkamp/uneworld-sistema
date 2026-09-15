@@ -25,6 +25,7 @@ from fornecedores.normalize import (
     _fold, only_digits, validate_cpf, validate_cnpj, clean_text,
     format_cpf, format_cnpj,
 )
+from core.csv_import import campo_do_cabecalho as _campo_do_cabecalho
 
 from .models import Agency
 
@@ -130,6 +131,12 @@ class ImportError_(ValueError):
     """Erro geral de arquivo (aborta tudo antes de qualquer linha)."""
 
 
+def campo_do_cabecalho(h):
+    """O campo desta planilha — tolerando acento perdido no cabeçalho
+    ("Raz�o Social"). A regra é a do leitor compartilhado (core/csv_import)."""
+    return _campo_do_cabecalho(h, HEADER_ALIASES)
+
+
 def _fold_header(h):
     """_fold + remove qualquer caractere fora de [a-z0-9? ] — tolera cabeçalhos
     com acentos perdidos/mojibake ("RazÃ£o Social" → "razao social")."""
@@ -171,7 +178,7 @@ def parse_csv_bytes(data):
     col_field = []
     mapping = {}
     for h in header:
-        field = HEADER_ALIASES.get(_fold_header(h))
+        field = campo_do_cabecalho(h)
         col_field.append(field)
         if field and field not in mapping:
             mapping[field] = (h or '').strip()
@@ -427,8 +434,10 @@ def normalize_pix_keys(bruto_lista, bruto_tipo, bruto_chave):
     return unicas
 
 
+# "Nº 60", "N° 60", "n. 60", "numero 60" — e também "N� 60", que é como o
+# "Nº" chega quando o acento se perdeu no caminho.
 _NUMERO_NO_ENDERECO = re.compile(
-    r',?\s*\b(?:n[º°ºo]?\.?|numero|num\.?)\s*:?\s*(\d+[A-Za-z]?)\b\.?', re.IGNORECASE)
+    r',?\s*\b(?:n[º°ºo\.\ufffd\?]{0,2}|numero|num\.?)\s*:?\s*(\d+[A-Za-z]?)\b\.?', re.IGNORECASE)
 # "Av. Ipiranga, 1000" — o número no fim, depois da vírgula, sem a palavra "nº".
 _NUMERO_NO_FIM = re.compile(r',\s*(\d{1,6}[A-Za-z]?)\s*$')
 

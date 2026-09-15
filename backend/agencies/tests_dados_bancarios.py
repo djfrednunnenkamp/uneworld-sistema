@@ -142,6 +142,9 @@ class ImportacaoDoSistemaAnteriorTest(TestCase):
                          ('Rua Gino Benuzzi Cidade Industrial', '60'))
         self.assertEqual(separar_numero('Av. Ipiranga, 1000'), ('Av. Ipiranga', '1000'))
         self.assertEqual(separar_numero('Rua Sem Número'), ('Rua Sem Número', ''))
+        # O "Nº" também chega com o acento perdido.
+        self.assertEqual(separar_numero('Rua Gino Benuzzi N\ufffd 60 Cidade Industrial'),
+                         ('Rua Gino Benuzzi Cidade Industrial', '60'))
 
     def test_o_que_nao_tem_campo_proprio_vai_para_as_observacoes(self):
         from agencies.importer import observacoes_com_os_extras
@@ -199,3 +202,36 @@ class ImportacaoDoSistemaAnteriorTest(TestCase):
         apply_rows(linhas, 'create', u)
         ag = Agency.objects.get(name='ZZ Máscara')
         self.assertEqual(ag.cnpj, '28.888.222/0001-01')
+
+    def test_cabecalho_com_acento_perdido_ainda_e_reconhecido(self):
+        """O arquivo do sistema antigo chega com "Raz\ufffdo Social", "Comiss\ufffdo" e
+        "Endere\ufffdo": a coluna era ignorada em silêncio e a agência entrava sem
+        razão social, sem comissão e sem endereço."""
+        from agencies.importer import campo_do_cabecalho, parse_csv_bytes, analyze_rows
+        self.assertEqual(campo_do_cabecalho('Raz\ufffdo Social'), 'company_name')
+        self.assertEqual(campo_do_cabecalho('Comiss\ufffdo'), 'commission_rate')
+        self.assertEqual(campo_do_cabecalho('Endere\ufffdo'), 'street')
+        self.assertEqual(campo_do_cabecalho('N\ufffdmero'), 'number')
+        self.assertEqual(campo_do_cabecalho('Unidade Respons\ufffdvel'), 'extra_unidade_responsavel')
+        # Palpite ambíguo ou coluna que não é nossa continuam de fora.
+        self.assertIsNone(campo_do_cabecalho('Servi\ufffdo'))
+        # "Conta" (conta bancária) e "Contato" (responsável) não se confundem.
+        self.assertEqual(campo_do_cabecalho('Conta'), 'bank_accounts')
+        self.assertEqual(campo_do_cabecalho('Contato'), 'responsible')
+
+        cabecalho = ('Nome;Raz\ufffdo Social;Email;CNPJ;CEP;Endere\ufffdo;Cidade;Estado;Bairro;Contato;'
+                     'Telefone;Comiss\ufffdo;Ativo?;Conta;Unidade Respons\ufffdvel')
+        linha = ('ZZ ACENTO;ZZ ACENTO VIAGENS LTDA;acento@zzteste.local;19131243000197;90000-000;'
+                 'Rua Teste N\u00ba 45 Centro;PORTO ALEGRE;RS;Centro;Ana;51 3333-2222;12,5%;Sim;'
+                 'ITAU UNIBANCO|CONTA CORRENTE|BRL|1234|9999-9;UNEWORLD')
+        linhas, mapa = parse_csv_bytes((cabecalho + '\n' + linha).encode('utf-8'))
+        for campo in ('company_name', 'commission_rate', 'street'):
+            self.assertIn(campo, mapa, f'{campo} continua sem ser reconhecido')
+        (r,), _ = analyze_rows(linhas)
+        n = r['normalized']
+        self.assertEqual(n['company_name'], 'ZZ ACENTO VIAGENS LTDA')
+        self.assertEqual(str(n['commission_rate']), '12.5')
+        self.assertEqual((n['street'], n['number']), ('Rua Teste Centro', '45'))
+        self.assertEqual(n['bank_accounts'][0]['branch'], '1234')
+        self.assertIn('Unidade responsável: UNEWORLD', n['notes'])
+

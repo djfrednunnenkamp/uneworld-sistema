@@ -14,6 +14,7 @@ import io
 from django.db import transaction
 from django.utils import timezone
 
+from core.csv_import import campo_do_cabecalho
 from .models import Fornecedor
 from .normalize import (
     _fold, only_digits, validate_cpf, validate_cnpj, normalize_status,
@@ -107,7 +108,7 @@ def parse_csv_bytes(data):
     col_field = []
     mapping = {}
     for h in header:
-        field = HEADER_ALIASES.get(_fold(h))
+        field = campo_do_cabecalho(h, HEADER_ALIASES)
         col_field.append(field)
         if field and field not in mapping:
             mapping[field] = (h or '').strip()
