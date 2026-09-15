@@ -511,6 +511,13 @@ class UserPermissions(models.Model):
     settings_currencies_view             = models.BooleanField(default=False)
     settings_currencies_edit             = models.BooleanField(default=False)
     settings_currencies_delete           = models.BooleanField(default=False)
+    # Bancos e tipos de conta — as listas das contas bancárias da agência.
+    settings_banks_view                  = models.BooleanField(default=False, db_default=False)
+    settings_banks_edit                  = models.BooleanField(default=False, db_default=False)
+    settings_banks_delete                = models.BooleanField(default=False, db_default=False)
+    settings_bank_account_types_view     = models.BooleanField(default=False, db_default=False)
+    settings_bank_account_types_edit     = models.BooleanField(default=False, db_default=False)
+    settings_bank_account_types_delete   = models.BooleanField(default=False, db_default=False)
     settings_cost_categories_view        = models.BooleanField(default=False)
     settings_cost_categories_edit        = models.BooleanField(default=False)
     settings_cost_categories_delete      = models.BooleanField(default=False)

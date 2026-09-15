@@ -44,9 +44,20 @@ class AgencySerializer(serializers.ModelSerializer):
                             'auto_sign', 'autentique_email']
 
     # ── Dados bancários ──────────────────────────────────────────────────────
+    # Banco, tipo de conta e moeda vêm das Configurações (Bancos, Tipos de conta
+    # bancária, Moedas) e são guardados pelo NOME/CÓDIGO — a conta continua
+    # dizendo o que era mesmo que alguém renomeie o item da lista depois.
     PIX_TIPOS = {'cpf', 'cnpj', 'email', 'telefone', 'aleatorio'}
-    TIPOS_DE_CONTA = {'corrente', 'poupanca', 'pagamento'}
     LIMITE_DE_ITENS = 20
+
+    @staticmethod
+    def _uma_preferida(itens):
+        """A ESTRELINHA é de um só: vale a primeira marcada. Lista sem nenhuma
+        marcada tem a primeira como preferida — é ela que o contrato usa."""
+        marcada = next((i for i, x in enumerate(itens) if x.get('preferred')), 0 if itens else None)
+        for i, x in enumerate(itens):
+            x['preferred'] = i == marcada
+        return itens
 
     def validate_pix_keys(self, valor):
         """Só as chaves preenchidas, sem repetir, com o tipo que o sistema conhece."""
@@ -65,46 +76,46 @@ class AgencySerializer(serializers.ModelSerializer):
             if (tipo, chave.lower()) in vistas:
                 continue
             vistas.add((tipo, chave.lower()))
-            saida.append({'key_type': tipo, 'key': chave})
+            saida.append({'key_type': tipo, 'key': chave, 'preferred': bool(item.get('preferred'))})
         if len(saida) > self.LIMITE_DE_ITENS:
             raise serializers.ValidationError(f'No máximo {self.LIMITE_DE_ITENS} chaves PIX.')
-        return saida
+        return self._uma_preferida(saida)
 
     def validate_bank_accounts(self, valor):
         """Conta sem banco, agência nem número é linha em branco: sai."""
         if not isinstance(valor, list):
             raise serializers.ValidationError('Envie uma lista de contas bancárias.')
-        limites = {'bank': 120, 'branch': 20, 'account': 30}
+        limites = {'bank': 150, 'account_type': 80, 'branch': 20, 'account': 30}
         saida = []
         for item in valor:
             if not isinstance(item, dict):
                 continue
             conta = {k: str(item.get(k) or '').strip()[:n] for k, n in limites.items()}
-            conta['account_type'] = str(item.get('account_type') or '').strip()
-            conta['currency'] = str(item.get('currency') or '').strip().upper()[:10]
-            if conta['account_type'] and conta['account_type'] not in self.TIPOS_DE_CONTA:
-                raise serializers.ValidationError(f'Tipo de conta desconhecido: {conta["account_type"]}.')
+            conta['currency'] = str(item.get('currency') or '').strip().upper()[:3]
             if not any(conta[k] for k in ('bank', 'branch', 'account')):
                 continue
-            saida.append({k: conta[k] for k in ('bank', 'account_type', 'currency', 'branch', 'account')})
+            saida.append({**{k: conta[k] for k in ('bank', 'account_type', 'currency', 'branch', 'account')},
+                          'preferred': bool(item.get('preferred'))})
         if len(saida) > self.LIMITE_DE_ITENS:
             raise serializers.ValidationError(f'No máximo {self.LIMITE_DE_ITENS} contas bancárias.')
-        return saida
+        return self._uma_preferida(saida)
 
     def validate(self, attrs):
-        """A chave PRINCIPAL (a primeira da lista) é espelhada em `pix_key_type`/
+        """A chave PREFERIDA (a da estrelinha) é espelhada em `pix_key_type`/
         `pix_key` — é o que o contrato e as importações leem. E quem ainda manda
-        só o par antigo (a importação de CSV) entra na lista como principal."""
+        só o par antigo (a importação de CSV) troca a preferida."""
         attrs = super().validate(attrs)
         if 'pix_keys' in attrs:
-            principal = attrs['pix_keys'][0] if attrs['pix_keys'] else {}
-            attrs['pix_key_type'] = principal.get('key_type', '')
-            attrs['pix_key'] = principal.get('key', '')
+            preferida = next((k for k in attrs['pix_keys'] if k.get('preferred')), {})
+            attrs['pix_key_type'] = preferida.get('key_type', '')
+            attrs['pix_key'] = preferida.get('key', '')
         elif 'pix_key' in attrs:
             chave = (attrs.get('pix_key') or '').strip()
             tipo = attrs.get('pix_key_type', self.instance.pix_key_type if self.instance else '')
-            resto = list((self.instance.pix_keys or [])[1:]) if self.instance else []
-            attrs['pix_keys'] = ([{'key_type': tipo or '', 'key': chave}] if chave else []) + resto
+            outras = [dict(k, preferred=False) for k in ((self.instance.pix_keys or []) if self.instance else [])
+                      if not k.get('preferred') and k.get('key') != chave]
+            nova = [{'key_type': tipo or '', 'key': chave, 'preferred': True}] if chave else []
+            attrs['pix_keys'] = self._uma_preferida(nova + outras)
         return attrs
 
     def to_internal_value(self, data):

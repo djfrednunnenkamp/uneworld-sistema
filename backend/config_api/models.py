@@ -1512,6 +1512,35 @@ class ConfigCurrency(models.Model):
         return f'{self.code} — {self.name}'
 
 
+class ConfigBank(models.Model):
+    """Banco — a lista do campo "Banco" das contas bancárias da agência
+    (Agências › Dados bancários). O nome já traz o código COMPE quando há
+    ("341 — Itaú Unibanco"): é como se procura e como aparece na conta."""
+    name = models.CharField('Nome', max_length=150, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Banco'
+        verbose_name_plural = 'Bancos'
+
+    def __str__(self):
+        return self.name
+
+
+class ConfigBankAccountType(models.Model):
+    """Tipo de conta bancária (corrente, poupança, de pagamento…) — a lista do
+    campo "Tipo de conta" das contas bancárias da agência."""
+    name = models.CharField('Nome', max_length=80, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Tipo de conta bancária'
+        verbose_name_plural = 'Tipos de conta bancária'
+
+    def __str__(self):
+        return self.name
+
+
 
 
 class ConfigHotelCategory(models.Model):

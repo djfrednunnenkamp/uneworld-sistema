@@ -23,7 +23,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryFee,
                      ConfigItineraryCategory, ConfigContinent,
-                     ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
+                     ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory, ConfigBank, ConfigBankAccountType,
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
@@ -825,6 +825,34 @@ class CurrencyViewSet(viewsets.ModelViewSet):
     serializer_class = CurrencySerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_currencies')
+
+
+class BankSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigBank
+        fields = ['id', 'name']
+
+
+class BankViewSet(viewsets.ModelViewSet):
+    """Bancos (Configurações › Bancos) — a lista do campo Banco nas contas da agência."""
+    queryset = ConfigBank.objects.all()
+    serializer_class = BankSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_banks')
+
+
+class BankAccountTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigBankAccountType
+        fields = ['id', 'name']
+
+
+class BankAccountTypeViewSet(viewsets.ModelViewSet):
+    """Tipos de conta bancária (Configurações › Tipos de conta bancária)."""
+    queryset = ConfigBankAccountType.objects.all()
+    serializer_class = BankAccountTypeSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_bank_account_types')
 
 
 class CostCategorySerializer(serializers.ModelSerializer):
