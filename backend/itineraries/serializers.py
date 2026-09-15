@@ -980,7 +980,10 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
             for i, d in enumerate(days):
                 obj = existing.get(d.get('id')) or ItineraryDay(itinerary=itinerary)
                 obj.title       = d.get('title', '')
-                obj.highlights  = d.get('highlights', []) or []
+                # Quem não mandou os destaques não pediu para apagá-los: o dia que
+                # já existe mantém os dele (um cliente sem o campo zerava a lista).
+                if 'highlights' in d or obj.pk is None:
+                    obj.highlights = d.get('highlights', []) or []
                 obj.description = d.get('description', '')
                 obj.city        = d.get('city', None)
                 obj.order       = d.get('order', i)

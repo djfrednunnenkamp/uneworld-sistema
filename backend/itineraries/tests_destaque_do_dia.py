@@ -65,3 +65,14 @@ class DestaqueDoDiaTest(TestCase):
         self.assertTrue(dias, 'a foto publicada não trouxe os dias')
         self.assertEqual(dias[0]['highlights'], ['Dia do parque'])
         self.assertEqual(dias[0]['anchor'], 'dia-1')
+
+    def test_salvar_sem_o_campo_nao_apaga_os_destaques(self):
+        """A tela salvava os dias SEM `highlights` e o servidor lia a ausência como
+        lista vazia: o destaque sumia a cada Salvar. Quem não manda o campo não
+        pediu para apagar — o dia mantém o que tinha."""
+        r = self.salvar({'day_number': 1, 'title': 'Chegada', 'highlights': ['Dia do parque']})
+        dia_id = r.data['days'][0]['id']
+        self.salvar({'id': dia_id, 'day_number': 1, 'title': 'Chegada a Orlando'})
+        dia = ItineraryDay.objects.get(pk=dia_id)
+        self.assertEqual(dia.title, 'Chegada a Orlando')
+        self.assertEqual(dia.highlights, ['Dia do parque'])
