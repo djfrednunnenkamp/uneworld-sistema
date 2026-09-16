@@ -840,7 +840,7 @@ class AIConnector(models.Model):
     site da escolhida numa aba nova. Nada é enviado para elas pelo sistema; é só
     um link. Cadastrado em Configurações › Conectores de IA."""
     name        = models.CharField('Nome', max_length=120, db_index=True)
-    url         = models.URLField('Link do site', max_length=500)
+    url         = models.URLField('Link do site', max_length=2000)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     logo        = models.ImageField('Logo', upload_to=ai_logo_path, storage=public_media_storage,
                                     null=True, blank=True)
     is_favorite = models.BooleanField('Favorito', default=False, db_index=True)
@@ -903,7 +903,7 @@ class BusMap(models.Model):
 
     # ── A ficha do ônibus ────────────────────────────────────────────────────
     bus_class   = models.CharField('Classe', max_length=100, blank=True, default='')
-    website     = models.CharField('Site', max_length=500, blank=True, default='')
+    website     = models.CharField('Site', max_length=2000, blank=True, default='')  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     description = models.TextField('Descrição', blank=True, default='')
     attractions = models.JSONField('A bordo', default=list, blank=True)
 
@@ -1010,7 +1010,7 @@ class OperatingCompany(models.Model):
     phone          = models.CharField('Telefone fixo', max_length=20, blank=True)
     mobile         = models.CharField('Celular', max_length=20, blank=True)
     email          = models.EmailField('E-mail', blank=True)
-    website        = models.CharField('Site', max_length=300, blank=True)
+    website        = models.CharField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     address        = models.CharField('Endereço', max_length=300, blank=True)
     # Convite automático ao criar agência: quando LIGADO, o usuário admin criado
     # junto com a agência recebe o e-mail de convite para definir a própria senha.
@@ -1338,7 +1338,7 @@ class ConfigContinent(models.Model):
 class ConfigMaritimeCompany(models.Model):
     """Companhia marítima / de cruzeiro (ex.: MSC, Costa, Royal Caribbean)."""
     name    = models.CharField('Nome', max_length=200, unique=True)
-    website = models.URLField('Site', blank=True)
+    website = models.URLField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
 
     class Meta:
         ordering = ['name']
@@ -1512,6 +1512,63 @@ class ConfigCurrency(models.Model):
         return f'{self.code} — {self.name}'
 
 
+class AIPrompt(models.Model):
+    """O TEXTO de um prompt de IA, quando a operadora quis mudar o padrão.
+
+    Todo prompt do sistema (montar o roteiro, importar hotéis, pontos do mapa,
+    lâmina, slides…) nasce com um texto escrito no código — é ele que produz o
+    resultado que o sistema espera de volta. Esta tabela guarda SÓ a versão
+    editada: sem linha aqui, vale o padrão. É o que permite mexer no texto sem
+    mexer no sistema, e voltar atrás apagando a linha ("Restaurar padrão").
+
+    `key` é a chave do prompt no catálogo do front (`utils/promptsDaIA.js`) —
+    prompt que sai do catálogo simplesmente para de ser usado, e a linha órfã
+    não atrapalha ninguém.
+    """
+    key        = models.CharField('Prompt', max_length=60, unique=True)
+    text       = models.TextField('Texto')
+    updated_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+', verbose_name='Alterado por')
+    updated_at = models.DateTimeField('Alterado em', auto_now=True)
+
+    class Meta:
+        ordering = ['key']
+        verbose_name = 'Prompt de IA'
+        verbose_name_plural = 'Prompts de IA'
+
+    def __str__(self):
+        return self.key
+
+
+class ConfigBank(models.Model):
+    """Banco — a lista do campo "Banco" das contas bancárias da agência
+    (Agências › Dados bancários). O nome já traz o código COMPE quando há
+    ("341 — Itaú Unibanco"): é como se procura e como aparece na conta."""
+    name = models.CharField('Nome', max_length=150, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Banco'
+        verbose_name_plural = 'Bancos'
+
+    def __str__(self):
+        return self.name
+
+
+class ConfigBankAccountType(models.Model):
+    """Tipo de conta bancária (corrente, poupança, de pagamento…) — a lista do
+    campo "Tipo de conta" das contas bancárias da agência."""
+    name = models.CharField('Nome', max_length=80, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Tipo de conta bancária'
+        verbose_name_plural = 'Tipos de conta bancária'
+
+    def __str__(self):
+        return self.name
+
+
 
 
 class ConfigHotelCategory(models.Model):
@@ -1533,7 +1590,7 @@ class ConfigHotel(models.Model):
     name        = models.CharField('Nome', max_length=300, db_index=True)
     city        = models.ForeignKey(ConfigCity, null=True, blank=True, on_delete=models.SET_NULL, related_name='hotels')
     categories  = models.ManyToManyField(ConfigHotelCategory, blank=True, related_name='hotels')
-    website     = models.CharField('Site', max_length=500, blank=True)
+    website     = models.CharField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     phone       = models.CharField('Telefone', max_length=40, blank=True)
     description = models.TextField('Descrição', blank=True, default='')
     # False = hotel criado só para um roteiro (não aparece no catálogo geral).
@@ -1593,7 +1650,7 @@ class ConfigBoat(models.Model):
     """
     kind        = models.CharField('Tipo', max_length=10, choices=TIPO_DE_VEICULO, default='navio', db_index=True)
     name        = models.CharField('Nome', max_length=300, db_index=True)
-    website     = models.CharField('Site', max_length=500, blank=True)
+    website     = models.CharField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     description = models.TextField('Descrição', blank=True, default='')
     # False = barco criado só para um roteiro (não aparece no catálogo geral).
     is_global   = models.BooleanField('No catálogo geral', default=True, db_index=True)

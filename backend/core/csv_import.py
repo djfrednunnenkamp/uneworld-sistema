@@ -36,6 +36,40 @@ def fold_header(h):
     return re.sub(r'\s+', ' ', f).strip()
 
 
+def _e_subsequencia(curto, longo):
+    """Todas as letras de `curto` aparecem em `longo`, na ordem."""
+    it = iter(longo)
+    return all(c in it for c in curto)
+
+
+MAX_LETRAS_PERDIDAS = 3
+
+
+def campo_do_cabecalho(h, aliases):
+    """O campo canônico de um cabeçalho — MESMO com o acento perdido.
+
+    O arquivo exportado de outro sistema às vezes chega com os acentos
+    quebrados ("Raz�o Social", "Comiss�o", "Endere�o"): o byte vira o caractere
+    de substituição e some na limpeza, então "razao social" não bate com
+    "razo social" — e a coluna era ignorada EM SILÊNCIO. A agência entrava sem
+    razão social, sem comissão e sem endereço, e ninguém via o porquê.
+
+    Quando o nome limpo não é conhecido, ele é procurado como SUBSEQUÊNCIA dos
+    apelidos (faltando até 3 letras) e só vale se a resposta for uma só —
+    "conta" e "contato" continuam distintos (o nome exato ganha) e um palpite
+    ambíguo é descartado.
+    """
+    f = fold_header(h)
+    if not f:
+        return None
+    campo = aliases.get(f)
+    if campo:
+        return campo
+    achados = {c for apelido, c in aliases.items()
+               if 0 < len(apelido) - len(f) <= MAX_LETRAS_PERDIDAS and _e_subsequencia(f, apelido)}
+    return achados.pop() if len(achados) == 1 else None
+
+
 def detect_delimiter(sample):
     counts = {d: sample.count(d) for d in (';', ',', '\t', '|')}
     best = max(counts, key=counts.get)
@@ -70,7 +104,7 @@ def parse_csv_bytes(data, aliases, obrigatorias=(), erro_obrigatorias=''):
 
     col_field, mapping = [], {}
     for h in header:
-        field = aliases.get(fold_header(h))
+        field = campo_do_cabecalho(h, aliases)
         col_field.append(field)
         if field and field not in mapping:
             mapping[field] = (h or '').strip()

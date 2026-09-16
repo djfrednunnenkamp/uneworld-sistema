@@ -248,6 +248,8 @@ class PromoterTransferTest(APITestCase):
 
 
 # ── Importação/Exportação CSV (mesmo fluxo dos fornecedores) ──────────────────
+from fornecedores.normalize import only_digits
+
 VALID_CNPJ = '11222333000181'
 
 
@@ -517,8 +519,9 @@ class ImportApplyTest(TransactionTestCase):
         resumo = self._aplicar([f'Ag Um Novo;Um Ltda;novo@x.com;{VALID_CNPJ};;14%;Sim;POA;RS;;'])
         self.assertEqual(resumo['updated'], 1)
         self.assertEqual(resumo['created'], 0)
-        a = Agency.objects.get(cnpj=VALID_CNPJ)
-        self.assertEqual(a.name, 'Ag Um Novo')
+        # A importação grava o documento COM máscara, como o cadastro à mão.
+        a = Agency.objects.get(name='Ag Um Novo')
+        self.assertEqual(only_digits(a.cnpj), VALID_CNPJ)
         self.assertEqual(str(a.commission_rate), '14.00')
 
     def test_create_ignora_quem_ja_existe(self):

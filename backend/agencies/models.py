@@ -57,7 +57,7 @@ class Agency(models.Model):
     phone    = models.CharField('Telefone', max_length=20, blank=True)
     mobile   = models.CharField('Celular',  max_length=20, blank=True)
     email    = models.EmailField('E-mail', blank=True)
-    website  = models.URLField('Website', max_length=300, blank=True)
+    website  = models.URLField('Website', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
 
     # Financeiro
     commission_rate = models.DecimalField('Comissão %', max_digits=5, decimal_places=2, null=True, blank=True)
@@ -86,6 +86,18 @@ class Agency(models.Model):
     # No CONTRATO desta agência, qual PIX aparece: o da UneWorld/Operadora (False,
     # padrão) ou o desta agência (True). Só faz sentido ligar se a agência tem PIX.
     use_agency_pix = models.BooleanField('No contrato, usar o PIX desta agência (senão, o da UneWorld)', default=False)
+
+    # DADOS BANCÁRIOS (aba "Dados bancários"): VÁRIAS chaves PIX e VÁRIAS contas.
+    # Listas do próprio cadastro, gravadas junto com ele — sem tabela à parte,
+    # porque não são referenciadas por nada fora da agência.
+    #   pix_keys:      [{key_type, key}]  — a PRIMEIRA é a principal: é ela que o
+    #                  contrato usa, espelhada em `pix_key_type`/`pix_key` acima
+    #                  (quem já lia esses dois campos continua lendo o certo).
+    #   bank_accounts: [{bank, account_type, currency, branch, account}]
+    # `db_default`: servidor com código antigo ainda insere agências sem saber
+    # dos campos (ver a migração 0155 dos roteiros).
+    pix_keys      = models.JSONField('Chaves PIX', default=list, blank=True, db_default=[])
+    bank_accounts = models.JSONField('Contas bancárias', default=list, blank=True, db_default=[])
 
     # Assinatura automática da agência (via Autentique). DOIS papéis:
     #  - auto_sign_allowed: a OPERADORA permite (ou não) esta agência usar o recurso.
