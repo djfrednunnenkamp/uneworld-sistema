@@ -179,6 +179,16 @@ class PassengerDocument(models.Model):
     issued_date   = models.DateField('Data de emissão', null=True, blank=True)
     expiry_date   = models.DateField('Validade', null=True, blank=True)
     issued_by     = models.CharField('Emissor / Órgão', max_length=200, blank=True)
+    # OS CAMPOS QUE A CASA CRIOU. O tipo de documento é configurável
+    # (Configurações › Tipos de documento): quem cadastra pode acrescentar
+    # "Nome do passageiro", "Nome da mãe", "Número da via". Para esses não há
+    # coluna — e não pode haver, porque eles nascem depois do banco. Ficam aqui,
+    # por chave: {'nome_do_passageiro': 'MARIA SOUZA'}. Sem isto, o campo novo
+    # aparecia no cadastro, era digitado pelo cliente e o sistema o descartava
+    # em silêncio na hora de gravar.
+    # `db_default`: servidor com código antigo ainda insere documentos sem saber
+    # desta coluna (ver a regra em docs/SYSTEM_DESIGN_GUIDE.md).
+    extra_fields  = models.JSONField('Campos personalizados', default=dict, blank=True, db_default={})
     notes         = models.TextField('Notas', blank=True)
     # ONDE A FRENTE TERMINA, quando o arquivo traz os dois lados empilhados.
     # É o que permite endireitar UM LADO só: a foto da frente sai deitada e a de

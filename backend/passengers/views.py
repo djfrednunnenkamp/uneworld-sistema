@@ -21,7 +21,7 @@ from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
 from .models import Passenger, PassengerDocument, DocumentRequest, DocumentUploadStaging
 from .serializers import (PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer,
-                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo,
+                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo, extras_do_tipo,
                           tem_verso)
 from core.search import AccentInsensitiveSearchFilter
 from core.csv_import import ImportError_
@@ -1275,6 +1275,11 @@ def doc_request_submit(request, token):
         v = request.data.get(k)
         if v not in (None, ''):
             dados[k] = v
+    # O QUE A CASA ACRESCENTOU NO TIPO ("Nome do passageiro", "Nome da mãe"):
+    # não tem coluna, vai para `extra_fields`. Mesma função que a tela da
+    # agência usa — o que o cliente digita e o que a equipe digita têm de ser
+    # guardados do mesmo jeito.
+    dados['extra_fields'] = extras_do_tipo(tipo, request.data)
     ser = PassengerDocumentSerializer(data=dados, context={'request': request})
     if not ser.is_valid():
         return Response(ser.errors, status=400)
