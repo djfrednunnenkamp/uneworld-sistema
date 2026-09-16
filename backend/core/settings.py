@@ -97,6 +97,7 @@ INSTALLED_APPS = [
     'trainings',
     'sitecontent',
     'leads',
+    'curriculos',
     'laminas',
     'drive',
     'vouchers',
@@ -457,6 +458,10 @@ REST_FRAMEWORK = {
         # agência inteira atrás do mesmo IP mandar alguns contatos no dia, e
         # baixo o bastante para não virar caixa de spam.
         'lead_submit': '20/hour',
+        # "Trabalhe conosco". Mais apertado que o lead porque aqui sobe ARQUIVO:
+        # ninguém se candidata cinco vezes por hora, e o custo de cada envio no
+        # disco é bem maior que o de uma linha de contato.
+        'curriculo_submit': '5/hour',
     },
 }
 

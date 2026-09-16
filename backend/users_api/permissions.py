@@ -131,6 +131,11 @@ PERMISSION_FIELDS = [
     'leads_edit',
     'leads_delete',
     'leads_export',
+    # Currículos (o "Trabalhe conosco" do site)
+    'curriculos_view',
+    'curriculos_edit',
+    'curriculos_delete',
+    'curriculos_export',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',

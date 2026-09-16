@@ -90,3 +90,13 @@ class LeadSubmitRateThrottle(_IPScopedThrottle):
     identifica quem está do outro lado, então o teto por IP É a proteção
     principal, não o barulho de fundo."""
     scope = 'lead_submit'
+
+
+class CurriculoSubmitRateThrottle(_IPScopedThrottle):
+    """Envio de currículo pelo "Trabalhe conosco" do site.
+
+    Junto com o envio de documento do passageiro, é uma das duas portas em que
+    alguém de fora escreve um ARQUIVO no disco. A diferença é que aquela exige
+    o token do pedido na URL e esta não exige nada — então o teto por IP é
+    mais apertado."""
+    scope = 'curriculo_submit'

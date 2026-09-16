@@ -114,6 +114,11 @@ def on_lead(sender, **kwargs):
     _broadcast('leads')
 
 
+@receiver([post_save, post_delete], sender='curriculos.Curriculo')
+def on_curriculo(sender, **kwargs):
+    _broadcast('curriculos')
+
+
 # ── Usuários ──────────────────────────────────────────────────────────────────
 
 @receiver([post_save, post_delete], sender='auth.User')

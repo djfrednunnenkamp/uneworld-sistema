@@ -269,6 +269,14 @@ class UserPermissions(models.Model):
     leads_delete = models.BooleanField(default=False)
     leads_export = models.BooleanField(default=False)   # exportar a lista
 
+    # Currículos (o "Trabalhe conosco" do site). Separado dos leads de
+    # propósito: quem tria candidato não é quem atende cliente, e o currículo
+    # carrega dado pessoal que não precisa estar à vista do comercial.
+    curriculos_view   = models.BooleanField(default=False)   # ver a lista e baixar o arquivo
+    curriculos_edit   = models.BooleanField(default=False)   # triar: situação, responsável, anotações
+    curriculos_delete = models.BooleanField(default=False)
+    curriculos_export = models.BooleanField(default=False)
+
     # Conteúdo da home (textos e imagens da página inicial do site).
     home_content_view = models.BooleanField(default=False)
     home_content_edit = models.BooleanField(default=False)   # inclui publicar (dispara o rebuild do site)
