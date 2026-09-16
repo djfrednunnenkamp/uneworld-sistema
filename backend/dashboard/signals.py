@@ -102,6 +102,18 @@ def on_fornecedor(sender, **kwargs):
     _broadcast('fornecedores')
 
 
+# ── Leads ─────────────────────────────────────────────────────────────────────
+# O lead é o único registro do sistema que nasce SEM ninguém logado: quem grava
+# é um visitante do site público, do outro lado do mundo. Quem está com a tela
+# aberta não tem como suspeitar que chegou contato novo — não foi ele que
+# mexeu, e nada mais na sessão dele muda. É o caso em que recarregar sozinho
+# importa mais, não menos.
+
+@receiver([post_save, post_delete], sender='leads.Lead')
+def on_lead(sender, **kwargs):
+    _broadcast('leads')
+
+
 # ── Usuários ──────────────────────────────────────────────────────────────────
 
 @receiver([post_save, post_delete], sender='auth.User')
