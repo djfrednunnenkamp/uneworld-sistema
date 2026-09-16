@@ -96,6 +96,7 @@ INSTALLED_APPS = [
     'contacts',
     'trainings',
     'sitecontent',
+    'leads',
     'laminas',
     'drive',
     'vouchers',
@@ -452,6 +453,10 @@ REST_FRAMEWORK = {
         # o limite que protege de verdade é o de erros POR PEDIDO (5 queimam).
         'doc_request': '20/min',
         'doc_request_submit': '10/hour',
+        # Formulário de contato do site público. Generoso o bastante para uma
+        # agência inteira atrás do mesmo IP mandar alguns contatos no dia, e
+        # baixo o bastante para não virar caixa de spam.
+        'lead_submit': '20/hour',
     },
 }
 

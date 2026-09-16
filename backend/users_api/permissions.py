@@ -126,6 +126,11 @@ PERMISSION_FIELDS = [
     # Conteúdo da home (textos e imagens da página inicial do site)
     'home_content_view',
     'home_content_edit',
+    # Leads (contatos deixados nos formulários do site público)
+    'leads_view',
+    'leads_edit',
+    'leads_delete',
+    'leads_export',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',

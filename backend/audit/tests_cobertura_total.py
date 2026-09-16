@@ -28,7 +28,7 @@ APPS_DO_PROJETO = {
     'users_api', 'passengers', 'agencies', 'fornecedores', 'trips', 'dashboard',
     'config_api', 'audit', 'agenda', 'contracts', 'itineraries', 'contacts',
     'trainings', 'sitecontent', 'laminas', 'drive', 'vouchers', 'financeiro',
-    'reservations', 'core',
+    'reservations', 'core', 'leads',
 }
 
 # Logado à mão — {Modelo: onde}. O evento vale mais que o diff da linha.

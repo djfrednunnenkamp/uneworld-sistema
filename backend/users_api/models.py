@@ -263,6 +263,12 @@ class UserPermissions(models.Model):
     trainings_delete  = models.BooleanField(default=False)
     trainings_publish = models.BooleanField(default=False)   # publicar/despublicar no site
 
+    # Leads (contatos deixados nos formulários do site público).
+    leads_view   = models.BooleanField(default=False)   # ver a lista e os números
+    leads_edit   = models.BooleanField(default=False)   # atender: mudar situação, assumir, anotar
+    leads_delete = models.BooleanField(default=False)
+    leads_export = models.BooleanField(default=False)   # exportar a lista
+
     # Conteúdo da home (textos e imagens da página inicial do site).
     home_content_view = models.BooleanField(default=False)
     home_content_edit = models.BooleanField(default=False)   # inclui publicar (dispara o rebuild do site)

@@ -198,6 +198,7 @@ TRACKED_MODELS = {
     'HomeDestinationCard':      'Card de destino (site)',
     'Training':                 'Treinamento',
     'VoucherList':              'Voucher da lista',
+    'Lead':                     'Lead do site',
 }
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"
