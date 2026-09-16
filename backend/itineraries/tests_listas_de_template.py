@@ -48,6 +48,60 @@ class MesclarListaComTemplateTest(TestCase):
         it.refresh_from_db()
         self.assertEqual(textos(it.info_included), ['Seguro premium', 'City tour', 'Água'])
 
+    def test_item_reescrito_no_roteiro_nao_volta_nem_duplica(self):
+        """O roteiro reescreveu um item do template: ele é dele agora.
+
+        A marca `data-tpl` cai (é o front que a tira, ao editar) e o id fica.
+        A próxima mudança do template não pode trazer o item de volta — nem
+        como substituição, nem como uma segunda linha ao lado.
+        """
+        tpl = '<ul><li data-id="t1">Seguro</li><li data-id="t2">Traslado</li></ul>'
+        # 'Seguro premium' é do roteiro (sem data-tpl) e carrega o id t1
+        rot = '<ul><li data-id="t1">Seguro premium</li><li data-id="t2" data-tpl="1">Traslado</li></ul>'
+        novo = mesclar_com_template(
+            rot, '<ul><li data-id="t1">Seguro</li><li data-id="t2">Traslado 24h</li></ul>')
+        self.assertEqual(textos(novo), ['Traslado 24h', 'Seguro premium'])
+
+    def test_item_tirado_do_roteiro_nao_volta(self):
+        """Tirou um item do template neste roteiro: fica tirado."""
+        rot = '<ul data-tpl-off="t2"><li data-id="t1" data-tpl="1">Seguro</li><li data-id="r1">City tour</li></ul>'
+        novo = mesclar_com_template(
+            rot, '<ul><li data-id="t1">Seguro</li><li data-id="t2">Traslado</li></ul>')
+        self.assertEqual(textos(novo), ['Seguro', 'City tour'])
+        # e a memória continua lá, para a mudança seguinte
+        self.assertIn('data-tpl-off="t2"', novo)
+
+    def test_item_novo_do_template_chega_mesmo_com_itens_dispensados(self):
+        rot = '<ul data-tpl-off="t2"><li data-id="t1" data-tpl="1">Seguro</li><li data-id="r1">City tour</li></ul>'
+        novo = mesclar_com_template(
+            rot, '<ul><li data-id="t1">Seguro</li><li data-id="t2">Traslado</li><li data-id="t3">Guia local</li></ul>')
+        self.assertEqual(textos(novo), ['Seguro', 'Guia local', 'City tour'])
+
+    def test_o_mesmo_html_do_front(self):
+        """A mescla roda nos dois lados; um byte de diferença acende "pendente".
+
+        Esta string é a MESMA de `Uni_Front/src/utils/listaInclusos.test.js`
+        (CONTRATO_DA_MESCLA). Mudou de um lado, muda dos dois.
+        """
+        roteiro = ('<ul data-tpl-off="t9"><li data-id="t1" data-tpl="1">Seguro</li>'
+                   '<li data-id="r1" data-qtd="2">City tour</li></ul>')
+        template = ('<ul><li data-id="t1">Seguro premium</li>'
+                    '<li data-id="t2" data-pos="rodape">Taxas</li><li data-id="t9">Água</li></ul>')
+        esperado = ('<ul data-tpl-off="t9"><li data-id="t1" data-tpl="1">Seguro premium</li>'
+                    '<li data-id="r1" data-qtd="2">City tour</li>'
+                    '<li data-id="t2" data-pos="rodape" data-tpl="1">Taxas</li></ul>')
+        self.assertEqual(mesclar_com_template(roteiro, template), esperado)
+
+    def test_o_atributo_da_memoria_sobrevive_ao_sanitizador(self):
+        """Salvar o roteiro não pode apagar a memória do que foi tirado.
+
+        O bleach remove todo atributo fora da allowlist — foi assim que o id, a
+        quantidade e a marca de template já sumiram em silêncio uma vez.
+        """
+        from core.sanitize import sanitize_html
+        html = '<ul data-tpl-off="t2"><li data-id="t1" data-tpl="1">Seguro</li></ul>'
+        self.assertIn('data-tpl-off="t2"', sanitize_html(html))
+
     def test_campo_de_texto_continua_substituindo(self):
         tpl = ItineraryFieldTemplate.objects.create(field='general', name='Padrão', content='<p>Novo texto</p>')
         it = Itinerary.objects.create(name='Roteiro', info_general='<p>Velho</p>',

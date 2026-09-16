@@ -23,7 +23,8 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigItineraryFee,
                      ConfigItineraryCategory, ConfigContinent,
-                     ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory,
+                     ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory, ConfigBank, ConfigBankAccountType,
+                     AIPrompt,
                      ConfigFlightSegment, ConfigFlightClass,
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
@@ -825,6 +826,81 @@ class CurrencyViewSet(viewsets.ModelViewSet):
     serializer_class = CurrencySerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_currencies')
+
+
+class AIPromptSerializer(serializers.ModelSerializer):
+    updated_by_name = serializers.SerializerMethodField()
+
+    def get_updated_by_name(self, obj):
+        u = obj.updated_by
+        if not u:
+            return ''
+        return f'{u.first_name} {u.last_name}'.strip() or u.username
+
+    class Meta:
+        model = AIPrompt
+        fields = ['id', 'key', 'text', 'updated_at', 'updated_by_name']
+        read_only_fields = ['updated_at']
+
+
+class AIPromptViewSet(viewsets.ModelViewSet):
+    """Os prompts de IA com o texto EDITADO (Configurações › Prompts de IA).
+
+    Quem lê é qualquer pessoa logada — o prompt é montado na tela de quem usa a
+    IA, e sem poder ler o texto editado ela cairia no padrão sem saber. Escrever
+    exige a permissão da seção. Gravar com uma chave que já existe ATUALIZA a
+    linha: a tela manda "este prompt tem este texto", não se importa se é a
+    primeira vez."""
+    queryset = AIPrompt.objects.all()
+    serializer_class = AIPromptSerializer
+    pagination_class = None
+    lookup_field = 'key'
+    lookup_value_regex = '[a-z0-9_]+'
+    get_permissions = _settings_perm('settings_ai_prompts')
+
+    def create(self, request, *args, **kwargs):
+        chave = str(request.data.get('key') or '').strip()
+        existente = AIPrompt.objects.filter(key=chave).first()
+        if existente:
+            ser = self.get_serializer(existente, data=request.data, partial=True)
+            ser.is_valid(raise_exception=True)
+            ser.save(updated_by=request.user)
+            return Response(ser.data)
+        return super().create(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        serializer.save(updated_by=self.request.user)
+
+    def perform_update(self, serializer):
+        serializer.save(updated_by=self.request.user)
+
+
+class BankSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigBank
+        fields = ['id', 'name']
+
+
+class BankViewSet(viewsets.ModelViewSet):
+    """Bancos (Configurações › Bancos) — a lista do campo Banco nas contas da agência."""
+    queryset = ConfigBank.objects.all()
+    serializer_class = BankSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_banks')
+
+
+class BankAccountTypeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigBankAccountType
+        fields = ['id', 'name']
+
+
+class BankAccountTypeViewSet(viewsets.ModelViewSet):
+    """Tipos de conta bancária (Configurações › Tipos de conta bancária)."""
+    queryset = ConfigBankAccountType.objects.all()
+    serializer_class = BankAccountTypeSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_bank_account_types')
 
 
 class CostCategorySerializer(serializers.ModelSerializer):

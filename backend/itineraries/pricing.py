@@ -185,6 +185,18 @@ def _item_calc(item, base_cur, rates):
     }
 
 
+def ocupacao_do_custo(item):
+    """Quantas pessoas dormem no quarto do custo — o divisor do "Por quarto".
+    A ocupação escolhida (Duplo = 2); sem ela, a capacidade da própria cabine.
+    Mesma regra do front (utils/itineraryPricing.js › ocupacaoDoCusto)."""
+    if item.accommodation_capacity:
+        return Decimal(item.accommodation_capacity)
+    cabine = getattr(item, 'ship_cabin', None) if item.ship_cabin_id else None
+    if cabine is not None and getattr(cabine, 'capacity', None):
+        return Decimal(cabine.capacity)
+    return Decimal('1')
+
+
 def _group_divisor(item, cfg, base_pax, dep_pax):
     """Divisor do rateio de um custo de grupo."""
     if item.rateio_rule == 'custom':
@@ -194,6 +206,8 @@ def _group_divisor(item, cfg, base_pax, dep_pax):
         return D(dep_pax.get(d)) or D(base_pax) or Decimal('1')
     if item.rateio_rule == 'none':
         return Decimal('1')
+    if item.rateio_rule == 'room':
+        return ocupacao_do_custo(item)
     # 'base' e 'accommodation' caem na quantidade-base (accommodation fino fica p/ evolução)
     return D(base_pax) or Decimal('1')
 
@@ -273,6 +287,14 @@ def compute(itinerary, pax=None):
                 # 'Sem divisão': o valor lançado JÁ é por pessoa — logo é custo por
                 # VIAJANTE, e os gratuitos entram na conta como em qualquer outro.
                 pp = calc['group_total'] * fator
+            elif it.rateio_rule == 'room':
+                # 'Por quarto': o valor é do quarto inteiro; cada pessoa paga
+                # ÷ ocupação — e daí em diante é custo por viajante.
+                por_pessoa = calc['group_total'] / divisor
+                calc['memory'].append(
+                    f'Por quarto: {base_cur} {q2(calc["group_total"])} ÷ {int(divisor)} pessoas '
+                    f'= {base_cur} {q2(por_pessoa)} por pessoa')
+                pp = por_pessoa * fator
             else:
                 # Custo do grupo de verdade: um valor só para todos, dividido
                 # entre quem paga. Não multiplica por viajante.
