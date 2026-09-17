@@ -121,6 +121,10 @@ MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    # Recusa pelo Content-Length o envio grande demais nas portas públicas que
+    # recebem arquivo, antes de o corpo ser lido. DEPOIS do CORS: o 413 precisa
+    # sair com o cabeçalho do site, senão o formulário não vê o motivo.
+    'core.middleware.TetoDoCorpoNasPortasPublicasMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     # Renova a expiração deslizante da sessão no máximo 1×/5min (ver
     # SESSION_SAVE_EVERY_REQUEST abaixo) — precisa vir DEPOIS do SessionMiddleware.

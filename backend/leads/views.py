@@ -6,9 +6,11 @@ from rest_framework import filters, status, viewsets
 from rest_framework.decorators import (
     action, api_view, authentication_classes, permission_classes, throttle_classes,
 )
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from core.filtroDeData import data_do_filtro
 from core.pagination import StandardResultsPagination
 from core.search import AccentInsensitiveSearchFilter
 from core.soft_delete import SoftDeleteViewSetMixin
@@ -102,13 +104,19 @@ class LeadViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             if p.get(campo):
                 qs = qs.filter(**{campo: p[campo].strip()})
         if p.get('roteiro'):
-            qs = qs.filter(roteiro_id=p['roteiro'])
+            # O id vem da query string: texto que não é número derrubava a
+            # listagem com 500 na hora de montar a consulta.
+            if not p['roteiro'].strip().isdigit():
+                raise ValidationError({'roteiro': 'Roteiro inválido.'})
+            qs = qs.filter(roteiro_id=int(p['roteiro']))
         # Intervalo por data de chegada — é como o comercial pensa a lista
-        # ("o que entrou esta semana"), e é o filtro da tela.
-        if p.get('de'):
-            qs = qs.filter(created_at__date__gte=p['de'])
-        if p.get('ate'):
-            qs = qs.filter(created_at__date__lte=p['ate'])
+        # ("o que entrou esta semana"), e é o filtro da tela. A data é conferida
+        # antes de ir ao ORM (ver core/filtroDeData.py).
+        de, ate = data_do_filtro(p, 'de'), data_do_filtro(p, 'ate')
+        if de:
+            qs = qs.filter(created_at__date__gte=de)
+        if ate:
+            qs = qs.filter(created_at__date__lte=ate)
         return qs
 
     @action(detail=False, methods=['get'])

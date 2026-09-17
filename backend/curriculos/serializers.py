@@ -1,6 +1,8 @@
+import zipfile
+
 from rest_framework import serializers
 
-from .models import Curriculo
+from .models import EXTENSOES, Curriculo
 
 # Teto do arquivo. Currículo é uma ou duas páginas; 5 MB já cobre PDF com foto
 # e sobra. O limite existe menos contra o candidato distraído e mais porque
@@ -14,13 +16,37 @@ TAMANHO_MAXIMO = 5 * 1024 * 1024
 # arquivo com bytes de HTML servido na origem da API é XSS armazenado.
 ASSINATURAS = {
     b'%PDF-': 'PDF',
-    b'PK\x03\x04': 'DOCX',                          # docx/odt são zip
+    b'PK\x03\x04': 'DOCX',                          # conferido por dentro abaixo
     b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1': 'DOC',     # .doc antigo (OLE2)
 }
 
 
+def _e_docx(arquivo):
+    """O zip é mesmo um documento do Word?
+
+    `PK\\x03\\x04` é o começo de QUALQUER zip — .jar, .apk, um zip de
+    executáveis. Parar na assinatura aceitaria todos como "DOCX". O que faz de
+    um zip um .docx é ter `word/document.xml` dentro.
+
+    `namelist()` lê só o diretório central (o índice no fim do zip) e não
+    descompacta nada, então um zip-bomba não explode aqui; e o arquivo já
+    passou pelo teto de 5 MB antes de chegar nesta função."""
+    try:
+        arquivo.seek(0)
+        with zipfile.ZipFile(arquivo) as z:
+            return 'word/document.xml' in z.namelist()
+    except Exception:
+        # Zip corrompido, truncado ou que só finge ser zip.
+        return False
+    finally:
+        try:
+            arquivo.seek(0)
+        except Exception:
+            pass
+
+
 def tipo_do_arquivo(arquivo):
-    """O tipo real, pelo começo do arquivo. `None` = não é nenhum dos aceitos."""
+    """O tipo real, pelo conteúdo do arquivo. `None` = não é nenhum dos aceitos."""
     try:
         arquivo.seek(0)
         cabeca = arquivo.read(8)
@@ -29,6 +55,8 @@ def tipo_do_arquivo(arquivo):
         return None
     for assinatura, nome in ASSINATURAS.items():
         if cabeca.startswith(assinatura):
+            if nome == 'DOCX' and not _e_docx(arquivo):
+                return None
             return nome
     return None
 
@@ -116,8 +144,12 @@ class CurriculoPublicoSerializer(serializers.Serializer):
             )
         if arquivo.size == 0:
             raise serializers.ValidationError('O arquivo está vazio.')
-        if tipo_do_arquivo(arquivo) is None:
+        tipo = tipo_do_arquivo(arquivo)
+        if tipo is None:
             raise serializers.ValidationError('Envie o currículo em PDF, DOC ou DOCX.')
+        # Guardado para o `create`: é daqui, e não do nome enviado, que sai a
+        # extensão do arquivo no disco.
+        self._tipo_do_arquivo = tipo
         return arquivo
 
     def validate(self, dados):
@@ -141,6 +173,12 @@ class CurriculoPublicoSerializer(serializers.Serializer):
             # o uuid de `secure_curriculo_path`.
             curriculo.arquivo_nome = (getattr(arquivo, 'name', '') or '')[:255]
             curriculo.arquivo_bytes = arquivo.size
+            # A extensão no disco é a do tipo CONFERIDO pelos bytes. Vinda do
+            # nome, um PDF chamado "cv.html" iria parar no disco como .html —
+            # e qualquer coisa que um dia servir ou abrir o arquivo pela
+            # extensão confiaria numa escolha de quem enviou.
+            tipo = getattr(self, '_tipo_do_arquivo', None) or tipo_do_arquivo(arquivo)
+            arquivo.name = f'curriculo.{EXTENSOES[tipo]}'
             curriculo.arquivo = arquivo
         curriculo.save()
         return curriculo

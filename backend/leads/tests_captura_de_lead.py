@@ -13,6 +13,7 @@ vazam de um teste para o outro.
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from itineraries.models import Itinerary
@@ -167,6 +168,28 @@ class AtendimentoInternoTest(TestCase):
         self.client.force_authenticate(self._usuario(leads_view=True, leads_edit=True))
         r = self.client.post('/api/leads/', {'perfil': 'viajante', 'nome': 'X'}, format='json')
         self.assertEqual(r.status_code, 405)
+
+    def test_filtro_por_data_valida_funciona(self):
+        self.client.force_authenticate(self._usuario(leads_view=True))
+        hoje = timezone.localdate(self.lead.created_at).isoformat()
+        r = self.client.get('/api/leads/', {'de': hoje, 'ate': hoje})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['count'], 1)
+        r = self.client.get('/api/leads/', {'de': '2999-01-01'})
+        self.assertEqual(r.data['count'], 0)
+
+    def test_filtro_com_data_invalida_e_400_e_nao_500(self):
+        """Antes a string ia crua para o ORM e a listagem caía com 500."""
+        self.client.force_authenticate(self._usuario(leads_view=True))
+        for campo, valor in [('de', 'ontem'), ('ate', '2026-02-30'), ('de', '17/09/2026')]:
+            r = self.client.get('/api/leads/', {campo: valor})
+            self.assertEqual(r.status_code, 400, f'{campo}={valor}')
+            self.assertIn(campo, r.data)
+
+    def test_filtro_com_roteiro_que_nao_e_numero_e_400(self):
+        self.client.force_authenticate(self._usuario(leads_view=True))
+        r = self.client.get('/api/leads/', {'roteiro': 'abc'})
+        self.assertEqual(r.status_code, 400)
 
     def test_o_resumo_conta_o_conjunto_inteiro(self):
         Lead.objects.create(perfil='viajante', origem='home', nome='Outro',

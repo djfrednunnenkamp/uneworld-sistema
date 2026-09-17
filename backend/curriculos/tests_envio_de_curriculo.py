@@ -11,10 +11,17 @@ são escolhidos por quem envia, e aceitar qualquer um dos dois como prova
 transformaria esta porta num jeito de hospedar arquivo arbitrário num domínio
 da UneWorld.
 """
+import io
+import os
+import shutil
+import tempfile
+import zipfile
+
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from curriculos.models import Curriculo
@@ -24,8 +31,19 @@ User = get_user_model()
 
 ENVIAR = '/api/curriculos/enviar/'
 
+
+def _zip(*nomes):
+    """Um zip de verdade com os arquivos `nomes` dentro (conteúdo irrelevante)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        for nome in nomes:
+            z.writestr(nome, '<x/>')
+    return buf.getvalue()
+
+
 PDF = b'%PDF-1.4\n' + b'conteudo do curriculo ' * 20
-DOCX = b'PK\x03\x04' + b'\x00' * 40
+# O mínimo que faz de um zip um .docx: o corpo do documento em word/document.xml.
+DOCX = _zip('[Content_Types].xml', 'word/document.xml')
 DOC = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + b'\x00' * 40
 
 
@@ -93,6 +111,55 @@ class EnvioPublicoTest(TestCase):
         ), format='multipart')
         self.assertEqual(r.status_code, 400)
         self.assertFalse(Curriculo.objects.exists())
+
+    def test_zip_qualquer_com_nome_de_docx_nao_entra(self):
+        """`PK\\x03\\x04` é o começo de todo zip. Um .jar ou um zip de executáveis
+        renomeado para .docx passava pela assinatura; o que prova que é Word é o
+        `word/document.xml` lá dentro."""
+        for dados in (_zip('malware.exe', 'leia-me.txt'), b'PK\x03\x04' + b'\x00' * 40):
+            r = self.client.post(ENVIAR, self._dados(
+                arquivo=arquivo('cv.docx', dados,
+                                'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            ), format='multipart')
+            self.assertEqual(r.status_code, 400)
+        self.assertFalse(Curriculo.objects.exists())
+
+    def test_a_extensao_no_disco_vem_dos_bytes_e_nao_do_nome(self):
+        """Um PDF chamado "cv.html" é um PDF: vai para o disco como .pdf. E o
+        nome que o candidato deu continua guardado para a tela."""
+        casos = [('cv.html', PDF, '.pdf'), ('curriculo.pdf', DOCX, '.docx'),
+                 ('sem-extensao', DOC, '.doc')]
+        for nome, dados, ext in casos:
+            Curriculo.objects.all().delete()
+            cache.clear()
+            r = self.client.post(ENVIAR, self._dados(arquivo=arquivo(nome, dados)),
+                                 format='multipart')
+            self.assertEqual(r.status_code, 201, nome)
+            c = Curriculo.objects.get()
+            self.assertTrue(c.arquivo.name.endswith(ext), f'{nome} → {c.arquivo.name}')
+            self.assertEqual(c.arquivo_nome, nome)
+
+    def test_content_length_acima_do_teto_e_recusado_antes_de_ler_o_corpo(self):
+        """O cabeçalho já diz que não cabe: 413 sem parsear o multipart e sem
+        gravar nada — e com o CORS do site, para o formulário ver o motivo."""
+        site = 'https://uneworld.com.br'
+        with self.settings(SITE_PUBLIC_ORIGINS=[site]):
+            r = self.client.post(ENVIAR, self._dados(), format='multipart',
+                                 CONTENT_LENGTH=str(7 * 1024 * 1024), HTTP_ORIGIN=site)
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(r.headers.get('Access-Control-Allow-Origin'), site)
+        self.assertFalse(Curriculo.objects.exists())
+
+    def test_o_teto_do_content_length_vale_so_para_a_porta_publica(self):
+        """O middleware não pode virar limite de upload do resto da API."""
+        from core.middleware import TetoDoCorpoNasPortasPublicasMiddleware
+        from django.test import RequestFactory
+        chamou = []
+        mw = TetoDoCorpoNasPortasPublicasMiddleware(lambda req: chamou.append(req) or 'ok')
+        req = RequestFactory().post('/api/drive/upload/', data=b'x', content_type='application/octet-stream',
+                                    CONTENT_LENGTH=str(50 * 1024 * 1024))
+        self.assertEqual(mw(req), 'ok')
+        self.assertEqual(len(chamou), 1)
 
     def test_arquivo_grande_demais_nao_entra(self):
         grande = b'%PDF-1.4\n' + b'x' * (5 * 1024 * 1024)
@@ -204,6 +271,29 @@ class TriagemInternaTest(TestCase):
         r = self.client.post('/api/curriculos/', {'nome': 'X'}, format='json')
         self.assertEqual(r.status_code, 405)
 
+    def test_put_nao_existe_so_patch(self):
+        """Como nos leads: a triagem é PATCH. PUT pediria a candidatura inteira."""
+        self.client.force_authenticate(self._usuario(curriculos_view=True, curriculos_edit=True))
+        r = self.client.put(f'/api/curriculos/{self.c.pk}/',
+                            {'nome': 'Bruno Lima', 'status': 'aprovado'}, format='json')
+        self.assertEqual(r.status_code, 405)
+        self.c.refresh_from_db()
+        self.assertEqual(self.c.status, 'novo')
+
+    def test_filtro_por_data(self):
+        self.client.force_authenticate(self._usuario(curriculos_view=True))
+        hoje = timezone.localdate(self.c.created_at).isoformat()
+        r = self.client.get('/api/curriculos/', {'de': hoje, 'ate': hoje})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['count'], 1)
+
+    def test_filtro_com_data_invalida_e_400_e_nao_500(self):
+        self.client.force_authenticate(self._usuario(curriculos_view=True))
+        for campo, valor in [('de', 'semana-passada'), ('ate', '2026-13-01')]:
+            r = self.client.get('/api/curriculos/', {campo: valor})
+            self.assertEqual(r.status_code, 400, f'{campo}={valor}')
+            self.assertIn(campo, r.data)
+
     def test_o_resumo_conta_por_area(self):
         Curriculo.objects.create(nome='Carla', email='c@x.com', areas='financeiro,vendas')
         self.client.force_authenticate(self._usuario(curriculos_view=True))
@@ -213,3 +303,46 @@ class TriagemInternaTest(TestCase):
         self.assertEqual(r.data['por_area']['financeiro'], 2)
         self.assertEqual(r.data['por_area']['vendas'], 1)
         self.assertEqual(r.data['por_area']['comercial'], 0)
+
+
+_MEDIA = tempfile.mkdtemp(prefix='curriculos_purge_')
+
+
+@override_settings(MEDIA_ROOT=_MEDIA, ALLOW_HARD_DELETE=True)
+class ExclusaoDefinitivaTest(TestCase):
+    """Apagar de vez um currículo apaga o ARQUIVO também.
+
+    Antes a linha sumia e o PDF ficava no disco: dado pessoal de alguém, sem
+    registro nenhum apontando para ele — fora do alcance da tela e de quem
+    pedisse a remoção dos próprios dados."""
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(_MEDIA, ignore_errors=True)
+
+    def setUp(self):
+        cache.clear()
+        self.c = Curriculo.objects.create(nome='Bruno Lima', email='bruno@x.com',
+                                          arquivo_nome='cv.pdf', is_deleted=True,
+                                          deleted_at=timezone.now())
+        self.c.arquivo.save('cv.pdf', SimpleUploadedFile('cv.pdf', PDF), save=True)
+        self.caminho = self.c.arquivo.path
+        self.client = APIClient()
+        self.client.force_authenticate(
+            User.objects.create_superuser('root', 'root@x.com', 'pw12345678'))
+
+    def test_purge_apaga_o_arquivo_do_disco(self):
+        self.assertTrue(os.path.exists(self.caminho))
+        r = self.client.delete(f'/api/curriculos/{self.c.pk}/purge/')
+        self.assertEqual(r.status_code, 204)
+        self.assertFalse(Curriculo.objects.filter(pk=self.c.pk).exists())
+        self.assertFalse(os.path.exists(self.caminho))
+
+    def test_ir_para_a_lixeira_nao_apaga_o_arquivo(self):
+        """Lixeira é reversível: o arquivo só sai no purge."""
+        vivo = Curriculo.objects.create(nome='Carla', email='c@x.com', arquivo_nome='cv.pdf')
+        vivo.arquivo.save('cv.pdf', SimpleUploadedFile('cv.pdf', PDF), save=True)
+        r = self.client.delete(f'/api/curriculos/{vivo.pk}/')
+        self.assertEqual(r.status_code, 204)
+        self.assertTrue(os.path.exists(vivo.arquivo.path))
