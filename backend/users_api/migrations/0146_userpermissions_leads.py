@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('users_api', '0141_grupo_a_partir_dos_departamentos'),
+        ('users_api', '0145_userpermissions_settings_ai_prompts_delete_and_more'),
     ]
 
     operations = [
