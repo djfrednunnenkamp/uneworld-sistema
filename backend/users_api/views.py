@@ -742,6 +742,39 @@ def user_list(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+def user_responsaveis(request):
+    """Quem pode ASSUMIR um lead ou um currículo: id e nome, nada mais.
+
+    Existe porque o campo "Responsável" das telas de Leads e Currículos é de
+    quem atende (`leads_edit` / `curriculos_edit`), e a listagem de usuários
+    acima é de quem administra usuários (`users_*`). Pedir as duas coisas ao
+    mesmo tempo deixava quem só atende com a lista vazia (403) — e abrir a
+    listagem inteira para ele entregaria e-mail, foto e vínculos de agência
+    de 2.100 pessoas para escolher um nome.
+
+    Só equipe interna, ativa e fora da lixeira: lead e currículo são
+    atendidos pela operadora, e ninguém de agência assume um deles. A mesma
+    regra de "interno" de `linhas_da_listagem` (sem vínculo de agência, ou
+    staff/superusuário mesmo com vínculo).
+    """
+    if not has_any_perm(request.user, 'leads_edit', 'curriculos_edit'):
+        return Response({'error': 'Sem permissão.'}, status=403)
+    from django.db.models import Q
+    users = (User.objects
+             .filter(is_active=True)
+             .filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True))
+             .filter(Q(agency_memberships__isnull=True) | Q(is_staff=True) | Q(is_superuser=True))
+             .distinct()
+             .order_by('first_name', 'last_name', 'username')
+             .values('id', 'first_name', 'last_name', 'username'))
+    return Response([
+        {'id': u['id'], 'full_name': f"{u['first_name']} {u['last_name']}".strip() or u['username']}
+        for u in users
+    ])
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
 def user_lookup_cpf(request):
     """Consulta ANTES de cadastrar: este CPF já é de alguém?
 
