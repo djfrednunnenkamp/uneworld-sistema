@@ -2517,10 +2517,17 @@ class AccommodationViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
 
 class ShipCabinSerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=200)   # sem UniqueValidator herdado
+    # DE ONDE a cabine veio, só para LER: a que nasceu de um setor do veículo
+    # volta com "Trazer as cabines"; a que alguém pôs à mão, não — e a tela do
+    # roteiro precisa dizer isso antes de deixar excluir. Escrever quem é o
+    # setor de origem continua sendo coisa da cópia, nunca do formulário.
+    source_sector = serializers.PrimaryKeyRelatedField(read_only=True)
+    source_sector_name = serializers.CharField(source='source_sector.boat.name', read_only=True, default=None)
 
     class Meta:
         model = ConfigShipCabin
-        fields = ['id', 'kind', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
+        fields = ['id', 'kind', 'category', 'name', 'capacity', 'is_couple', 'itinerary',
+                  'source_sector', 'source_sector_name']
         validators = []   # unicidade por escopo (itinerary, category, name) — ver abaixo
 
     def validate(self, attrs):
