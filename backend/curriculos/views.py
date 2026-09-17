@@ -13,6 +13,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from core.filtroDeData import data_do_filtro
 from core.pagination import StandardResultsPagination
 from core.search import AccentInsensitiveSearchFilter
 from core.soft_delete import SoftDeleteViewSetMixin
@@ -70,6 +71,11 @@ class CurriculoViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     search_fields = ['nome', 'email', 'telefone', 'cidade', 'arquivo_nome']
     ordering_fields = ['nome', 'status', 'created_at']
     ordering = ['-created_at']
+    # Igual aos leads: sem PUT. A triagem mexe em três campos (situação,
+    # responsável, observações) e isso é PATCH; o PUT exigiria mandar a
+    # candidatura inteira de volta para trocar uma situação. O POST fica pelas
+    # ações `restore` e `bulk` — o `create` responde 405 logo abaixo.
+    http_method_names = ['get', 'patch', 'delete', 'head', 'options', 'post']
 
     def get_permissions(self):
         a = self.action
@@ -94,10 +100,12 @@ class CurriculoViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             qs = qs.filter(status=p['status'].strip())
         if p.get('area'):
             qs = qs.filter(areas__icontains=p['area'].strip())
-        if p.get('de'):
-            qs = qs.filter(created_at__date__gte=p['de'])
-        if p.get('ate'):
-            qs = qs.filter(created_at__date__lte=p['ate'])
+        # A data é conferida antes de ir ao ORM (ver core/filtroDeData.py).
+        de, ate = data_do_filtro(p, 'de'), data_do_filtro(p, 'ate')
+        if de:
+            qs = qs.filter(created_at__date__gte=de)
+        if ate:
+            qs = qs.filter(created_at__date__lte=ate)
         return qs
 
     @action(detail=True, methods=['get'])

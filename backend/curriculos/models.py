@@ -4,14 +4,23 @@ from django.conf import settings
 from django.db import models
 
 
+# Tipo conferido pelos bytes (curriculos/serializers.py) → extensão no disco.
+EXTENSOES = {'PDF': 'pdf', 'DOC': 'doc', 'DOCX': 'docx'}
+
+
 def secure_curriculo_path(instance, filename):
     """Nome de arquivo seguro (uuid) — descarta o nome enviado pelo candidato,
     mesmo padrão de itineraries/models.py (evita path traversal e colisão).
 
     O nome original não se perde: vai para `arquivo_nome`, que é o que a tela
     mostra e o que o download devolve. Aqui o que importa é que nada vindo de
-    fora vire caminho no disco."""
+    fora vire caminho no disco — nem a extensão. Quem define o `filename` que
+    chega aqui é o serializer, a partir do tipo conferido pelos bytes; e, se
+    algum caminho futuro gravar o arquivo sem passar por ele, só as três
+    extensões aceitas sobrevivem."""
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    if ext not in EXTENSOES.values():
+        ext = ''
     return f"curriculos/{uuid.uuid4().hex}.{ext}" if ext else f"curriculos/{uuid.uuid4().hex}"
 
 
