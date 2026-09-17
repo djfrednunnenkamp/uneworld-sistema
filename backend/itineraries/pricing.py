@@ -212,14 +212,18 @@ def _group_divisor(item, cfg, base_pax, dep_pax):
     return D(base_pax) or Decimal('1')
 
 
-def _valor_opcional_item(item, base_pax, base_cur):
+def _valor_opcional_item(item, base_pax, base_cur, rates):
     """Valor POR PESSOA de um custo preso a um opcional (`optional_id`).
 
     Porta `computeItemBase` (frontend/src/utils/itineraryPricing.js) para o
     servidor, SEM fator de gratuidade de propósito: opcional é vendido à
     parte, quem compra o pacote não paga por ele — quem leva paga o seu (ver
     opcionaisDoRoteiro.js). É por isso que este item nunca entra em `compute()`
-    (ver `_entra` acima) e por isso a conta aqui é mais simples que a de lá."""
+    (ver `_entra` acima) e por isso a conta aqui é mais simples que a de lá.
+
+    `rates` é a cotação travada do roteiro (`_rate_map`), a mesma de
+    `_item_calc`: sem câmbio manual no item, um passeio lançado em EUR num
+    roteiro em USD era somado 1:1 — € 100 viravam US$ 100 no site."""
     unit = D(item.unit_value)
     qty = D(item.quantity) or Decimal('1')
     mult = D(item.nights or 1) if item.basis in ('per_person_night', 'per_room_night') else Decimal('1')
@@ -229,13 +233,22 @@ def _valor_opcional_item(item, base_pax, base_cur):
     total = supplier + tax
     cur = item.currency or base_cur
     if cur != base_cur:
-        total *= D(item.exchange_rate) or Decimal('1')
+        # Mesma prioridade de `_item_calc`: câmbio manual do item, senão a
+        # cotação travada do roteiro, senão 1 (e `compute()` já avisa da moeda
+        # sem cotação nos `warnings` da aba Valores).
+        if item.exchange_rate and D(item.exchange_rate) > 0:
+            total *= D(item.exchange_rate)
+        else:
+            total *= _rate_of(cur, base_cur, rates)[0]
     bp = D(base_pax)
     if item.cost_type == 'group':
         if item.rateio_rule == 'none':
             # 'Sem divisão': o valor lançado já é por pessoa.
             return total
-        div = D(item.rateio_qty) if item.rateio_rule == 'custom' else bp
+        # Rateio personalizado sem quantidade cai na quantidade-base, como o
+        # front (`Number(it.rateio_qty) || pagantes`). Antes o divisor vazio
+        # zerava o opcional — e o site mostrava o passeio de graça.
+        div = (D(item.rateio_qty) or bp) if item.rateio_rule == 'custom' else bp
         return total / div if div > 0 else ZERO
     if item.basis == 'block_total':
         return total / bp if bp > 0 else total
@@ -251,12 +264,20 @@ def optional_values(itinerary):
     cfg = getattr(itinerary, 'pricing', None)
     base_pax = getattr(cfg, 'base_pax', None) or 15
     base_cur = itinerary.base_currency or 'USD'
+    rates = _rate_map(itinerary)
     valores, labels = {}, {}
     for item in itinerary.cost_items.all():
         oid = (item.optional_id or '').strip()
         if not oid:
             continue
-        valores[oid] = valores.get(oid, ZERO) + _valor_opcional_item(item, base_pax, base_cur)
+        # Custo DESATIVADO fica guardado mas fora da conta — é o que o botão
+        # "Ativo" da aba Valores promete, e é o que `compute()` faz com o resto.
+        # `included_in_price` NÃO filtra aqui: todo opcional nasce com ele
+        # desligado (ValoresTab.jsx), justamente porque não é do preço do
+        # pacote — filtrar por ele esvaziaria a lista.
+        if not item.is_active:
+            continue
+        valores[oid] = valores.get(oid, ZERO) + _valor_opcional_item(item, base_pax, base_cur, rates)
         if not labels.get(oid) and (item.optional_label or '').strip():
             labels[oid] = item.optional_label.strip()
     return valores, labels
