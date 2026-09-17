@@ -243,17 +243,30 @@ class RoteiroViewSet(viewsets.ReadOnlyModelViewSet):
             nq = normalize_text(bruto.strip())
             if len(nq) < 3:
                 continue
-            qs = (ConfigCity.objects
-                  .filter(Q(name_ascii=nq) | Q(aliases__icontains=nq) | Q(name_ascii__startswith=nq))
-                  .select_related('state__country__continent'))
+            # Os OUTROS NOMES da cidade entram aqui também (`ConfigPlaceName`):
+            # um ponto do mapa escrito "Cidade do México" tem de achar Mexico
+            # City como acha na busca de lugar. Enquanto isto olhava só a coluna
+            # `aliases`, conhecia 78 apelidos de anos atrás e ignorava os 341 mil
+            # que a importação trouxe.
+            from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
+            por_nome = ids_que_casam(nq, 'cidade')
+            achado = Q(name_ascii=nq) | Q(aliases__icontains=nq) | Q(name_ascii__startswith=nq)
+            if por_nome:
+                achado |= Q(id__in=por_nome)
+            qs = ConfigCity.objects.filter(achado).select_related('state__country__continent')
             if prefer:
                 qs = qs.annotate(_pref=Case(
                     When(state__country_id__in=prefer, then=Value(0)),
                     default=Value(1), output_field=IntegerField()))
             # Nome exato antes de "começa com"; país do roteiro antes dos demais.
-            qs = qs.annotate(_exato=Case(When(name_ascii=nq, then=Value(0)),
-                                         default=Value(1), output_field=IntegerField()))
-            ordem = (['_pref'] if prefer else []) + ['_exato', 'name']
+            exatos = ids_com_nome_exato(nq, 'cidade')
+            qs = qs.annotate(_exato=Case(
+                *([When(id__in=exatos, then=Value(0))] if exatos else []),
+                When(name_ascii=nq, then=Value(0)),
+                default=Value(1), output_field=IntegerField()))
+            # Entre duas cidades de mesmo nome, a maior — com o catálogo do
+            # mundo, "Paris" bate em oito lugares e sete são vilarejos.
+            ordem = (['_pref'] if prefer else []) + ['_exato', '-populacao', 'name']
             cidade = qs.order_by(*ordem).first()
             if cidade:
                 return Response({'city': CitySerializer(cidade).data, 'point_title': titulo})

@@ -3,6 +3,24 @@ from rest_framework import serializers
 from .models import HomeContent, HomeDestinationCard, SiteContent
 
 
+def _imagem_conferida(value):
+    """Passa a imagem pelo pipeline central (`core.images` via
+    `validate_document_file`): valida o CONTEÚDO real, corta metadados (EXIF e
+    GPS) e devolve a versão re-encodada em WebP.
+
+    Sem isto, o campo aceitava qualquer arquivo com qualquer tamanho e o
+    guardava no storage PÚBLICO — um `.html` ali é uma página executável servida
+    pelo nosso domínio, e uma foto de celular entrega a casa de quem a tirou."""
+    if not value:
+        return value
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from passengers.validators import validate_document_file
+    try:
+        return validate_document_file(value, allow_images=True)
+    except DjangoValidationError as e:
+        raise serializers.ValidationError(e.messages)
+
+
 class HomeDestinationCardSerializer(serializers.ModelSerializer):
     destino_label = serializers.CharField(source='get_destino_slug_display', read_only=True)
 
@@ -10,6 +28,9 @@ class HomeDestinationCardSerializer(serializers.ModelSerializer):
         model = HomeDestinationCard
         fields = ['id', 'destino_slug', 'destino_label', 'title', 'image', 'order']
         read_only_fields = ['destino_slug', 'order']
+
+    def validate_image(self, value):
+        return _imagem_conferida(value)
 
 
 class HomeContentSerializer(serializers.ModelSerializer):

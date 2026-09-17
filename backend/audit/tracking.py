@@ -100,17 +100,23 @@ TRACKED_MODELS = {
     'ConfigCountry':        'País',
     'ConfigState':          'Estado',
     'ConfigCity':           'Cidade',
+    # Nome alternativo de um lugar. Só o que alguém escreve à mão chega aqui: a
+    # importação da internet grava em lote (`bulk_create`), que não dispara
+    # signal — e 136 mil linhas de importação não contam história nenhuma.
+    'ConfigPlaceName':      'Outro nome do lugar',
     'ConfigVaccine':        'Vacina',
     'ConfigGender':         'Gênero',
     'ConfigProfCard':       'Carteira profissional',
     'ConfigAccommodation':  'Tipo de acomodação',
     'ConfigShipCabin':      'Categoria de cabine',
     'ConfigFlightClass':    'Classe de voo',
-    'ConfigListCategory':   'Categoria de lista',
-    'ConfigItineraryCategory': 'Categoria de roteiro',
+    'ConfigItineraryCategory': 'Categoria do roteiro',
     'ConfigMaritimeCompany':'Companhia marítima',
     'ConfigTerrestreCompany':'Empresa terrestre',
     'ConfigCurrency':       'Moeda',
+    'AIPrompt':             'Prompt de IA',
+    'ConfigBank':           'Banco',
+    'ConfigBankAccountType':'Tipo de conta bancária',
     'ConfigInclusion':      'Item incluso',
     'ConfigSpecialDate':    'Data especial',
     'ConfigContinent':      'Continente',
@@ -166,12 +172,17 @@ TRACKED_MODELS = {
     'VoucherTemplate':          'Template de voucher',
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
+    'ConfigItineraryFee':       'Taxa padrão do roteiro',
     'ConfigFlightSegment':      'Segmento de voo (custo)',
     # Configurações que ficaram de fora quando a tela delas foi criada. Toda
     # linha de Configurações é auditada — cadastrar, editar e apagar aparecem no
     # Log do Sistema. Ver `tests_config_coverage.py`: ele quebra quando entra um
     # modelo novo de Configurações sem rótulo aqui, para isto não se repetir.
     'ConfigJobRole':            'Cargo',
+    # O GRUPO da pessoa na operadora ("Time de FIT", "Comercial"). Veio com a
+    # saída da tela de Contatos: ele decide como o site agrupa a equipe na
+    # página pública, então mudar um grupo muda o que o cliente vê — é log.
+    'ConfigTeam':               'Grupo da equipe',
     'AIConnector':              'Conector de IA',
     'PaymentGateway':           'Adquirente (gateway)',
     'CardBrand':                'Bandeira de cartão',
@@ -179,6 +190,7 @@ TRACKED_MODELS = {
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
     'PaymentSettings':          'Arredondamento padrão dos pagamentos',
+    'PricingSettings':          'Padrões dos valores (cálculo do roteiro)',
     # ── Faltavam: linhas do negócio que ninguém via mudar ──────────────────
     'ContactDepartment':        'Departamento (contatos)',
     'ContactPerson':            'Contato',

@@ -133,6 +133,14 @@ class ConfigCountry(models.Model):
         self.name_ascii = normalize_text(self.name)
         super().save(*args, **kwargs)
 
+    # ONDE FICA, para o mapa. Calculado das cidades (ver
+    # `config_api/pontosNoMapa.py`): o catálogo não recebe essa coordenada de
+    # fonte nenhuma, e a lista de lugares precisa dela para mostrar a prévia no
+    # mapa ao passar o mouse. `zoom` é o quanto se afasta para o lugar caber.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
+    zoom       = models.PositiveSmallIntegerField('Zoom do mapa', null=True, blank=True)
+
     class Meta:
         ordering = ['name']
         verbose_name = 'País'
@@ -152,6 +160,14 @@ class ConfigState(models.Model):
         self.name_ascii = normalize_text(self.name)
         super().save(*args, **kwargs)
 
+    # ONDE FICA, para o mapa. Calculado das cidades (ver
+    # `config_api/pontosNoMapa.py`): o catálogo não recebe essa coordenada de
+    # fonte nenhuma, e a lista de lugares precisa dela para mostrar a prévia no
+    # mapa ao passar o mouse. `zoom` é o quanto se afasta para o lugar caber.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
+    zoom       = models.PositiveSmallIntegerField('Zoom do mapa', null=True, blank=True)
+
     class Meta:
         ordering = ['name']
         unique_together = [('country', 'name')]
@@ -159,6 +175,83 @@ class ConfigState(models.Model):
 
     def __str__(self):
         return f'{self.name} ({self.country.name})'
+
+
+class ConfigPlaceName(models.Model):
+    """UM NOME A MAIS de um lugar do catálogo — país, estado ou cidade.
+
+    O catálogo guarda UM nome por lugar, e ele veio das fontes em inglês/local:
+    "Munich", "Netherlands", "Florence". Quem trabalha aqui escreve "Munique",
+    "Holanda", "Florença" — e não achava nada. Pior: a mesma cidade tem grafia
+    diferente em cada lugar ("Kraków"/"Cracóvia"/"Krakow"), e quem digita não
+    tem obrigação de saber qual delas o banco guardou.
+
+    Cada linha aqui é UM nome alternativo. A busca casa por eles do mesmo jeito
+    que casa pelo nome principal, então "Holanda" acha Netherlands na primeira
+    tecla.
+
+    · **O nome principal continua onde estava.** Esta tabela só ACRESCENTA: ela
+      não renomeia, não substitui e não apaga nada. É o que garante que nenhum
+      roteiro perca a cidade dele — os 13 vínculos que apontam para o catálogo
+      continuam apontando para as mesmas linhas, com os mesmos ids.
+    · **Um lugar por linha**: exatamente um dos três vínculos preenchido. A
+      alternativa (uma coluna "tipo" + id solto) perderia a integridade — um
+      apelido sobreviveria à cidade que descreve.
+    · **O que se busca é o normalizado** (`name_ascii`): minúsculo, sem acento.
+      Quem escreve "sao paulo" tem de achar "São Paulo".
+    """
+    FONTES = [
+        ('manual', 'Escrito à mão'),
+        ('geonames', 'GeoNames'),
+        ('paises', 'Catálogo de países'),
+        # O nome que o lugar TINHA antes de o catálogo passar para português
+        # (ver `config_api/nomesEmPortugues.py`): "Brussels" continua achando
+        # Bruxelas, e é por esta linha que se sabe como o lugar se chamava.
+        ('renomeacao', 'Nome anterior do lugar'),
+    ]
+
+    country = models.ForeignKey('ConfigCountry', null=True, blank=True, on_delete=models.CASCADE,
+                                related_name='outros_nomes', verbose_name='País')
+    state   = models.ForeignKey('ConfigState', null=True, blank=True, on_delete=models.CASCADE,
+                                related_name='outros_nomes', verbose_name='Estado')
+    city    = models.ForeignKey('ConfigCity', null=True, blank=True, on_delete=models.CASCADE,
+                                related_name='outros_nomes', verbose_name='Cidade')
+
+    name       = models.CharField('Nome', max_length=150)
+    name_ascii = models.CharField(max_length=150, blank=True, default='', db_index=True)
+    #: De onde veio ('pt', 'en', 'es'…) quando a fonte informa. Só documenta.
+    idioma     = models.CharField('Idioma', max_length=12, blank=True, default='')
+    fonte      = models.CharField('Origem', max_length=12, choices=FONTES, default='manual')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Outro nome do lugar'
+        verbose_name_plural = 'Outros nomes dos lugares'
+        ordering = ['name']
+        constraints = [
+            # Exatamente UM vínculo. Sem isto, uma linha órfã (ou presa a dois
+            # lugares) vira um apelido que aparece na busca de quem não pediu.
+            models.CheckConstraint(
+                name='nome_de_lugar_tem_um_dono',
+                condition=(
+                    models.Q(country__isnull=False, state__isnull=True, city__isnull=True)
+                    | models.Q(country__isnull=True, state__isnull=False, city__isnull=True)
+                    | models.Q(country__isnull=True, state__isnull=True, city__isnull=False)
+                ),
+            ),
+            models.UniqueConstraint(fields=['country', 'name_ascii'], name='nome_unico_por_pais'),
+            models.UniqueConstraint(fields=['state', 'name_ascii'], name='nome_unico_por_estado'),
+            models.UniqueConstraint(fields=['city', 'name_ascii'], name='nome_unico_por_cidade'),
+        ]
+
+    def save(self, *args, **kwargs):
+        from .textsearch import normalize_text
+        self.name = (self.name or '').strip()
+        self.name_ascii = normalize_text(self.name)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
 
 
 class ConfigGender(models.Model):
@@ -250,6 +343,18 @@ class ConfigPaymentPlan(models.Model):
     # Favorito: os modelos marcados entram AUTOMATICAMENTE em cada roteiro novo
     # (o usuário pode desmarcar/editar a cópia só no roteiro).
     is_favorite          = models.BooleanField('Favorito', default=False, db_index=True)
+    # ── PARA QUE TIPO DE ROTEIRO ESTE MODELO SERVE ──────────────────────────
+    # O mesmo pacote não se paga do mesmo jeito em toda parte: bloqueio de
+    # parceiro costuma ter entrada maior e menos parcelas do que produto
+    # próprio. Antes, "favorito" mandava o modelo para TODO roteiro novo e
+    # quem montava apagava na mão o que não servia.
+    #
+    # Os valores são os MESMOS do roteiro (`Itinerary.PRODUCT_KIND_CHOICES` e
+    # `PRODUCT_ORIGIN_CHOICES`) — é o que permite casar um com o outro.
+    # LISTA VAZIA = serve a qualquer um: é o padrão, e é o que mantém os
+    # modelos que já existiam funcionando como antes.
+    product_kinds        = models.JSONField('Modalidades atendidas', default=list, blank=True)
+    product_origins      = models.JSONField('Origens atendidas', default=list, blank=True)
     created_at           = models.DateTimeField('Criado em', auto_now_add=True)
     updated_at           = models.DateTimeField('Atualizado em', auto_now=True)
 
@@ -465,6 +570,7 @@ class CustomDocType(models.Model):
 
 class CustomDocField(models.Model):
     """Campo de um tipo de documento."""
+    from core.formatoDoCampo import CAIXAS as FORMATO_CAIXAS, CHARSETS as FORMATO_CHARSETS
     FIELD_TYPES = [
         ('text',       'Texto livre'),
         ('date',       'Data'),
@@ -482,6 +588,23 @@ class CustomDocField(models.Model):
     order      = models.PositiveIntegerField('Ordem', default=0)
     # Para campo tipo 'country': 'country_only' | 'country_state' | 'country_state_city'
     subtype    = models.CharField('Subtipo', max_length=30, blank=True, default='')
+
+    # ── COMO O CAMPO DE TEXTO SE COMPORTA AO SER DIGITADO ──────────────────
+    # Um número de passaporte é maiúsculo e sem espaço; um RG é só dígito; o
+    # nome da mãe é livre. Sem dizer isso, o mesmo campo chegava de dez jeitos
+    # ("ab 123 456", "AB123456 ", "12.345.678-9") na mesma coluna. A regra vale
+    # na tela E no servidor (`core/formatoDoCampo.py`) — a página do link está
+    # fora do sistema, e regra que só existe na tela não é regra.
+    charset      = models.CharField('Caracteres aceitos', max_length=14,
+                                    choices=FORMATO_CHARSETS, default='livre')
+    allow_spaces = models.BooleanField('Aceita espaços', default=True)
+    text_case    = models.CharField('Caixa', max_length=8, choices=FORMATO_CAIXAS, default='livre')
+    # Teto de caracteres (None = sem teto). Vale sozinho e também é calculado
+    # pelo desenho, quando ele existe.
+    max_length   = models.PositiveSmallIntegerField('Máximo de caracteres', null=True, blank=True)
+    # O DESENHO do campo: "2 números · espaço (ou nada) · números". Lista de
+    # pedaços na ordem — ver `core/formatoDoCampo.py`. Vazia = sem desenho.
+    pattern      = models.JSONField('Desenho do campo', default=list, blank=True)
 
     class Meta:
         ordering = ['order']
@@ -532,6 +655,14 @@ class ConfigCity(models.Model):
     # a segunda vez (e a de todo mundo) não depende de ninguém.
     latitude   = models.FloatField('Latitude',  null=True, blank=True)
     longitude  = models.FloatField('Longitude', null=True, blank=True)
+    # QUANTA GENTE MORA — o desempate da busca.
+    #
+    # Com o catálogo do mundo inteiro (3,4 milhões de lugares), procurar
+    # "munique" passou a devolver Muñique, um povoado espanhol de trezentos
+    # habitantes cujo nome, sem acento, é exatamente isso — e Munich ficava
+    # atrás, porque o desempate era alfabético. Nome igual acontece o tempo
+    # todo; o que separa um lugar do outro é o tamanho dele.
+    populacao  = models.PositiveIntegerField('População', default=0, db_index=True)
 
     def save(self, *args, **kwargs):
         from .textsearch import normalize_text
@@ -682,18 +813,6 @@ class ConfigShipCabin(models.Model):
         return f'{self.category} - {self.name}' if self.category else self.name
 
 
-class ConfigListCategory(models.Model):
-    name = models.CharField('Nome', max_length=100, unique=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Categoria de lista'
-        verbose_name_plural = 'Categorias de lista'
-
-    def __str__(self):
-        return self.name
-
-
 class Airline(models.Model):
     name        = models.CharField('Nome', max_length=200, db_index=True)
     iata_code   = models.CharField('Código IATA', max_length=10, blank=True, db_index=True)
@@ -721,7 +840,7 @@ class AIConnector(models.Model):
     site da escolhida numa aba nova. Nada é enviado para elas pelo sistema; é só
     um link. Cadastrado em Configurações › Conectores de IA."""
     name        = models.CharField('Nome', max_length=120, db_index=True)
-    url         = models.URLField('Link do site', max_length=500)
+    url         = models.URLField('Link do site', max_length=2000)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     logo        = models.ImageField('Logo', upload_to=ai_logo_path, storage=public_media_storage,
                                     null=True, blank=True)
     is_favorite = models.BooleanField('Favorito', default=False, db_index=True)
@@ -784,7 +903,7 @@ class BusMap(models.Model):
 
     # ── A ficha do ônibus ────────────────────────────────────────────────────
     bus_class   = models.CharField('Classe', max_length=100, blank=True, default='')
-    website     = models.CharField('Site', max_length=500, blank=True, default='')
+    website     = models.CharField('Site', max_length=2000, blank=True, default='')  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     description = models.TextField('Descrição', blank=True, default='')
     attractions = models.JSONField('A bordo', default=list, blank=True)
 
@@ -891,7 +1010,7 @@ class OperatingCompany(models.Model):
     phone          = models.CharField('Telefone fixo', max_length=20, blank=True)
     mobile         = models.CharField('Celular', max_length=20, blank=True)
     email          = models.EmailField('E-mail', blank=True)
-    website        = models.CharField('Site', max_length=300, blank=True)
+    website        = models.CharField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     address        = models.CharField('Endereço', max_length=300, blank=True)
     # Convite automático ao criar agência: quando LIGADO, o usuário admin criado
     # junto com a agência recebe o e-mail de convite para definir a própria senha.
@@ -1096,6 +1215,63 @@ class PaymentSettings(models.Model):
         return obj
 
 
+class PricingSettings(models.Model):
+    """Singleton dos PADRÕES DO CÁLCULO dos roteiros (aba Valores).
+
+    Quantidade-base, gratuidades, markup e taxa final vinham escritos no código
+    (15 pagantes, markup 80, taxa 0) — a casa que trabalha com outro número
+    corrigia isso em TODO roteiro novo, na mão, e bastava esquecer uma vez para o
+    preço sair errado.
+
+    Aqui fica o padrão da casa. Roteiro novo NASCE com ele; mudar o padrão depois
+    não mexe em roteiro que já existe — a mesma regra do arredondamento
+    (`PaymentSettings`) e dos percentuais de reserva (`ReservationSettings`).
+    Mexer no cálculo de um roteiro já montado é decisão de quem o montou, não
+    efeito colateral de uma configuração.
+    """
+    FREE_MODE_CHOICES = [
+        ('absorbed', 'Pagantes financiam os gratuitos'),
+        ('excluded', 'Cortesia do fornecedor (não gera custo)'),
+    ]
+    MARGIN_MODE_CHOICES = [('percent', 'Percentual'), ('decimal', 'Fator decimal')]
+
+    base_pax   = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
+    free_pax   = models.PositiveIntegerField('Passageiros gratuitos', default=0)
+    free_mode  = models.CharField('Tratamento dos gratuitos', max_length=12,
+                                  choices=FREE_MODE_CHOICES, default='absorbed')
+    # Markup por DIVISÃO: venda = net / fator (80 = fator 0,80).
+    margin_mode    = models.CharField('Tipo do markup', max_length=8, choices=MARGIN_MODE_CHOICES, default='percent')
+    margin_percent = models.DecimalField('Markup (valor)', max_digits=9, decimal_places=4, default=Decimal('80'))
+    # Taxa aplicada DEPOIS do markup, na aba Preços finais.
+    final_fee_percent = models.DecimalField('Taxa final (%)', max_digits=9, decimal_places=4, default=Decimal('0'))
+    # Limites de grupo e piso de margem: em branco = o roteiro nasce sem eles.
+    min_pax    = models.PositiveIntegerField('Quantidade mínima', null=True, blank=True)
+    max_pax    = models.PositiveIntegerField('Quantidade máxima estimada', null=True, blank=True)
+    min_margin_percent = models.DecimalField('Margem mínima (%)', max_digits=9, decimal_places=4, null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Padrões dos valores'
+        verbose_name_plural = 'Padrões dos valores'
+
+    def __str__(self):
+        return 'Padrões dos valores'
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    # Os campos que um roteiro NOVO herda daqui. `notes`, os percentuais de
+    # reserva e o resto não entram: ou são do roteiro, ou têm padrão próprio.
+    CAMPOS_HERDADOS = ('base_pax', 'free_pax', 'free_mode', 'margin_mode',
+                       'margin_percent', 'final_fee_percent',
+                       'min_pax', 'max_pax', 'min_margin_percent')
+
+    def valores_para_roteiro_novo(self):
+        "Dicionário pronto para criar o `ItineraryPricingConfig` de um roteiro."
+        return {c: getattr(self, c) for c in self.CAMPOS_HERDADOS}
+
+
 class ReservationSettings(models.Model):
     """Singleton de configurações de reserva.
 
@@ -1122,12 +1298,19 @@ class ReservationSettings(models.Model):
 
 
 class ConfigItineraryCategory(models.Model):
-    """Categoria de roteiro (ex: Grupos Internacionais, Grupos Nacionais)."""
+    """Categoria do roteiro (ex: Grupos Internacionais, Grupos Nacionais).
+
+    Cadastro ÚNICO: era dividido em dois — este e `ConfigListCategory`, que a
+    tela chamava de "Categoria de Acomodações" e alimentava a categoria da lista
+    de passageiros. Os dois classificavam a mesma coisa (a viagem), com nomes
+    diferentes e conteúdos que divergiam; a lista, aliás, nasce do roteiro e já
+    herdava a categoria dele. A migração `config_api/0121` juntou os nomes aqui.
+    """
     name = models.CharField('Nome', max_length=200, unique=True)
 
     class Meta:
         ordering = ['name']
-        verbose_name = 'Categoria de Roteiro'
+        verbose_name = 'Categoria do Roteiro'
 
     def __str__(self):
         return self.name
@@ -1135,6 +1318,14 @@ class ConfigItineraryCategory(models.Model):
 
 class ConfigContinent(models.Model):
     name = models.CharField('Nome', max_length=100, unique=True)
+
+    # ONDE FICA, para o mapa. Calculado das cidades (ver
+    # `config_api/pontosNoMapa.py`): o catálogo não recebe essa coordenada de
+    # fonte nenhuma, e a lista de lugares precisa dela para mostrar a prévia no
+    # mapa ao passar o mouse. `zoom` é o quanto se afasta para o lugar caber.
+    latitude   = models.FloatField('Latitude',  null=True, blank=True)
+    longitude  = models.FloatField('Longitude', null=True, blank=True)
+    zoom       = models.PositiveSmallIntegerField('Zoom do mapa', null=True, blank=True)
 
     class Meta:
         ordering = ['name']
@@ -1147,7 +1338,7 @@ class ConfigContinent(models.Model):
 class ConfigMaritimeCompany(models.Model):
     """Companhia marítima / de cruzeiro (ex.: MSC, Costa, Royal Caribbean)."""
     name    = models.CharField('Nome', max_length=200, unique=True)
-    website = models.URLField('Site', blank=True)
+    website = models.URLField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
 
     class Meta:
         ordering = ['name']
@@ -1167,6 +1358,67 @@ class ConfigCostCategory(models.Model):
         ordering = ['name']
         verbose_name = 'Categoria de custo'
         verbose_name_plural = 'Categorias de custo'
+
+    def __str__(self):
+        return self.name
+
+
+class ConfigItineraryFee(models.Model):
+    """TAXA PADRÃO DO ROTEIRO — o custo que TODO roteiro tem.
+
+    Taxa de serviço, taxa de emissão, seguro obrigatório: são custos que se
+    repetem em todo roteiro e eram digitados de novo, um por um, na aba Valores
+    de cada um. Quem esquecia, vendia sem eles.
+
+    Aqui eles são cadastrados UMA vez e o roteiro NOVO já nasce com os que
+    servem a ele — cada um vira um item de custo comum (entra no preço de venda,
+    aparece na aba Valores), editável ou removível só naquele roteiro. Mudar a
+    taxa aqui depois NÃO mexe nos roteiros já criados: o custo do roteiro é o
+    que foi cotado para aquela viagem, e mudar preço de roteiro vendido por um
+    acerto de cadastro seria o contrário do que se espera.
+
+    A QUEM CADA TAXA SERVE é a mesma regra dos modelos de pagamento
+    (`core/modelosDePagamento.py::plano_serve`, reaproveitada): a taxa vale para
+    as modalidades e origens marcadas, e LISTA VAZIA quer dizer "qualquer uma".
+    Um bloqueio de parceiro não carrega as mesmas taxas de um produto próprio.
+    """
+    COST_TYPE_CHOICES = [('per_person', 'Por pessoa'), ('group', 'Do grupo')]
+    # 'base' divide pelo nº de passageiros do roteiro; 'none' é valor por pessoa
+    # que não se divide. São os mesmos nomes do item de custo, para a cópia ser
+    # direta e não haver tradução no meio.
+    RATEIO_CHOICES = [('base', 'Quantidade-base'), ('none', 'Sem divisão')]
+
+    name         = models.CharField('Nome da taxa', max_length=200)
+    # ONDE ELA ENTRA NO ROTEIRO. Taxa é cobrada À PARTE: vai para a aba Taxas da
+    # aba Valores (`ItineraryCostItem.is_fee`), fica fora do preço net e vira
+    # valor separado na coluna Taxas da acomodação — é assim que a operadora
+    # vende (preço + taxas) e é o padrão daqui. Desligado, a mesma linha vira um
+    # custo comum, dentro do preço, na aba do custo.
+    is_fee       = models.BooleanField('Cobrada à parte (aba Taxas)', default=True)
+    category     = models.CharField('Categoria', max_length=60, blank=True, default='Taxas')
+    supplier     = models.CharField('Fornecedor', max_length=160, blank=True, default='')
+    cost_type    = models.CharField('Tipo de custo', max_length=12, choices=COST_TYPE_CHOICES, default='per_person')
+    rateio_rule  = models.CharField('Regra de rateio', max_length=14, choices=RATEIO_CHOICES, default='base')
+    # Moeda vazia = moeda base do roteiro. Guardar a moeda aqui evita que uma
+    # taxa em dólar vire reais ao entrar num roteiro com outra base.
+    currency     = models.CharField('Moeda', max_length=3, blank=True, default='')
+    unit_value   = models.DecimalField('Valor', max_digits=18, decimal_places=6, default=0)
+    notes        = models.TextField('Observações', blank=True, default='')
+    # Desligada continua cadastrada, mas para de entrar em roteiro novo — é o
+    # que permite suspender uma taxa sem perder o cadastro dela.
+    is_active    = models.BooleanField('Ativa', default=True, db_index=True)
+    order        = models.PositiveIntegerField('Ordem', default=0)
+    # Mesmos valores de `Itinerary.PRODUCT_KIND_CHOICES` / `PRODUCT_ORIGIN_CHOICES`
+    # — é o que permite casar a taxa com o roteiro. Vazio = serve a qualquer um.
+    product_kinds   = models.JSONField('Modalidades atendidas', default=list, blank=True)
+    product_origins = models.JSONField('Origens atendidas', default=list, blank=True)
+    created_at   = models.DateTimeField('Criada em', auto_now_add=True)
+    updated_at   = models.DateTimeField('Atualizada em', auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Taxa padrão do roteiro'
+        verbose_name_plural = 'Taxas padrão do roteiro'
 
     def __str__(self):
         return self.name
@@ -1260,6 +1512,63 @@ class ConfigCurrency(models.Model):
         return f'{self.code} — {self.name}'
 
 
+class AIPrompt(models.Model):
+    """O TEXTO de um prompt de IA, quando a operadora quis mudar o padrão.
+
+    Todo prompt do sistema (montar o roteiro, importar hotéis, pontos do mapa,
+    lâmina, slides…) nasce com um texto escrito no código — é ele que produz o
+    resultado que o sistema espera de volta. Esta tabela guarda SÓ a versão
+    editada: sem linha aqui, vale o padrão. É o que permite mexer no texto sem
+    mexer no sistema, e voltar atrás apagando a linha ("Restaurar padrão").
+
+    `key` é a chave do prompt no catálogo do front (`utils/promptsDaIA.js`) —
+    prompt que sai do catálogo simplesmente para de ser usado, e a linha órfã
+    não atrapalha ninguém.
+    """
+    key        = models.CharField('Prompt', max_length=60, unique=True)
+    text       = models.TextField('Texto')
+    updated_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+', verbose_name='Alterado por')
+    updated_at = models.DateTimeField('Alterado em', auto_now=True)
+
+    class Meta:
+        ordering = ['key']
+        verbose_name = 'Prompt de IA'
+        verbose_name_plural = 'Prompts de IA'
+
+    def __str__(self):
+        return self.key
+
+
+class ConfigBank(models.Model):
+    """Banco — a lista do campo "Banco" das contas bancárias da agência
+    (Agências › Dados bancários). O nome já traz o código COMPE quando há
+    ("341 — Itaú Unibanco"): é como se procura e como aparece na conta."""
+    name = models.CharField('Nome', max_length=150, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Banco'
+        verbose_name_plural = 'Bancos'
+
+    def __str__(self):
+        return self.name
+
+
+class ConfigBankAccountType(models.Model):
+    """Tipo de conta bancária (corrente, poupança, de pagamento…) — a lista do
+    campo "Tipo de conta" das contas bancárias da agência."""
+    name = models.CharField('Nome', max_length=80, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Tipo de conta bancária'
+        verbose_name_plural = 'Tipos de conta bancária'
+
+    def __str__(self):
+        return self.name
+
+
 
 
 class ConfigHotelCategory(models.Model):
@@ -1281,7 +1590,7 @@ class ConfigHotel(models.Model):
     name        = models.CharField('Nome', max_length=300, db_index=True)
     city        = models.ForeignKey(ConfigCity, null=True, blank=True, on_delete=models.SET_NULL, related_name='hotels')
     categories  = models.ManyToManyField(ConfigHotelCategory, blank=True, related_name='hotels')
-    website     = models.CharField('Site', max_length=500, blank=True)
+    website     = models.CharField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     phone       = models.CharField('Telefone', max_length=40, blank=True)
     description = models.TextField('Descrição', blank=True, default='')
     # False = hotel criado só para um roteiro (não aparece no catálogo geral).
@@ -1341,7 +1650,7 @@ class ConfigBoat(models.Model):
     """
     kind        = models.CharField('Tipo', max_length=10, choices=TIPO_DE_VEICULO, default='navio', db_index=True)
     name        = models.CharField('Nome', max_length=300, db_index=True)
-    website     = models.CharField('Site', max_length=500, blank=True)
+    website     = models.CharField('Site', max_length=2000, blank=True)  # Site cabe inteiro: link de reserva/afiliado com parâmetros passa fácil de 300 caracteres.
     description = models.TextField('Descrição', blank=True, default='')
     # False = barco criado só para um roteiro (não aparece no catálogo geral).
     is_global   = models.BooleanField('No catálogo geral', default=True, db_index=True)
@@ -1469,6 +1778,14 @@ class PaymentGateway(models.Model):
     is_active = models.BooleanField('Em uso', default=True)
     notes     = models.TextField('Observações', blank=True, default='')
     order     = models.PositiveIntegerField('Ordem', default=0)
+
+    # QUANDO O DINHEIRO CAI. Na venda no cartão quem define a data não é a
+    # agência: a adquirente repassa a 1ª parcela ~30 dias depois da compra e as
+    # seguintes de 30 em 30 — e cada contrato de adquirência tem o seu prazo.
+    # Sem estes dois números, o contrato pedia ao vendedor uma data que ele não
+    # tem como saber, e o Financeiro mostrava um recebível na data errada.
+    first_settlement_days    = models.PositiveSmallIntegerField('Repasse da 1ª parcela (dias após a compra)', default=30)
+    settlement_interval_days = models.PositiveSmallIntegerField('Intervalo entre repasses (dias)', default=30)
 
     class Meta:
         ordering = ['order', 'name']

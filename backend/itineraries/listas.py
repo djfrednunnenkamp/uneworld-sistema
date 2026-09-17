@@ -24,6 +24,9 @@ RE_TPL = re.compile(r'data-tpl\s*=\s*["\']?1["\']?', re.I)
 # pessoa ligou ao adicional.
 RE_CLS = re.compile(r'data-cls\s*=\s*["\']([^"\']*)["\']', re.I)
 RE_TAGS = re.compile(r'<[^>]*>')
+# Os itens do template que ESTE roteiro tirou. Vive na <ul> porque é memória do
+# que não está mais na lista — ver `aplicarEdicaoDaLista` no front.
+RE_TPL_OFF = re.compile(r'<ul\b[^>]*\bdata-tpl-off\s*=\s*["\']([^"\']*)["\']', re.I)
 
 
 class _Vazio:
@@ -52,10 +55,19 @@ def ler_lista(html):
     return itens
 
 
-def escrever_lista(itens):
+def ler_dispensados(html):
+    """Ids dos itens do template que este roteiro tirou."""
+    m = RE_TPL_OFF.search(html or '')
+    return [s.strip() for s in m.group(1).split(',') if s.strip()] if m else []
+
+
+def escrever_lista(itens, dispensados=None):
     vivos = [i for i in itens if RE_TAGS.sub('', i['html']).strip()]
     if not vivos:
         return ''
+    # Ordem alfabética: o front escreve a mesma lista, e ordem diferente seria
+    # HTML diferente — o roteiro acenderia "pendente" sem ninguém ter mexido.
+    fora = sorted({s for s in (str(x).strip() for x in (dispensados or [])) if s})
     linhas = []
     for i in vivos:
         attrs = [f'data-id="{i["id"]}"']
@@ -68,13 +80,23 @@ def escrever_lista(itens):
         if i.get('do_template'):
             attrs.append('data-tpl="1"')
         linhas.append(f'<li {" ".join(attrs)}>{i["html"]}</li>')
-    return '<ul>' + ''.join(linhas) + '</ul>'
+    abre = f'<ul data-tpl-off="{",".join(fora)}">' if fora else '<ul>'
+    return abre + ''.join(linhas) + '</ul>'
 
 
 def mesclar_com_template(atual_html, template_html):
-    """Itens do template em cima e no rodapé; o do roteiro, no meio."""
+    """Itens do template em cima e no rodapé; o do roteiro, no meio.
+
+    Não volta o que o roteiro já resolveu: o item do template que ele REESCREVEU
+    (virou dele, com o mesmo id) nem o que ele TIROU. Sem isso, a primeira
+    mudança no template desfazia as duas coisas — a reescrita virava item
+    repetido e o tirado reaparecia.
+    """
     proprios = [i for i in ler_lista(atual_html) if not i['do_template']]
-    do_tpl = [{**i, 'do_template': True} for i in ler_lista(template_html)]
+    meus = {i['id'] for i in proprios if i['id']}
+    fora = set(ler_dispensados(atual_html))
+    do_tpl = [{**i, 'do_template': True} for i in ler_lista(template_html)
+              if not (i['id'] and (i['id'] in meus or i['id'] in fora))]
     return escrever_lista(
         [i for i in do_tpl if i['pos'] != 'rodape'] + proprios
-        + [i for i in do_tpl if i['pos'] == 'rodape'])
+        + [i for i in do_tpl if i['pos'] == 'rodape'], fora)

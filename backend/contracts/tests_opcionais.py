@@ -118,7 +118,7 @@ class OpcionaisDoContratoTest(TestCase):
         rev = build_review_data(c)
         self.assertEqual(Decimal(rev['optionals_total_usd']), Decimal('500.00'))
         self.assertEqual(Decimal(rev['total_usd']), Decimal(d['total_usd']))
-        self.assertEqual(rev['optionals'][0]['passengers'], ['Fred', 'Maria'])
+        self.assertEqual(rev['optionals'][0]['passengers'], ['FRED', 'MARIA'])
 
 
 class ValorDoOpcionalPrecisaDePermissaoTest(TestCase):

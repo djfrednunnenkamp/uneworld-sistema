@@ -224,6 +224,10 @@ class UserPermissions(models.Model):
     roteiros_images_from_gallery = models.BooleanField(default=False)  # pode puxar imagens da galeria pros roteiros
     # Permissão restrita: SÓ editar/enviar as imagens das LÂMINAS do roteiro (nada mais).
     roteiros_laminas_edit = models.BooleanField(default=False)
+    # Mesma ideia, para os VÍDEOS dos anexos do roteiro (kind='video'): SÓ eles, nada mais.
+    roteiros_videos_edit = models.BooleanField(default=False)
+    # Desmarcar cláusula PADRÃO (estrelinha) num roteiro — ver Itinerary.clauses_removed.
+    roteiros_clausulas_padrao = models.BooleanField(default=False)
     # ── Os botões de IA do roteiro, um a um ──────────────────────────────────
     # Cada "Importar/Montar com IA" tem a sua chave: quem cuida do aéreo pode
     # ganhar a IA dos VOOS sem ganhar a do roteiro inteiro. São permissões de
@@ -483,11 +487,6 @@ class UserPermissions(models.Model):
     settings_ship_cabins_delete          = models.BooleanField(default=False)
     settings_ship_cabins_bulk_import     = models.BooleanField(default=False)
     settings_ship_cabins_export          = models.BooleanField(default=False)
-    settings_list_categories_view         = models.BooleanField(default=False)
-    settings_list_categories_edit         = models.BooleanField(default=False)
-    settings_list_categories_delete       = models.BooleanField(default=False)
-    settings_list_categories_bulk_delete  = models.BooleanField(default=False)
-    settings_list_categories_bulk_import  = models.BooleanField(default=False)
     settings_airports_view           = models.BooleanField(default=False)
     settings_airports_edit           = models.BooleanField(default=False)
     settings_airports_delete         = models.BooleanField(default=False)
@@ -526,6 +525,17 @@ class UserPermissions(models.Model):
     settings_currencies_view             = models.BooleanField(default=False)
     settings_currencies_edit             = models.BooleanField(default=False)
     settings_currencies_delete           = models.BooleanField(default=False)
+    # Bancos e tipos de conta — as listas das contas bancárias da agência.
+    # Prompts de IA — o texto que o sistema manda para a IA, editável.
+    settings_ai_prompts_view             = models.BooleanField(default=False, db_default=False)
+    settings_ai_prompts_edit             = models.BooleanField(default=False, db_default=False)
+    settings_ai_prompts_delete           = models.BooleanField(default=False, db_default=False)
+    settings_banks_view                  = models.BooleanField(default=False, db_default=False)
+    settings_banks_edit                  = models.BooleanField(default=False, db_default=False)
+    settings_banks_delete                = models.BooleanField(default=False, db_default=False)
+    settings_bank_account_types_view     = models.BooleanField(default=False, db_default=False)
+    settings_bank_account_types_edit     = models.BooleanField(default=False, db_default=False)
+    settings_bank_account_types_delete   = models.BooleanField(default=False, db_default=False)
     settings_cost_categories_view        = models.BooleanField(default=False)
     settings_cost_categories_edit        = models.BooleanField(default=False)
     settings_cost_categories_delete      = models.BooleanField(default=False)
@@ -671,7 +681,6 @@ class UserPermissions(models.Model):
     settings_list_additionals_export     = models.BooleanField(default=False)
     settings_crew_roles_export           = models.BooleanField(default=False)
     settings_accommodations_export       = models.BooleanField(default=False)
-    settings_list_categories_export      = models.BooleanField(default=False)
     settings_airports_export             = models.BooleanField(default=False)
     settings_airlines_export             = models.BooleanField(default=False)
     settings_bus_maps_export             = models.BooleanField(default=False)

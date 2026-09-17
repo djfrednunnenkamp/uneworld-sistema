@@ -25,7 +25,7 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
                      ItineraryInventoryBlock, ItineraryCostPayment, ItineraryMapPoint)
 from .serializers import (ItinerarySerializer, ItineraryListSerializer,
-                          ItineraryImageSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
+                          ItineraryImageSerializer, ItineraryPromotionSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
                           ItineraryHotelSerializer, ItineraryBoatSerializer, ItineraryBusSerializer,
                           ItineraryTerrestreDepartureSerializer, ItineraryTerrestreLegSerializer,
@@ -942,6 +942,9 @@ def _payment_plan_snapshot(p):
         # "Escolher forma de pagamento" do roteiro já mostra os favoritos
         # marcados (e desmarcar remove), igual às formas adicionadas à mão.
         '_cfgId': p.id,
+        # `_vinculado`: esta cópia acompanha o modelo enquanto ninguém a editar
+        # dentro do roteiro (ver core/modelosDePagamento.py).
+        '_vinculado': True,
         'name': p.name,
         'a_vista': p.a_vista,
         'has_down_payment': p.has_down_payment,
@@ -1017,6 +1020,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         'cities__state__country__continent', 'countries__continent', 'airports', 'inclusions',
         'special_dates', 'continents',
         'days__city', 'days__images', 'images', 'shared_agencies', 'map_points__photos',
+        'promotions__images', 'promotions__hides_images',
     )
     pagination_class = StandardResultsPagination
     filter_backends  = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
@@ -1150,12 +1154,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # roteiro ainda não trouxe planos (criação em branco, não duplicação).
         if not it.payment_plans:
             from config_api.models import ConfigPaymentPlan
-            favs = ConfigPaymentPlan.objects.filter(is_favorite=True).order_by('name')
+            from core.modelosDePagamento import plano_serve
+            # E ele traz só os que SERVEM a este roteiro: a modalidade e a origem
+            # escolhidas na criação. Um bloqueio de parceiro não se paga como um
+            # produto próprio, e antes todo favorito caía em todo roteiro novo —
+            # quem montava apagava na mão o que não servia. Modelo sem
+            # classificação continua servindo a qualquer roteiro.
+            favs = [p for p in ConfigPaymentPlan.objects.filter(is_favorite=True).order_by('name')
+                    if plano_serve(p, it.product_kind, it.product_origin)]
             plans = [_payment_plan_snapshot(p) for p in favs]
             if plans:
                 it.payment_plans = plans
                 it.payment_plan = plans[0]   # compat.: contrato ainda lê um só
                 it.save(update_fields=['payment_plans', 'payment_plan'])
+        # E com as TAXAS PADRÃO das Configurações que servem a esta modalidade e
+        # origem (taxa de serviço, de emissão, seguro…): custos que todo roteiro
+        # tem e que eram redigitados um por um na aba Valores — quem esquecia,
+        # vendia sem eles. Cada taxa vira um custo comum, editável ou removível
+        # só neste roteiro. Ver core/taxasPadrao.py.
+        from core.taxasPadrao import aplicar_taxas_padrao
+        aplicar_taxas_padrao(it)
         # Roteiro NOVO já nasce com as cláusulas PADRÃO (is_default) das Configurações
         # marcadas — o usuário pode desmarcar por roteiro (e o contrato feito com ele
         # herda essas marcações). Só na criação em branco (não duplicação).
@@ -1271,14 +1289,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 day_map[old] = d
 
             # Imagens (galeria/capa/lâminas + imagens de dia) — copiando os arquivos
+            img_map = {}
             for img in list(ItineraryImage.objects.filter(Q(itinerary=orig) | Q(day_id__in=old_day_ids)).distinct()):
                 fname, data = grab(img.image)
                 new_day = day_map.get(img.day_id) if img.day_id else None
+                old_img = img.pk
                 img.pk = None; img.id = None; img._state.adding = True
                 img.itinerary = copy; img.day = new_day
                 if data is not None:
                     img.image.save(fname, ContentFile(data), save=False)
                 img.save()
+                img_map[old_img] = img.pk
+
+            # Promoções da agenda dos anexos, apontando para as cópias das imagens.
+            for promo in list(orig.promotions.prefetch_related('images', 'hides_images')):
+                ids = [img_map[i.pk] for i in promo.images.all() if i.pk in img_map]
+                esconde = [img_map[i.pk] for i in promo.hides_images.all() if i.pk in img_map]
+                promo.pk = None; promo.id = None; promo._state.adding = True; promo.itinerary = copy
+                promo.save()
+                promo.images.set(ids)
+                promo.hides_images.set(esconde)
 
             # Linhas de acomodação (preços) — remapear as partidas
             for al in list(orig.accommodation_lines.all()):
@@ -1319,6 +1349,15 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # A cópia nasce como rascunho não público → cria a sua lista 1:1.
         from trips.services import sync_passenger_list_for_itinerary
         sync_passenger_list_for_itinerary(copy, allow_create=True)
+
+        # A duplicação não traz os CUSTOS do original (nunca trouxe: eles são a
+        # cotação daquela viagem). Então a cópia também nasce com as taxas
+        # padrão que servem a ela — senão duplicar daria um roteiro com a aba
+        # Valores vazia, o contrário do que criar um roteiro faz. Se um dia a
+        # duplicação passar a copiar custos, a função não faz nada (ver
+        # core/taxasPadrao.py).
+        from core.taxasPadrao import aplicar_taxas_padrao
+        aplicar_taxas_padrao(copy)
 
         return Response({'id': copy.id, 'name': copy.name, 'status': copy.status,
                          'is_published': copy.is_published}, status=status.HTTP_201_CREATED)
@@ -1372,11 +1411,12 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # (sem ela, devolve lista vazia). Assim a aba só tem conteúdo com as duas.
             return [RequirePermission('roteiros_view', 'roteiros_open', 'roteiros_edit',
                                       'roteiros_create', 'roteiros_delete')()]
-        # Ações de imagem: quem edita o roteiro OU tem a permissão restrita de
-        # lâminas. A restrição a kind='blocking' é aplicada dentro de cada ação.
+        # Ações de imagem: quem edita o roteiro OU tem uma permissão restrita (só
+        # lâminas / só vídeos). O limite de kind é aplicado dentro de cada ação
+        # (`_kinds_restritos`).
         if self.action in ('upload_image', 'delete_image', 'reorder_images',
-                           'set_image_kind', 'update_image_meta'):
-            return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit')()]
+                           'set_image_kind', 'update_image_meta', 'promotions_agenda'):
+            return [RequirePermission('roteiros_edit', 'roteiros_laminas_edit', 'roteiros_videos_edit')()]
         if self.action in ('update', 'partial_update', 'restore', 'purge', 'reorder', 'draft',
                            'pricing_config', 'set_pending',
                            'add_map_point', 'map_point_detail', 'map_point_image', 'reorder_map_points',
@@ -1394,23 +1434,39 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Também quem faz contratos (seletor de roteiro) e quem cuida do Financeiro
             # (aba Custo real lista os roteiros). O get_queryset limita a agência a
             # público/compartilhado.
-            return [RequirePermission('roteiros_view', 'roteiros_laminas_edit',
+            return [RequirePermission('roteiros_view', 'roteiros_laminas_edit', 'roteiros_videos_edit',
                                       'contracts_view', 'contracts_edit',
                                       'financeiro_view', 'financeiro_payables')()]
         # retrieve/config/published/demais leituras de UM roteiro = abrir (só leitura),
         # ou quem faz contratos (precisa ler a foto pública p/ travar os valores).
         return [RequirePermission('roteiros_open', 'roteiros_edit', 'roteiros_create',
-                                  'roteiros_delete', 'roteiros_laminas_edit',
+                                  'roteiros_delete', 'roteiros_laminas_edit', 'roteiros_videos_edit',
                                   'contracts_view', 'contracts_edit')()]
 
-    def _laminas_only(self):
-        """True quando o usuário só tem a permissão restrita de lâminas (pode mexer
-        SÓ nas imagens de lâmina — kind='blocking'). Superusuário e quem tem
-        roteiros_edit não são restritos."""
+    def _kinds_restritos(self):
+        """Em quais `kind` de imagem o usuário pode mexer — ou None, sem limite.
+
+        Superusuário e quem tem roteiros_edit mexem em tudo (None). Os demais só no
+        que as permissões restritas liberam: `roteiros_laminas_edit` → lâminas
+        ('blocking'); `roteiros_videos_edit` → vídeos dos anexos ('video'). As duas
+        juntas liberam o card Anexos inteiro; nenhuma, nada (conjunto vazio)."""
         u = self.request.user
-        if getattr(u, 'is_superuser', False):
-            return False
-        return has_any_perm(u, 'roteiros_laminas_edit') and not has_any_perm(u, 'roteiros_edit')
+        if getattr(u, 'is_superuser', False) or has_any_perm(u, 'roteiros_edit'):
+            return None
+        kinds = set()
+        if has_any_perm(u, 'roteiros_laminas_edit'):
+            kinds.add('blocking')
+        if has_any_perm(u, 'roteiros_videos_edit'):
+            kinds.add('video')
+        return kinds
+
+    def _fora_do_permitido(self, *kinds):
+        """True quando algum dos kinds está fora do que o usuário restrito pode mexer."""
+        permitidos = self._kinds_restritos()
+        return permitidos is not None and any(k not in permitidos for k in kinds)
+
+    _SEM_PERMISSAO_DE_KIND = 'Sem permissão: você só pode mexer nas lâminas e/ou vídeos liberados para você.'
+
 
     @action(detail=False, methods=['post'])
     def reorder(self, request):
@@ -1525,7 +1581,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def pricing_config(self, request, pk=None):
         """Config do cálculo (get-or-create). PATCH atualiza a quantidade-base, margem etc."""
         obj = self.get_object()
-        cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+        cfg, _ = ItineraryPricingConfig.garantir(obj)
         if request.method == 'PATCH':
             # Snapshot ANTES para diff campo-a-campo (a config de preço não é um
             # model rastreado por signal; sem isto o log virava um marcador
@@ -1689,7 +1745,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         Body: { done: true|false }. Visão da operadora/Financeiro."""
         from .models import ItineraryPricingConfig
         obj = self.get_object()
-        cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+        cfg, _ = ItineraryPricingConfig.garantir(obj)
         cfg.custo_real_done = bool(request.data.get('done'))
         cfg.save(update_fields=['custo_real_done', 'updated_at'])
         return Response({'custo_real_done': cfg.custo_real_done})
@@ -1727,7 +1783,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         raw = request.query_params.get('pax', '')
         pax_list = [p for p in (raw.split(',') if raw else []) if p.strip()]
         if not pax_list:
-            cfg, _ = ItineraryPricingConfig.objects.get_or_create(itinerary=obj)
+            cfg, _ = ItineraryPricingConfig.garantir(obj)
             b = cfg.base_pax or 15
             pax_list = sorted({max(1, b - 5), b, b + 5, b + 10})
         return Response({
@@ -1781,10 +1837,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         kind = ser.validated_data.get('kind') or 'gallery'
         if day is not None or map_point is not None:
             kind = 'gallery'
-        # Permissão restrita de lâminas: só pode enviar imagem de LÂMINA (blocking).
-        if self._laminas_only() and kind != 'blocking':
-            return Response({'detail': 'Sem permissão: só é permitido enviar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        # Permissão restrita (só lâminas / só vídeos): só envia para o kind liberado.
+        if self._fora_do_permitido(kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         # Vídeo só é aceito na GALERIA (não em capa/lâminas). Imagem: jpg/png com
         # re-processamento; vídeo: validação de contêiner (mesma base dos passageiros).
         import os as _os
@@ -1793,9 +1848,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         is_video = _os.path.splitext(upload.name or '')[1].lower() in GALLERY_VIDEO_EXTENSIONS
         try:
             if is_video:
-                # Vídeo vai para a GALERIA comum ou para a seção dedicada de vídeos.
+                # Vídeo vai para a GALERIA comum ou para os ANEXOS (kind='video').
                 if kind not in ('gallery', 'video'):
-                    return Response({'image': ['Vídeos só podem ir para a galeria ou a seção de vídeos.']},
+                    return Response({'image': ['Vídeos só podem ir para a galeria ou para os anexos.']},
                                     status=status.HTTP_400_BAD_REQUEST)
                 validate_video_file(upload, allowed_exts=GALLERY_VIDEO_EXTENSIONS)
             else:
@@ -1843,9 +1898,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         img = itinerary.images.filter(pk=image_id).first()
         if img is None:
             return Response({'detail': 'Imagem não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
-        if self._laminas_only() and img.kind != 'blocking':
-            return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        if self._fora_do_permitido(img.kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         if (request.query_params.get('scope') or 'system') == 'roteiro':
             img.itinerary = None
             img.save(update_fields=['itinerary'])
@@ -1884,6 +1938,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             kind = 'gallery'
         elif src.is_video and kind not in ('gallery', 'video'):
             kind = 'gallery'
+        # Quem só mexe em lâminas/vídeos só traz da galeria para o kind liberado
+        # (foto de ponto do mapa entra como 'gallery'). Checado antes de ler o arquivo.
+        if self._fora_do_permitido('gallery' if map_point is not None else kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         try:
             src.image.open('rb')
             data = src.image.read()
@@ -1934,18 +1992,17 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         valid = {c[0] for c in ItineraryImage.KIND_CHOICES}
         if kind not in valid:
             return Response({'detail': 'Tipo inválido.'}, status=status.HTTP_400_BAD_REQUEST)
-        # Regras de vídeo: um vídeo só pode ficar na galeria ou na seção de vídeos; a
-        # seção de vídeos não aceita imagem.
+        # Regras de vídeo: um vídeo só pode ficar na galeria ou nos anexos (kind='video');
+        # kind='video' não aceita imagem (imagem nos anexos é lâmina, kind='blocking').
         if img.is_video and kind not in ('gallery', 'video'):
-            return Response({'detail': 'Vídeos só podem ficar na galeria ou na seção de vídeos.'},
+            return Response({'detail': 'Vídeos só podem ficar na galeria ou nos anexos.'},
                             status=status.HTTP_400_BAD_REQUEST)
         if kind == 'video' and not img.is_video:
             return Response({'detail': 'A seção de vídeos aceita apenas vídeos.'},
                             status=status.HTTP_400_BAD_REQUEST)
-        # Restrito a lâminas: só pode mexer numa lâmina e mantê-la como lâmina.
-        if self._laminas_only() and (kind != 'blocking' or img.kind != 'blocking'):
-            return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        # Restrito: só mexe num kind liberado e ela continua num kind liberado.
+        if self._fora_do_permitido(kind, img.kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         if kind != img.kind:
             # A posição que ela tinha na seção antiga não quer dizer nada na nova
             # (as duas contam do zero). Entra no fim; quem arrastou para um lugar
@@ -1967,9 +2024,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         img = itinerary.images.filter(pk=image_id).first()
         if img is None:
             return Response({'detail': 'Imagem não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
-        if self._laminas_only() and img.kind != 'blocking':
-            return Response({'detail': 'Sem permissão: só é permitido gerenciar imagens das lâminas.'},
-                            status=status.HTTP_403_FORBIDDEN)
+        if self._fora_do_permitido(img.kind):
+            return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
         try:
             fields = _apply_image_meta(img, request.data)
         except ValueError as e:
@@ -1982,6 +2038,142 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         out = ItineraryImageSerializer(img, context=self.get_serializer_context())
         return Response(out.data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['put'], url_path='promotions/agenda')
+    def promotions_agenda(self, request, pk=None):
+        """PUT /api/itineraries/{id}/promotions/agenda/
+        body: {"promotions": [{id?, name, starts_on, ends_on, hides_laminas, hides_videos,
+                               image_ids, hides_image_ids}],
+               "anexos": {"<image_id>": {is_fixed, live_from, live_until}}}
+
+        Grava a AGENDA do card Anexos inteira, de uma vez e tudo ou nada: a lista
+        de promoções substitui a atual (sem `id` = nova; ausente = apagada) e
+        `anexos` grava fixa + vigência dos anexos citados. Quem tem permissão
+        restrita (só lâminas / só vídeos) só pode tocar no que é do seu tipo —
+        inclusive promoção que esconde o outro tipo."""
+        from datetime import date
+        from .models import ItineraryPromotion
+        itinerary = self.get_object()
+        dados_promos = request.data.get('promotions')
+        dados_anexos = request.data.get('anexos') or {}
+        if not isinstance(dados_promos, list) or not isinstance(dados_anexos, dict):
+            return Response({'detail': 'Formato inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        anexos = {im.id: im for im in itinerary.images.filter(day__isnull=True, map_point__isnull=True,
+                                                               kind__in=('blocking', 'video'))}
+        atuais = {p.id: p for p in itinerary.promotions.prefetch_related('images', 'hides_images')}
+
+        def erro(msg, **extra):
+            return Response({'detail': msg, **extra}, status=status.HTTP_400_BAD_REQUEST)
+
+        def data(v):
+            if v in (None, '', 'null'):
+                return None
+            return date.fromisoformat(str(v)[:10])
+
+        def lista_de_anexos(valores):
+            ids = []
+            for x in (valores or []):
+                if x not in anexos:
+                    raise KeyError(x)
+                if x not in ids:
+                    ids.append(x)
+            return ids
+
+        novas = []
+        for i, d in enumerate(dados_promos):
+            if not isinstance(d, dict):
+                return erro('Promoção inválida.', index=i)
+            pid = d.get('id')
+            if pid is not None and pid not in atuais:
+                return erro('Promoção não encontrada neste roteiro.', index=i)
+            try:
+                de, ate = data(d.get('starts_on')), data(d.get('ends_on'))
+            except ValueError:
+                return erro('Data inválida.', index=i)
+            if de and ate and ate < de:
+                return erro('O fim da promoção não pode ser antes do início.', index=i)
+            try:
+                ids, esconde_ids = lista_de_anexos(d.get('image_ids')), lista_de_anexos(d.get('hides_image_ids'))
+            except KeyError:
+                return erro('Anexo não encontrado neste roteiro.', index=i)
+            novas.append({'id': pid, 'name': str(d.get('name') or '').strip()[:60], 'starts_on': de, 'ends_on': ate,
+                          'hides_laminas': bool(d.get('hides_laminas', False)), 'hides_videos': bool(d.get('hides_videos', False)),
+                          'image_ids': ids, 'hides_image_ids': esconde_ids, 'order': i})
+        mudancas_anexos = {}
+        for chave, valor in dados_anexos.items():
+            try:
+                iid = int(chave)
+            except (TypeError, ValueError):
+                return erro('Anexo inválido.')
+            if iid not in anexos or not isinstance(valor, dict):
+                return erro('Anexo não encontrado neste roteiro.')
+            try:
+                de, ate = data(valor.get('live_from')), data(valor.get('live_until'))
+            except ValueError:
+                return erro('Data inválida.', anexo=iid)
+            if de and ate and ate < de:
+                return erro('O fim da vigência não pode ser antes do início.', anexo=iid)
+            mudancas_anexos[iid] = {'is_fixed': bool(valor.get('is_fixed', True)), 'live_from': de, 'live_until': ate}
+
+        # Permissão restrita: o que cada mudança TOCA, em tipos de anexo.
+        permitidos = self._kinds_restritos()
+        if permitidos is not None:
+            kinds = lambda ids: {anexos[x].kind for x in ids if x in anexos}   # noqa: E731
+            def alcance(p):
+                "Tipos que a promoção afeta: os anexos que mostra, os que esconde e os tipos inteiros que esconde."
+                return (kinds(p['image_ids']) | kinds(p['hides_image_ids'])
+                        | ({'blocking'} if p['hides_laminas'] else set()) | ({'video'} if p['hides_videos'] else set()))
+            def como_dict(velha):
+                return {'name': velha.name, 'starts_on': velha.starts_on, 'ends_on': velha.ends_on,
+                        'hides_laminas': velha.hides_laminas, 'hides_videos': velha.hides_videos,
+                        'image_ids': [im.pk for im in velha.images.all()], 'hides_image_ids': [im.pk for im in velha.hides_images.all()]}
+            tocados, vistas = set(), set()
+            for n in novas:
+                if n['id'] is None:
+                    tocados |= alcance(n)
+                    continue
+                vistas.add(n['id'])
+                v = como_dict(atuais[n['id']])
+                tocados |= kinds(set(v['image_ids']) ^ set(n['image_ids'])) | kinds(set(v['hides_image_ids']) ^ set(n['hides_image_ids']))
+                if (v['name'], v['starts_on'], v['ends_on']) != (n['name'], n['starts_on'], n['ends_on']):
+                    tocados |= alcance(v) | alcance(n)
+                if v['hides_laminas'] != n['hides_laminas']:
+                    tocados.add('blocking')
+                if v['hides_videos'] != n['hides_videos']:
+                    tocados.add('video')
+            for pid, velha in atuais.items():
+                if pid not in vistas:
+                    tocados |= alcance(como_dict(velha))
+            for iid, m in mudancas_anexos.items():
+                a = anexos[iid]
+                if (a.is_fixed, a.live_from, a.live_until) != (m['is_fixed'], m['live_from'], m['live_until']):
+                    tocados.add(a.kind)
+            if tocados - permitidos:
+                return Response({'detail': self._SEM_PERMISSAO_DE_KIND}, status=status.HTTP_403_FORBIDDEN)
+
+        with transaction.atomic():
+            mantidas = {n['id'] for n in novas if n['id'] is not None}
+            itinerary.promotions.exclude(id__in=mantidas).delete()
+            for n in novas:
+                promo = atuais[n['id']] if n['id'] is not None else ItineraryPromotion(itinerary=itinerary)
+                for campo in ('name', 'starts_on', 'ends_on', 'hides_laminas', 'hides_videos', 'order'):
+                    setattr(promo, campo, n[campo])
+                promo.save()
+                promo.images.set(n['image_ids'])
+                promo.hides_images.set(n['hides_image_ids'])
+            for iid, m in mudancas_anexos.items():
+                a = anexos[iid]
+                if (a.is_fixed, a.live_from, a.live_until) != (m['is_fixed'], m['live_from'], m['live_until']):
+                    a.is_fixed, a.live_from, a.live_until = m['is_fixed'], m['live_from'], m['live_until']
+                    a.save(update_fields=['is_fixed', 'live_from', 'live_until'])
+        _audit(request, 'update', itinerary, changes={'Agenda dos anexos': {
+            'antes': f'{len(atuais)} promoção(ões)', 'depois': f'{len(novas)} promoção(ões); {len(mudancas_anexos)} anexo(s) conferidos'}})
+        promos = itinerary.promotions.prefetch_related('images', 'hides_images')
+        return Response({
+            'promotions': ItineraryPromotionSerializer(promos, many=True).data,
+            'images': [{'id': im.id, 'is_fixed': im.is_fixed, 'live_from': im.live_from, 'live_until': im.live_until}
+                       for im in itinerary.images.filter(id__in=list(anexos))],
+        }, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['post'], url_path='images/reorder')
     def reorder_images(self, request, pk=None):
         """POST /api/itineraries/{id}/images/reorder/  body: {"order": [id1, id2, ...]}.
@@ -1989,9 +2181,11 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         itinerary = self.get_object()
         order = request.data.get('order') or []
         imgs = itinerary.images.filter(day__isnull=True)
-        # Restrito a lâminas: só reordena entre lâminas (ignora outros tipos).
-        if self._laminas_only():
-            imgs = imgs.filter(kind='blocking')
+        # Restrito: só reordena o que é dele (ignora os outros kinds). As posições
+        # vêm da lista inteira, então a ordem relativa do card continua valendo.
+        permitidos = self._kinds_restritos()
+        if permitidos is not None:
+            imgs = imgs.filter(kind__in=permitidos)
         valid = set(imgs.values_list('id', flat=True))
         with transaction.atomic():
             for pos, img_id in enumerate(order):
@@ -2105,6 +2299,38 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             pt.leg_icon = (data.get('leg_icon') or '').strip()[:64]
         if 'leg_label' in data:
             pt.leg_label = (data.get('leg_label') or '').strip()[:120]
+        # A volta tem aparência PRÓPRIA (ela e a saída de lá são duas viagens).
+        if 'return_leg_style' in data:
+            style = (data.get('return_leg_style') or '').strip()
+            valid = {c[0] for c in ItineraryMapPoint.LEG_STYLE_CHOICES}
+            pt.return_leg_style = style if style in valid else ''
+        if 'return_leg_color' in data:
+            pt.return_leg_color = (data.get('return_leg_color') or '').strip()[:20]
+        if 'return_leg_icon' in data:
+            pt.return_leg_icon = (data.get('return_leg_icon') or '').strip()[:64]
+        if 'return_leg_label' in data:
+            pt.return_leg_label = (data.get('return_leg_label') or '').strip()[:120]
+        if 'leg_return_to' in data:
+            # A VOLTA a um ponto que já está no mapa (sai de POA, dorme em SC,
+            # volta a POA e segue). Vazio desfaz a volta.
+            alvo_id = data.get('leg_return_to')
+            if alvo_id in (None, '', 'null'):
+                pt.leg_return_to = None
+            else:
+                alvo = itinerary.map_points.filter(pk=alvo_id).first()
+                if alvo is None:
+                    return Response({'leg_return_to': ['Ponto não encontrado neste roteiro.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                if alvo.pk == pt.pk:
+                    return Response({'leg_return_to': ['Um ponto não volta para ele mesmo.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                # Só volta para trás: apontar adiante desenharia o percurso fora
+                # de ordem, e o trecho seguinte partiria de um lugar onde a
+                # viagem ainda não esteve.
+                if (alvo.order, alvo.pk) >= (pt.order, pt.pk):
+                    return Response({'leg_return_to': ['A volta é para um ponto ANTERIOR do roteiro.']},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                pt.leg_return_to = alvo
         if 'latitude' in data or 'longitude' in data:
             try:
                 pt.latitude, pt.longitude = self._parse_latlng(data)
@@ -2161,8 +2387,20 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
           1) fotos DA CIDADE do ponto;
           2) entre elas, a MAIS USADA (quantos roteiros já usaram aquela foto);
           3) empate, a usada mais RECENTEMENTE;
-          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem.
-        Não mexe se o ponto já tiver foto. Sem candidata, responde 204."""
+          4) sem foto da cidade, cai para uma foto DO PAÍS, na mesma ordem;
+          5) e o país pode vir do ROTEIRO. Ponto marcado clicando no mapa não tem
+             cidade nem título que case com o catálogo — a maioria dos pontos é
+             assim —, e sem este passo a busca não tinha por onde começar: a
+             resposta era sempre "a galeria não tem foto para este lugar", mesmo
+             com o destino inteiro fotografado.
+        Não mexe se o ponto já tiver foto — a não ser com `substituir: true`, que
+        é o "recarregar fotos": depois de subir fotos novas na galeria, o ponto
+        troca a que tem pela melhor de agora. Mesmo assim, SÓ troca quando existe
+        candidata: um recarregar não pode deixar o ponto sem foto nenhuma. Se a
+        melhor de agora já é a que está lá, nada muda (responde 200).
+
+        Respostas: 201 = foto nova (ou trocada); 200 = ficou como estava;
+        204 = a galeria não tem candidata para este lugar."""
         import os as _os
         from django.core.files.base import ContentFile
         from config_api.models import ConfigCity, ConfigCountry
@@ -2172,7 +2410,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         pt = itinerary.map_points.filter(pk=pt_id).first()
         if pt is None:
             return Response({'detail': 'Ponto não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
-        if pt.photos.exists():
+        substituir = str(request.data.get('substituir') or '').lower() in ('1', 'true', 'sim', 'on')
+        atuais = list(pt.photos.all())
+        if atuais and not substituir:
             return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         # ── Cidade e país do ponto ──
@@ -2200,6 +2440,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         country = _cidade_ou_pais(ConfigCountry, request.data.get('country'))
         if country is None and city is not None:
             country = getattr(getattr(city, 'state', None), 'country', None)
+        # Sem cidade e sem país, os PAÍSES DO ROTEIRO (aba Destinos). É a última
+        # âncora, e a única que existe para o ponto marcado no clique.
+        paises_do_roteiro = [] if country is not None else list(itinerary.countries.all())
 
         def melhor(qs):
             """A mais usada; empate, a mais recente. `usos` = cópias + o próprio
@@ -2212,15 +2455,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 return (usos, im.created_at or im.id)
             return max(candidatas, key=chave)
 
+        # Foto de PONTO ou de DIA é de outro lugar da tela, não da galeria — essas
+        # ficam de fora. As deste MESMO roteiro entram: subir a foto do destino no
+        # roteiro e mandar recarregar é justamente o que se faz depois de tirar a
+        # foto boa, e excluí-las respondia "não tenho foto" com a foto ali do lado.
         base = (ItineraryImage.objects
                 .filter(map_point__isnull=True, day__isnull=True)
-                .exclude(itinerary_id=itinerary.id)      # já é deste roteiro: não é "da galeria"
                 .select_related('city', 'country'))
         escolhida = melhor(base.filter(city=city)) if city else None
         if escolhida is None and country is not None:
             escolhida = melhor(base.filter(country=country))
+        if escolhida is None and paises_do_roteiro:
+            escolhida = melhor(base.filter(country__in=paises_do_roteiro))
         if escolhida is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
+
+        # A melhor de agora já é a que está no ponto? Então não há o que trocar —
+        # copiar de novo só criaria um arquivo igual ocupando espaço.
+        fonte_escolhida = escolhida.source_id or escolhida.id
+        if atuais and any((im.source_id or im.id) == fonte_escolhida for im in atuais):
+            return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data)
 
         try:
             escolhida.image.open('rb')
@@ -2241,6 +2495,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                               dominant_color=escolhida.dominant_color, color_bucket=escolhida.color_bucket)
         nova.image.save(f'auto{ext}', ContentFile(data), save=False)
         nova.save()
+        # A troca acontece DEPOIS de a nova existir: se algo falhasse no meio, o
+        # ponto ficaria sem foto por causa de um recarregar.
+        for im in atuais:
+            im.delete()
         _touch_unpublished(itinerary)
         return Response(ItineraryMapPointSerializer(pt, context=self.get_serializer_context()).data,
                         status=status.HTTP_201_CREATED)
@@ -2259,17 +2517,26 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+# Kinds que a tela mostra num campo SÓ. Lâminas e vídeos são o card "Anexos"
+# (aba Imagens e vídeos): continuam dois `kind` no banco — é por eles que o site
+# separa a galeria dos vídeos —, mas dividem a mesma fila de posições.
+SECAO_DO_KIND = {'blocking': ('blocking', 'video'), 'video': ('blocking', 'video')}
+
+
 def _next_image_order(itinerary, kind, day=None, map_point=None):
-    """Próxima posição LIVRE no fim da seção (capa, galeria, vídeos, lâminas).
+    """Próxima posição LIVRE no fim da seção (capa, galeria, anexos).
 
     `order` tem default 0. Enquanto ninguém reordena isso não incomoda — tudo é
     zero e vale a ordem de criação. Mas depois da primeira reordenação as
     posições viram 0,1,2… e a imagem nova, com order=0, empata com a PRIMEIRA e
     aparece lá no começo em vez de no fim, onde acabou de ser colocada.
+
+    Lâmina e vídeo contam juntos (`SECAO_DO_KIND`): contados separados, o vídeo
+    novo ganhava a posição 1 e caía no meio das lâminas, no card de Anexos.
     """
     from django.db.models import Max
     ultimo = (ItineraryImage.objects
-              .filter(itinerary=itinerary, kind=kind, day=day, map_point=map_point)
+              .filter(itinerary=itinerary, kind__in=SECAO_DO_KIND.get(kind, (kind,)), day=day, map_point=map_point)
               .aggregate(m=Max('order'))['m'])
     return 0 if ultimo is None else ultimo + 1
 
@@ -2343,7 +2610,6 @@ def _apply_image_meta(img, data):
     if 'caption' in data:
         img.caption = (data.get('caption') or '')[:300]
         fields.add('caption')
-
     # Geo: resolve na ordem cidade → país → continente. A primeira preenchida vence
     # e deriva as demais; as seguintes só se aplicam quando a mais específica está
     # ausente (por isso o país manual funciona mesmo com `city: null` no payload).
@@ -2498,10 +2764,16 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
 
     @staticmethod
     def _operadora_restrict(qs):
-        """Galeria da OPERADORA: só as lâminas PADRÃO (a de menor `order` de cada
-        roteiro) e só de roteiros públicos (como no site) e ainda ABERTOS (que não
-        terminaram). Roteiros que já passaram não mostram mais lâminas."""
-        from django.db.models import Q, OuterRef, Subquery
+        """Galeria da OPERADORA: as lâminas NO AR HOJE de cada roteiro, e só de
+        roteiros públicos (como no site) e ainda ABERTOS (que não terminaram).
+        Roteiros que já passaram não mostram mais lâminas.
+
+        No ar é a regra de `laminaDoRoteiro.no_ar` (a agenda do card Anexos): a
+        lâmina está numa promoção no ar, OU é fixa dentro da vigência e nenhuma
+        promoção no ar a esconde (todas as lâminas fixas, ou ela escolhida). Em
+        SQL são EXISTS — promoção fora do prazo não entra nem por engano."""
+        from django.db.models import Exists, Q, OuterRef
+        from .models import ItineraryPromotion
         today = timezone.localdate()
         qs = qs.filter(
             kind='blocking',
@@ -2510,11 +2782,17 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             itinerary__status='ativo',
             itinerary__is_deleted=False,
         ).filter(Q(itinerary__end_date__isnull=True) | Q(itinerary__end_date__gte=today))
-        # A lâmina "favorita/publicada" de cada roteiro = a de menor order (a padrão).
-        default_id = (ItineraryImage.objects
-                      .filter(kind='blocking', itinerary=OuterRef('itinerary'))
-                      .order_by('order', 'id').values('id')[:1])
-        return qs.filter(id=Subquery(default_id))
+        no_ar = (ItineraryPromotion.objects
+                 .filter(Q(starts_on__isnull=True) | Q(starts_on__lte=today))
+                 .filter(Q(ends_on__isnull=True) | Q(ends_on__gte=today)))
+        na_vigencia = (Q(is_fixed=True)
+                       & (Q(live_from__isnull=True) | Q(live_from__lte=today))
+                       & (Q(live_until__isnull=True) | Q(live_until__gte=today)))
+        return qs.annotate(
+            _em_promocao=Exists(no_ar.filter(images=OuterRef('pk'))),
+            _todas_escondidas=Exists(no_ar.filter(itinerary=OuterRef('itinerary'), hides_laminas=True)),
+            _escolhida_escondida=Exists(no_ar.filter(hides_images=OuterRef('pk'))),
+        ).filter(Q(_em_promocao=True) | (na_vigencia & Q(_todas_escondidas=False) & Q(_escolhida_escondida=False)))
 
     VIDEO_EXTS = ItineraryImage.VIDEO_EXTS
 

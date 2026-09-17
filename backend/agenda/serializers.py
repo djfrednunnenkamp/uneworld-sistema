@@ -16,6 +16,7 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
                   'lamina_favorite_themes',
                   'itinerary_tab_order', 'contract_tab_order', 'drive_columns',
                   'nav_order', 'nav_hidden', 'nav_groups', 'nav_mode', 'table_columns', 'gallery_columns',
+                  'map_style',
                   'voucher_tab_colors', 'lamina_prompt', 'slides_prompt']
 
     def validate_gallery_columns(self, value):
