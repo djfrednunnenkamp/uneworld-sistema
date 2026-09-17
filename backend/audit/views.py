@@ -144,6 +144,11 @@ SCOPE_MODELS = {
     'contacts':   ['ContactDepartment', 'ContactPerson'],
     # Treinamentos.
     'trainings':  ['Training'],
+    # Leads: o atendimento (situação, responsável, anotações). A chegada do
+    # lead em si é anônima — quem grava é o visitante, não um usuário.
+    'leads':      ['Lead'],
+    # Currículos: a triagem (situação, responsável, anotações).
+    'curriculos': ['Curriculo'],
 }
 
 
