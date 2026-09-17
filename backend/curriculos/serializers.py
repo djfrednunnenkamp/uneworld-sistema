@@ -93,6 +93,11 @@ class CurriculoSerializer(serializers.ModelSerializer):
             return ''
         return (u.get_full_name() or u.get_username() or '').strip()
 
+    def validate_responsavel(self, usuario):
+        # Só equipe interna tria currículo (ver users_api/equipe.py).
+        from users_api.equipe import validar_responsavel
+        return validar_responsavel(self, usuario)
+
     def get_areas_lista(self, obj):
         return obj.areas_lista()
 

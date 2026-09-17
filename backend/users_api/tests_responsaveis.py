@@ -70,3 +70,46 @@ class SeletorDeResponsavelTest(APITestCase):
         self.assertNotIn(inativo.id, ids)
         self.assertNotIn(excluido.id, ids)
         self.assertNotIn(de_agencia.id, ids)
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class ResponsavelGravadoTest(APITestCase):
+    """A mesma regra da lista vale no PATCH: a API não aceita dono de fora da equipe."""
+    def setUp(self):
+        from leads.models import Lead
+        from curriculos.models import Curriculo
+        self.lead = Lead.objects.create(perfil='viajante', origem='contato', nome='Maria', email='m@x.com')
+        self.cv = Curriculo.objects.create(nome='João', email='j@x.com')
+        atende = User.objects.create_user('atende', 'at@x.com', 'Senha!2345')
+        UserPermissions.objects.update_or_create(user=atende, defaults=dict(
+            leads_view=True, leads_edit=True, curriculos_view=True, curriculos_edit=True))
+        self.client.force_authenticate(atende)
+        self.interno = User.objects.create_user('ana', 'ana@x.com', 'Senha!2345')
+        self.de_agencia = User.objects.create_user('agencia', 'a@x.com', 'Senha!2345')
+        AgencyMember.objects.create(user=self.de_agencia, agency=Agency.objects.create(name='Agência X'))
+
+    def _patch(self, url, responsavel):
+        return self.client.patch(url, {'responsavel': responsavel}, format='json')
+
+    def test_interno_pode_assumir(self):
+        self.assertEqual(self._patch(f'/api/leads/{self.lead.pk}/', self.interno.pk).status_code, 200)
+        self.assertEqual(self._patch(f'/api/curriculos/{self.cv.pk}/', self.interno.pk).status_code, 200)
+
+    def test_usuario_de_agencia_nao_pode_ser_responsavel(self):
+        self.assertEqual(self._patch(f'/api/leads/{self.lead.pk}/', self.de_agencia.pk).status_code, 400)
+        self.assertEqual(self._patch(f'/api/curriculos/{self.cv.pk}/', self.de_agencia.pk).status_code, 400)
+
+    def test_inativo_nao_pode_ser_responsavel(self):
+        inativo = User.objects.create_user('inativo', 'i@x.com', 'Senha!2345', is_active=False)
+        self.assertEqual(self._patch(f'/api/leads/{self.lead.pk}/', inativo.pk).status_code, 400)
+
+    def test_manter_o_dono_antigo_nao_trava_a_anotacao(self):
+        """Quem já era dono e saiu da equipe continua gravável: anotar não exige trocar o dono."""
+        self.lead.responsavel = self.de_agencia
+        self.lead.save()
+        r = self.client.patch(f'/api/leads/{self.lead.pk}/',
+                              {'responsavel': self.de_agencia.pk, 'observacoes': 'liguei'}, format='json')
+        self.assertEqual(r.status_code, 200)
+
+    def test_ninguem_assumiu_vale(self):
+        self.assertEqual(self._patch(f'/api/leads/{self.lead.pk}/', None).status_code, 200)

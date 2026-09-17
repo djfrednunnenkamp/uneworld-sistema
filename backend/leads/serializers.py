@@ -40,6 +40,11 @@ class LeadSerializer(serializers.ModelSerializer):
             return ''
         return (u.get_full_name() or u.get_username() or '').strip()
 
+    def validate_responsavel(self, usuario):
+        # Só equipe interna assume lead (ver users_api/equipe.py).
+        from users_api.equipe import validar_responsavel
+        return validar_responsavel(self, usuario)
+
 
 class LeadPublicoSerializer(serializers.Serializer):
     """O que o SITE pode mandar. Deliberadamente NÃO é um ModelSerializer.
