@@ -177,3 +177,26 @@ class AtendimentoInternoTest(TestCase):
         self.assertEqual(r.data['total'], 2)
         self.assertEqual(r.data['novos'], 1)
         self.assertEqual(r.data['por_perfil'], {'agencia': 1, 'viajante': 1})
+
+
+class CorsDoSiteTest(TestCase):
+    """A origem do site só abre as portas públicas — nunca a API logada."""
+    SITE = 'https://uneworld.com.br'
+
+    def _preflight(self, caminho, origem):
+        return self.client.options(caminho, HTTP_ORIGIN=origem,
+                                   HTTP_ACCESS_CONTROL_REQUEST_METHOD='POST')
+
+    def test_site_passa_nas_portas_publicas(self):
+        for caminho in (CAPTURAR, '/api/curriculos/enviar/'):
+            r = self._preflight(caminho, self.SITE)
+            self.assertEqual(r.headers.get('Access-Control-Allow-Origin'), self.SITE, caminho)
+
+    def test_site_nao_passa_no_resto_da_api(self):
+        for caminho in ('/api/leads/', '/api/passengers/', '/api/users/'):
+            r = self._preflight(caminho, self.SITE)
+            self.assertIsNone(r.headers.get('Access-Control-Allow-Origin'), caminho)
+
+    def test_origem_estranha_nao_passa_nem_na_porta_publica(self):
+        r = self._preflight(CAPTURAR, 'https://mal.example')
+        self.assertIsNone(r.headers.get('Access-Control-Allow-Origin'))

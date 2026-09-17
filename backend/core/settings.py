@@ -514,6 +514,16 @@ CORS_ALLOW_CREDENTIALS = True
 from corsheaders.defaults import default_headers   # noqa: E402
 CORS_ALLOW_HEADERS = (*default_headers, 'x-audit-source')
 
+# O SITE PÚBLICO (uneworld-lp) posta leads e currículos direto do navegador do
+# visitante. Ele NÃO entra em CORS_ALLOWED_ORIGINS: com CORS_ALLOW_CREDENTIALS e o
+# cookie de sessão em `.uneworld.com.br`, qualquer script rodando no site leria a
+# API inteira com a sessão de um funcionário logado. A origem do site só é aceita
+# nas portas públicas — ver `core/cors_do_site.py`.
+SITE_PUBLIC_ORIGINS = [o.strip() for o in config(
+    'SITE_PUBLIC_ORIGINS',
+    default='https://uneworld.com.br,https://www.uneworld.com.br,https://d1c8czizd18mlr.cloudfront.net',
+).split(',') if o.strip()]
+
 RESEND_API_KEY  = config('RESEND_API_KEY', default='')
 RESEND_WEBHOOK_SECRET = config('RESEND_WEBHOOK_SECRET', default='')
 RESEND_FROM     = config('RESEND_FROM_EMAIL', default='UneWorld Turismo <noreply@uneworld.com.br>')
