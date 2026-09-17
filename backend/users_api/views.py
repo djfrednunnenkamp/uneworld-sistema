@@ -759,12 +759,8 @@ def user_responsaveis(request):
     """
     if not has_any_perm(request.user, 'leads_edit', 'curriculos_edit'):
         return Response({'error': 'Sem permissão.'}, status=403)
-    from django.db.models import Q
-    users = (User.objects
-             .filter(is_active=True)
-             .filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True))
-             .filter(Q(agency_memberships__isnull=True) | Q(is_staff=True) | Q(is_superuser=True))
-             .distinct()
+    from .equipe import equipe_interna   # a mesma regra que valida o PATCH
+    users = (equipe_interna()
              .order_by('first_name', 'last_name', 'username')
              .values('id', 'first_name', 'last_name', 'username'))
     return Response([
