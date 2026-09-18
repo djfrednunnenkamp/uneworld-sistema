@@ -31,9 +31,12 @@ por onde alguém entra numa lista:
 #: O documento de viagem internacional.
 PASSAPORTE = 'passport'
 
-#: O que vale como identidade COM FOTO numa viagem nacional. O passaporte entra:
-#: quem só tem passaporte não fica sem documento numa viagem interna.
-COM_FOTO = (PASSAPORTE, 'rg', 'cnh')
+#: O que vale como identidade COM FOTO numa viagem nacional, na ordem em que
+#: seriam escolhidos. O passaporte entra (quem só tem passaporte não fica sem
+#: documento numa viagem interna) e as carteiras de classe também — a OAB, o
+#: CREA e as outras valem como identidade civil em todo o país, e é comum ser a
+#: única com foto que a pessoa carrega.
+COM_FOTO = (PASSAPORTE, 'rg', 'cnh', 'prof_card', 'rne', 'work_permit')
 
 #: Como a categoria da viagem chega (texto, vindo do roteiro).
 INTERNACIONAL = 'internacional'
