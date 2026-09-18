@@ -1112,6 +1112,20 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
         return instance
 
 
+class ItineraryPickerSerializer(serializers.ModelSerializer):
+    """O roteiro para ESCOLHER numa lista: id, nome e slug, nada mais.
+
+    Mesma ideia do `AgencyPickerSerializer`. A linha da listagem carrega capa,
+    países, continentes, agências compartilhadas e a foto publicada — dezenas
+    de KB por roteiro, tudo para desenhar um nome num seletor. O slug vem junto
+    porque é o identificador que aparece na URL do site (e é por ele que se
+    procura tanto quanto pelo nome quando dois roteiros se chamam parecido).
+    """
+    class Meta:
+        model  = Itinerary
+        fields = ['id', 'name', 'slug']
+
+
 class ItineraryListSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     category_name         = serializers.CharField(source='category.name', read_only=True, default=None)
     continent_name        = serializers.CharField(source='continent.name', read_only=True, default=None)
