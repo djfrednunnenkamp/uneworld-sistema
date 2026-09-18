@@ -530,6 +530,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if request.method == 'GET':
             from passengers.models import PassengerDocument
             from config_api.models import ConfigCountry
+            from .documentos import COM_FOTO
 
             passport_docs_qs = PassengerDocument.objects.filter(
                 doc_type='passport'
@@ -545,10 +546,14 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             ).prefetch_related(
                 'additionals', 'crew_roles', 'passenger__agencies', 'passenger__special_needs',
                 Prefetch('passenger__documents', queryset=passport_docs_qs, to_attr='passport_docs'),
-                # Fallback do documento sugerido (passaporte OU RG) — sem isto o
-                # serializer fazia 1 query por passageiro sem documento escolhido.
+                # Os candidatos a documento DESTA viagem — sem isto o serializer
+                # fazia 1 query por passageiro sem documento escolhido.
+                # A lista de tipos é a da REGRA (`trips/documentos.COM_FOTO`), e
+                # não uma cópia: estava fixa em passaporte+RG, então quem só
+                # tinha CNH ficava sem sugestão numa viagem nacional — a regra
+                # aceitava, mas o documento nem chegava até ela.
                 Prefetch('passenger__documents',
-                         queryset=PassengerDocument.objects.filter(doc_type__in=['passport', 'rg']),
+                         queryset=PassengerDocument.objects.filter(doc_type__in=COM_FOTO),
                          to_attr='id_docs'),
             ).all())
 

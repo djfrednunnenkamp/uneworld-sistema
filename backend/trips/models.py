@@ -315,18 +315,22 @@ class ListEnrollment(models.Model):
         if entrando:
             self._promover_rascunho()
 
-    def documento_sugerido(self):
+    def documento_sugerido(self, documentos=None):
         """O documento que ESTA viagem usaria para esta pessoa (ou `None`).
 
         Não grava e não decide sozinho quando já há escolha — ver
         `trips/documentos.py`, que é onde a regra mora.
+
+        `documentos` existe para quem já tem a lista na mão (a listagem da tela
+        pré-carrega os documentos de todo mundo de uma vez): sem ele, desenhar
+        uma lista de quarenta custaria quarenta idas ao banco.
         """
         if self.selected_passport_id or self.passenger_id is None:
             return None
         from .documentos import escolher_documento
         lista = self.passenger_list if self.passenger_list_id else None
         return escolher_documento(
-            self.passenger.documents.all(),
+            self.passenger.documents.all() if documentos is None else documentos,
             getattr(lista, 'category', ''),
             getattr(lista, 'start_date', None),
         )

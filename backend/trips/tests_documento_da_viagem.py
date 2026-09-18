@@ -179,3 +179,127 @@ class EscolhaNaListaTest(APITestCase):
         self.assertIn('preview_url', dados)
         self.assertTrue(dados['preview_url'].endswith('/preview/'))
         self.assertEqual(dados['mime_type'], 'image/jpeg')
+
+
+class SugestaoDaListaTest(APITestCase):
+    """A SUGESTÃO que a lista mostra é a MESMA regra — e não era.
+
+    Quando a inscrição ainda não tem documento escolhido, a listagem oferece um
+    ("Confirmar este documento"). Essa sugestão era uma segunda regra, mais
+    velha que a de verdade: *se a pessoa só tem um documento, passaporte ou RG,
+    sugere esse*. Ela não sabia a CATEGORIA da viagem.
+
+    O resultado apareceu na tela do Fred: numa lista **internacional**, um RG
+    sugerido, com o selo pintado de verde — sobre a pessoa que seria barrada no
+    balcão do check-in. E o contrário também: quem só tinha CNH não recebia
+    sugestão nenhuma numa viagem nacional, onde a CNH vale.
+
+    Estes testes passam pela porta de verdade (a API da listagem), porque é ali
+    que a segunda regra vivia — a função pura já estava certa e continuou certa
+    o tempo todo.
+    """
+
+    def setUp(self):
+        u = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
+        u.is_superuser = u.is_staff = True
+        u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client.force_authenticate(user=u)
+        self.hoje = timezone.localdate()
+        self.internacional = PassengerList.objects.create(
+            name='Europa', category='Internacional', list_type='aereo',
+            start_date=self.hoje + timedelta(days=60), end_date=self.hoje + timedelta(days=70))
+        self.nacional = PassengerList.objects.create(
+            name='Gramado', category='Nacional', list_type='terrestre',
+            start_date=self.hoje + timedelta(days=30), end_date=self.hoje + timedelta(days=33))
+        self.pax = Passenger.objects.create(first_name='ANA', last_name='SOUZA')
+
+    def _doc(self, tipo, **extra):
+        return PassengerDocument.objects.create(passenger=self.pax, doc_type=tipo,
+                                                original_name=f'{tipo}.jpg', mime_type='image/jpeg', **extra)
+
+    def _sugerido(self, lista):
+        """O que a listagem mostra na coluna do documento."""
+        r = self.client.get(f'/api/trips/lists/{lista.id}/passageiros/')
+        self.assertEqual(r.status_code, 200)
+        linhas = r.data['results'] if isinstance(r.data, dict) and 'results' in r.data else r.data
+        linha = next(x for x in linhas if x['passenger'] == self.pax.id)
+        return linha['selected_passport_data']
+
+    def _inscrever(self, lista):
+        """Entra na lista SEM escolha gravada — é quando a sugestão aparece."""
+        e = ListEnrollment.objects.create(passenger_list=lista, passenger=self.pax)
+        if e.selected_passport_id:
+            ListEnrollment.objects.filter(pk=e.pk).update(selected_passport=None)
+        return e
+
+    def test_internacional_nao_sugere_rg(self):
+        """O caso que o Fred viu na tela."""
+        self._doc('rg', doc_number='123456')
+        self._inscrever(self.internacional)
+        self.assertIsNone(self._sugerido(self.internacional),
+                          'viagem internacional não pode sugerir RG — ninguém embarca com ele')
+
+    def test_internacional_sugere_o_passaporte(self):
+        p = self._doc('passport', doc_number='AB123', issued_by='Brasil')
+        self._doc('rg', doc_number='123456')
+        self._inscrever(self.internacional)
+        sug = self._sugerido(self.internacional)
+        self.assertEqual(sug['id'], p.id)
+        self.assertTrue(sug['auto'], 'a sugestão não está gravada: a tela pede para confirmar')
+
+    def test_nacional_sugere_a_cnh_de_quem_so_tem_cnh(self):
+        """O outro lado do mesmo defeito: a regra aceita CNH numa viagem
+        nacional, mas a sugestão só enxergava passaporte e RG."""
+        cnh = self._doc('cnh', doc_number='999')
+        self._inscrever(self.nacional)
+        self.assertEqual(self._sugerido(self.nacional)['id'], cnh.id)
+
+    def test_nao_sugere_o_que_ainda_nao_foi_conferido(self):
+        """Documento que o cliente mandou pelo link nasce esperando conferência,
+        e o sistema inteiro o trata como ainda não válido."""
+        self._doc('passport', doc_number='AB123', issued_by='Brasil', review_status='pending')
+        self._inscrever(self.internacional)
+        self.assertIsNone(self._sugerido(self.internacional))
+
+    def test_nao_sugere_o_que_vence_antes_da_viagem(self):
+        self._doc('passport', doc_number='AB123', issued_by='Brasil',
+                  expiry_date=self.hoje + timedelta(days=10))   # a viagem sai em 60
+        self._inscrever(self.internacional)
+        self.assertIsNone(self._sugerido(self.internacional))
+
+    def test_com_dois_passaportes_sugere_o_brasileiro(self):
+        self._doc('passport', doc_number='IT9', issued_by='Itália')
+        br = self._doc('passport', doc_number='BR9', issued_by='Brasil')
+        self._inscrever(self.internacional)
+        self.assertEqual(self._sugerido(self.internacional)['id'], br.id)
+
+    def test_o_que_foi_escolhido_na_mao_continua_valendo(self):
+        """Trocar o documento é direito de quem confere: a sugestão não volta
+        por cima, e o escolhido não vem marcado como automático."""
+        rg = self._doc('rg', doc_number='123456')
+        self._doc('passport', doc_number='AB123', issued_by='Brasil')
+        e = self._inscrever(self.internacional)
+        ListEnrollment.objects.filter(pk=e.pk).update(selected_passport=rg)
+        sug = self._sugerido(self.internacional)
+        self.assertEqual(sug['id'], rg.id, 'o RG escolhido na mão tem de continuar lá')
+        self.assertFalse(sug['auto'], 'escolhido na mão não é sugestão')
+
+    def test_a_listagem_nao_vai_ao_banco_por_passageiro(self):
+        """A sugestão passou a olhar TODOS os documentos, e não só dois tipos:
+        sem o pré-carregamento, uma lista de quarenta viraria quarenta idas ao
+        banco — foi por isso que o atalho existia."""
+        for i in range(6):
+            outro = Passenger.objects.create(first_name=f'P{i}', last_name='X')
+            PassengerDocument.objects.create(passenger=outro, doc_type='rg', doc_number=f'{i}',
+                                             original_name='r.jpg', mime_type='image/jpeg')
+            e = ListEnrollment.objects.create(passenger_list=self.nacional, passenger=outro)
+            ListEnrollment.objects.filter(pk=e.pk).update(selected_passport=None)
+        from django.test.utils import CaptureQueriesContext
+        from django.db import connection
+        self.client.get(f'/api/trips/lists/{self.nacional.id}/passageiros/')   # aquece
+        with CaptureQueriesContext(connection) as ctx:
+            self.client.get(f'/api/trips/lists/{self.nacional.id}/passageiros/')
+        docs = [q for q in ctx.captured_queries if 'passengers_passengerdocument' in q['sql']]
+        self.assertLessEqual(len(docs), 4,
+                             f'uma consulta de documento por passageiro: {len(docs)} consultas')

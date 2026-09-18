@@ -628,18 +628,30 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
         }
 
     def get_selected_passport_data(self, obj):
+        """O documento desta viagem — o escolhido, ou o que o sistema sugere.
+
+        A sugestão aqui era uma SEGUNDA REGRA, mais velha que a de verdade:
+        "se a pessoa só tem um documento (passaporte ou RG), sugere esse". Ela
+        não sabia a CATEGORIA da viagem, então oferecia um RG numa viagem
+        internacional — que é justamente o documento com que ninguém embarca —,
+        e a tela ainda pintava o selo de verde. Também ignorava o que ainda não
+        foi conferido, o que vence antes da viagem, e não enxergava CNH nem
+        carteira de classe (que valem numa viagem nacional): quem só tinha CNH
+        ficava sem sugestão nenhuma.
+
+        Agora passa pela MESMA função que escolhe sozinho quando o passageiro
+        entra na lista (`trips/documentos.py`). Continua sem gravar: vai marcada
+        como `auto`, e a tela oferece "Confirmar este documento".
+        """
         if obj.selected_passport_id:
             return self._doc_to_dict(obj.selected_passport)
-        # Nenhum documento escolhido ainda — se o passageiro só tem UM
-        # documento útil (passaporte ou RG) cadastrado, sugere ele já
-        # preenchido (sem gravar no banco), marcado como "auto" pra exibir
-        # um aviso de verificação até alguém confirmar de fato.
         if obj.passenger_id:
             docs = getattr(obj.passenger, 'id_docs', None)   # prefetch da listagem
             if docs is None:
-                docs = list(obj.passenger.documents.filter(doc_type__in=['passport', 'rg']))
-            if len(docs) == 1:
-                return self._doc_to_dict(docs[0], auto=True)
+                docs = list(obj.passenger.documents.all())
+            sugerido = obj.documento_sugerido(docs)
+            if sugerido is not None:
+                return self._doc_to_dict(sugerido, auto=True)
         return None
 
     reserva_de_agencia = serializers.SerializerMethodField()
