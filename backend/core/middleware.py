@@ -154,3 +154,49 @@ class TwoFactorRequiredMiddleware:
         if entrou_em is None:
             return False         # sessão anterior ao recurso: avisa, não trava
         return entrou_em >= exigido_em.timestamp()
+
+
+class TetoDoCorpoNasPortasPublicasMiddleware:
+    """Recusa com 413, pelo `Content-Length`, o envio grande demais para a porta.
+
+    O "Trabalhe conosco" (`/api/curriculos/enviar/`) é aberto a qualquer um e
+    recebe arquivo. O teto de 5 MB do serializer só era aplicado DEPOIS de o
+    DRF ler o corpo inteiro e o parser multipart gravar o upload num arquivo
+    temporário — um POST de 2 GB custava 2 GB de disco e o tempo de processar
+    tudo só para ouvir "arquivo grande demais" no fim.
+
+    Aqui o cabeçalho é conferido antes de qualquer coisa tocar no corpo. Não
+    substitui o teto do serializer: um cliente pode mentir no `Content-Length`
+    para menos ou mandar em pedaços sem ele, e aí quem barra é o serializer, como
+    antes. Este só poupa o trabalho no caso honesto — que é também o do robô
+    burro. (Sob ASGI o servidor já recebeu os bytes quando o Django entra em
+    cena; o que se evita é o parsing e a cópia para o upload temporário. O teto
+    de verdade para o tamanho do request é do proxy, se houver um na frente.)
+
+    Fica DEPOIS do CorsMiddleware: a resposta 413 precisa sair com o
+    `Access-Control-Allow-Origin` do site, senão o navegador a esconde do
+    formulário e o candidato vê "falha de rede" em vez do motivo.
+    """
+
+    # caminho → (teto em bytes, mensagem). 6 MB = os 5 MB do arquivo
+    # (curriculos/serializers.py › TAMANHO_MAXIMO) + folga para o envelope
+    # multipart e os campos de texto. A mensagem fala dos 5 MB: é o limite que o
+    # candidato conhece; a folga é detalhe do protocolo.
+    TETOS = {
+        '/api/curriculos/enviar/': (6 * 1024 * 1024, 'O arquivo passa de 5 MB.'),
+    }
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        teto, mensagem = self.TETOS.get(request.path, (None, ''))
+        if teto is not None:
+            try:
+                tamanho = int(request.META.get('CONTENT_LENGTH') or 0)
+            except (TypeError, ValueError):
+                tamanho = 0
+            if tamanho > teto:
+                from django.http import JsonResponse
+                return JsonResponse({'detail': mensagem}, status=413)
+        return self.get_response(request)

@@ -28,6 +28,12 @@ SEM_VALIDACAO = {
     # espaço por usuário. O front recusa o perigoso antes de subir.
     'drive.DriveNode.file': 'arquivo pessoal; protegido na entrega (allowlist de '
                             'Content-Type + nosniff) e pela cota, não na entrada',
+    # Porta pública do site: validação própria em curriculos/serializers.py
+    # (tipo pelos BYTES — só PDF/DOC/DOCX — e teto de 5 MB), storage privado e
+    # entrega só como anexo com `nosniff`. Os validadores genéricos aceitariam
+    # imagem, que currículo não é.
+    'curriculos.Curriculo.arquivo': 'validado por assinatura (PDF/DOC/DOCX) e tamanho '
+                                    'em curriculos/serializers.py; entregue só como anexo',
 }
 
 #: Os validadores que contam como "este campo está protegido".

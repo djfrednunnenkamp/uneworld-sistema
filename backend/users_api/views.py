@@ -12,6 +12,11 @@ from rest_framework.response import Response
 from rest_framework import status
 from core.throttling import LoginRateThrottle, PasswordResetRateThrottle, InviteRateThrottle
 from core.file_cleanup import delete_fieldfile
+# AQUI, e não dentro da função que usa: importar `core.search` é o que registra o
+# `unaccent()` do SQLite (o receiver de `connection_created`) e o transform
+# `__unaccent`. Importado só na hora da busca, a conexão de dev/teste já estava
+# aberta sem a função e o seletor estourava "no such function: unaccent".
+from core.search import strip_accents
 from .models import PasswordResetToken, InviteToken
 from .email_service import send_reset_password, send_invite
 from fornecedores.normalize import only_digits, validate_cpf, format_cpf
@@ -738,6 +743,198 @@ def user_list(request):
     # o seletor de usuário da operadora) não precisa de permissões, agências nem
     # datas — são 2.100 linhas, e o que ninguém lê é peso puro.
     return Response(linhas_da_listagem(users, seletor=request.query_params.get('para') == 'seletor'))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def user_responsaveis(request):
+    """Quem pode ASSUMIR um lead ou um currículo: id e nome, nada mais.
+
+    Existe porque o campo "Responsável" das telas de Leads e Currículos é de
+    quem atende (`leads_edit` / `curriculos_edit`), e a listagem de usuários
+    acima é de quem administra usuários (`users_*`). Pedir as duas coisas ao
+    mesmo tempo deixava quem só atende com a lista vazia (403) — e abrir a
+    listagem inteira para ele entregaria e-mail, foto e vínculos de agência
+    de 2.100 pessoas para escolher um nome.
+
+    Só equipe interna, ativa e fora da lixeira: lead e currículo são
+    atendidos pela operadora, e ninguém de agência assume um deles. A mesma
+    regra de "interno" de `linhas_da_listagem` (sem vínculo de agência, ou
+    staff/superusuário mesmo com vínculo).
+    """
+    if not has_any_perm(request.user, 'leads_edit', 'curriculos_edit'):
+        return Response({'error': 'Sem permissão.'}, status=403)
+    from .equipe import equipe_interna   # a mesma regra que valida o PATCH
+    users = (equipe_interna()
+             .order_by('first_name', 'last_name', 'username')
+             .values('id', 'first_name', 'last_name', 'username'))
+    return Response([
+        {'id': u['id'], 'full_name': f"{u['first_name']} {u['last_name']}".strip() or u['username']}
+        for u in users
+    ])
+
+
+# ── Seletor de usuário: busca no SERVIDOR, uma página por vez ────────────────
+# As telas que oferecem "escolha uma pessoa" baixavam a lista inteira e
+# filtravam no navegador. Com 2.100 usuários isso é megabytes por abertura de
+# pop-up — e é o navegador que trava, não o servidor.
+
+# Quem legitimamente usa um seletor de usuário. É a soma das telas que oferecem
+# "escolha uma pessoa", cada uma com a permissão que já a governa:
+#   · painel de Usuários e os arquivos de outra pessoa .... users_*
+#   · filtro "usuário" do Log ............................. log_*/view_audit_log
+#   · avisos da Lista de Passageiros ..................... lists_*
+#   · vendedor do contrato e das comissões ............... contracts_*/commissions_*
+#   · reservas e financeiro (quem lançou, quem recebe) ... reservas_*/financeiro_view
+#   · compartilhar documento ............................. documentos_share
+#   · responsável de Lead/Currículo ...................... leads_*/curriculos_*
+#   · promotor da agência ................................ agencies_edit
+# Autenticado sem NENHUMA delas não passa: um seletor aberto a qualquer conta
+# seria uma listinha de e-mails de toda a operadora à disposição de quem só
+# entrou no sistema.
+PERMISSOES_DO_SELETOR = (
+    'manage_users', 'users_view', 'users_edit', 'users_block', 'users_delete',
+    'users_manage_permissions', 'users_files_view', 'users_files_share',
+    'log_view', 'view_audit_log', 'log_page_views',
+    'lists_view', 'lists_edit',
+    'contracts_view', 'contracts_edit', 'contracts_change_seller',
+    'commissions_view', 'commissions_view_all',
+    'reservas_view', 'reservas_view_all',
+    'financeiro_view',
+    'documentos_share',
+    'leads_view', 'leads_edit', 'curriculos_view', 'curriculos_edit',
+    'agencies_edit',
+)
+
+SELETOR_PAGE_SIZE     = 20    # o que cabe numa lista suspensa sem rolar até o fim
+SELETOR_PAGE_SIZE_MAX = 50    # teto: ninguém usa o seletor para baixar a base
+SELETOR_MAX_IDS       = 50    # rótulos já escolhidos em UMA tela
+
+# O seletor desenha foto + nome + e-mail. Nada de permissões, agências, CPF nem
+# datas: são colunas que ninguém lê ali e que fazem a resposta crescer.
+CAMPOS_DO_SELETOR_ENXUTO = ('id', 'first_name', 'last_name', 'username', 'email',
+                            'permissions__avatar')
+
+
+def _ids_do_seletor(valor):
+    """"12,7,x,12" → [12, 7] (sem repetir, no máximo SELETOR_MAX_IDS).
+
+    Devolve None quando o parâmetro não veio — que é diferente de ter vindo
+    vazio/ilegível (aí a resposta é uma lista vazia mesmo, e não a base toda).
+    """
+    if valor is None:
+        return None
+    ids, vistos = [], set()
+    for pedaco in str(valor).split(','):
+        pedaco = pedaco.strip()
+        if not pedaco.isdigit():
+            continue
+        numero = int(pedaco)
+        if numero in vistos:
+            continue
+        vistos.add(numero)
+        ids.append(numero)
+        if len(ids) >= SELETOR_MAX_IDS:
+            break
+    return ids
+
+
+def _page_size_do_seletor(valor):
+    """Teto no servidor: `?page_size=5000` não pode virar "manda a base toda"."""
+    try:
+        pedido = int(valor)
+    except (TypeError, ValueError):
+        return SELETOR_PAGE_SIZE
+    if pedido < 1:
+        return SELETOR_PAGE_SIZE
+    return min(pedido, SELETOR_PAGE_SIZE_MAX)
+
+
+def _busca_do_seletor(users, q):
+    """Casa nome, sobrenome, username e e-mail — ignorando acento e caixa.
+
+    Cada palavra digitada tem de aparecer em ALGUM desses campos: é assim que
+    "ana silva" acha quem tem `first_name='Ana'` e `last_name='Silva'` (um
+    `icontains` do texto inteiro num campo só não acharia ninguém).
+    """
+    from django.db.models import Q
+    for termo in strip_accents(q).split():
+        users = users.filter(
+            Q(first_name__unaccent__icontains=termo) |
+            Q(last_name__unaccent__icontains=termo) |
+            Q(username__unaccent__icontains=termo) |
+            Q(email__unaccent__icontains=termo)
+        )
+    return users
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def user_seletor(request):
+    """Busca ENXUTA e paginada de usuários, para os seletores e filtros da tela.
+
+    `GET /api/users/seletor/?q=&page=&page_size=&ids=`
+      · `q`         — texto; ignora acento e caixa; casa nome, sobrenome,
+                      username e e-mail (cada palavra em algum dos campos).
+      · `page_size` — padrão 20, teto 50. O seletor mostra uma página; quem
+                      precisa da base inteira tem a listagem de Usuários.
+      · `page`      — 1 em diante; página fora do intervalo devolve a primeira.
+      · `ids`       — "12,7": resolve o RÓTULO de quem já está escolhido no
+                      formulário sem baixar a lista. Ignora `q`/`page_size` e
+                      devolve os encontrados de uma vez (máx. 50). Só aqui
+                      entram inativos e gente da lixeira: o formulário precisa
+                      desenhar o nome de quem foi escolhido ANTES de sair.
+
+    Resposta: `{"count": N, "results": [{id, full_name, email, avatar_url}]}` —
+    nada além disso.
+
+    Sem `q` devolve a PRIMEIRA PÁGINA em ordem de nome, nunca a base inteira:
+    o seletor abre mostrando alguém e o resto vem quando se digita.
+
+    Permissão: autenticado E com pelo menos uma das permissões das telas que
+    têm seletor de usuário (`PERMISSOES_DO_SELETOR`, acima). Quem é de agência
+    só enxerga usuários da(s) própria(s) agência(s) — a mesma regra de escopo
+    de `agency_scope_ids`; sem isso, uma permissão qualquer de agência viraria
+    a lista de e-mails da operadora inteira.
+    """
+    if not has_any_perm(request.user, *PERMISSOES_DO_SELETOR):
+        return Response({'error': 'Sem permissão.'}, status=403)
+
+    users = User.objects.all()
+    scope = agency_scope_ids(request.user)   # None p/ equipe interna
+    if scope is not None:
+        users = users.filter(agency_memberships__agency_id__in=scope).distinct()
+
+    ids = _ids_do_seletor(request.query_params.get('ids'))
+    if ids is not None:
+        # Rótulo do que já está escolhido: quem saiu da empresa continua
+        # aparecendo no campo que o guardou (senão a tela mostra "Usuário #37").
+        users = users.filter(id__in=ids)
+        tamanho = max(len(ids), 1)
+    else:
+        from django.db.models import Q
+        users = (users.filter(is_active=True)
+                 .filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True)))
+        q = (request.query_params.get('q') or '').strip()
+        if q:
+            users = _busca_do_seletor(users, q)
+        tamanho = _page_size_do_seletor(request.query_params.get('page_size'))
+
+    from django.core.paginator import Paginator
+    # `.values()` em vez de instanciar User: o seletor lê cinco colunas, e é a
+    # mesma economia da listagem (nada de UserPermissions com 465 campos).
+    pagina = Paginator(users.order_by('first_name', 'last_name', 'username')
+                            .values(*CAMPOS_DO_SELETOR_ENXUTO), tamanho)
+    atual = pagina.get_page(request.query_params.get('page'))   # trata página inválida
+    return Response({
+        'count': pagina.count,
+        'results': [{
+            'id':         r['id'],
+            'full_name':  f"{r['first_name']} {r['last_name']}".strip() or r['username'],
+            'email':      r['email'],
+            'avatar_url': _url_do_avatar(r['permissions__avatar']),
+        } for r in atual],
+    })
 
 
 @api_view(['GET'])

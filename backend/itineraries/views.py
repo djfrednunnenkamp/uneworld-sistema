@@ -24,7 +24,7 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
                      ItineraryInventoryBlock, ItineraryCostPayment, ItineraryMapPoint)
-from .serializers import (ItinerarySerializer, ItineraryListSerializer,
+from .serializers import (ItinerarySerializer, ItineraryListSerializer, ItineraryPickerSerializer,
                           ItineraryImageSerializer, ItineraryPromotionSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
                           ItineraryHotelSerializer, ItineraryBoatSerializer, ItineraryBusSerializer,
@@ -33,7 +33,7 @@ from .serializers import (ItinerarySerializer, ItineraryListSerializer,
                           ItineraryPricingConfigSerializer, ItineraryCostItemSerializer,
                           ItineraryCurrencyRateSerializer, ItineraryInventoryBlockSerializer,
                           ItineraryCostPaymentSerializer)
-from core.search import AccentInsensitiveSearchFilter
+from core.search import SeletorSearchFilter
 
 
 def _itinerary_cover_url(it, request):
@@ -1023,9 +1023,16 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         'promotions__images', 'promotions__hides_images',
     )
     pagination_class = StandardResultsPagination
-    filter_backends  = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
+    # SeletorSearchFilter: o mesmo filtro de sempre, aceitando `?q=` além de
+    # `?search=` — é assim que o seletor de roteiro busca no SERVIDOR.
+    filter_backends  = [SeletorSearchFilter, filters.OrderingFilter]
     search_fields    = ['name', 'slug']
     ordering_fields  = ['created_at', 'start_date', 'name']
+
+    def _para_seletor(self):
+        """`?para=seletor`: quem só vai desenhar o nome do roteiro numa lista."""
+        return (self.action == 'list'
+                and self.request.query_params.get('para') == 'seletor')
 
     def handle_exception(self, exc):
         # Loga o detalhe de validação (qual campo falhou) ao salvar — diagnóstico do 400.
@@ -1119,7 +1126,12 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         from django.db.models import Q
         from users_api.permissions import agency_scope_ids
         qs = super().get_queryset()   # aplica o filtro is_deleted do mixin
-        if self.action == 'list':
+        if self._para_seletor():
+            # O seletor lê três colunas: sem os prefetches da listagem (capa,
+            # países, continentes, agências compartilhadas) e sem os textos
+            # ricos, que são dezenas de KB por roteiro.
+            qs = qs.prefetch_related(None).defer(*self._LIST_DEFER)
+        elif self.action == 'list':
             qs = self._slim_list_queryset(qs)
         u = self.request.user
         # Usuário de agência: só enxerga roteiros PÚBLICOS (visibility='public', que
@@ -1390,6 +1402,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return resp
 
     def get_serializer_class(self):
+        if self._para_seletor():
+            return ItineraryPickerSerializer
         return ItineraryListSerializer if self.action == 'list' else ItinerarySerializer
 
     def get_permissions(self):

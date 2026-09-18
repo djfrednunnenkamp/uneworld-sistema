@@ -25,6 +25,11 @@ urlpatterns = [
     path('invite/validate/',      views.validate_invite, name='validate-invite'),
     path('invite/accept/',        views.accept_invite,   name='accept-invite'),
     path('',                      views.user_list,       name='user-list'),
+    # Seletor de "Responsável" de Leads/Currículos — liberado para quem atende,
+    # não só para quem administra usuários (ver a view).
+    path('responsaveis/',         views.user_responsaveis, name='user-responsaveis'),
+    # Busca paginada e enxuta para os seletores/filtros (ver `user_seletor`).
+    path('seletor/',              views.user_seletor,    name='user-seletor'),
     path('lookup-cpf/',           views.user_lookup_cpf, name='user-lookup-cpf'),
     path('create/',               views.user_create,     name='user-create'),
     path('<int:pk>/',             views.user_update,     name='user-update'),

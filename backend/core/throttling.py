@@ -89,3 +89,23 @@ class DocRequestSubmitRateThrottle(_IPScopedThrottle):
     """Enviar o arquivo. Poucas por hora: o pedido é de uso único, então mais
     de um envio por IP já é sinal de que algo está errado."""
     scope = 'doc_request_submit'
+
+
+class LeadSubmitRateThrottle(_IPScopedThrottle):
+    """Formulário de contato do site público.
+
+    É a única porta em que qualquer um escreve no banco sem token nenhum na
+    mão — o pedido de documento pelo menos exige o token na URL. Aqui só o IP
+    identifica quem está do outro lado, então o teto por IP É a proteção
+    principal, não o barulho de fundo."""
+    scope = 'lead_submit'
+
+
+class CurriculoSubmitRateThrottle(_IPScopedThrottle):
+    """Envio de currículo pelo "Trabalhe conosco" do site.
+
+    Junto com o envio de documento do passageiro, é uma das duas portas em que
+    alguém de fora escreve um ARQUIVO no disco. A diferença é que aquela exige
+    o token do pedido na URL e esta não exige nada — então o teto por IP é
+    mais apertado."""
+    scope = 'curriculo_submit'

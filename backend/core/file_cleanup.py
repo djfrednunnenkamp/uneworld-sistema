@@ -32,6 +32,11 @@ _FILE_FIELDS = {
     # A foto que sobe antes do formulário: apagar a linha tem de apagar o
     # arquivo — inclusive quando ela morre por CASCADE (o pedido apagado).
     'passengers.DocumentUploadStaging': ('file',),
+    # Currículo é dado pessoal de quem se candidatou (nome, endereço, histórico).
+    # A exclusão definitiva que apagasse só a linha deixaria o arquivo no disco
+    # sem registro nenhum apontando para ele — invisível para a tela e para quem
+    # pedisse a remoção dos dados, mas ainda lá.
+    'curriculos.Curriculo':        ('arquivo',),
 }
 
 _handlers = []  # mantém referências fortes (weak=False não basta p/ closures)

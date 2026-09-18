@@ -84,6 +84,27 @@ class FornecedorSerializer(serializers.ModelSerializer):
         return d
 
 
+class FornecedorPickerSerializer(serializers.ModelSerializer):
+    """O fornecedor para ESCOLHER numa lista: id, nome e identificador.
+
+    Mesma ideia do `AgencyPickerSerializer`. Razão social, documento e a
+    abreviatura da cia vêm junto porque é POR ELES que se procura tanto quanto
+    pelo nome fantasia — e porque são eles que distinguem dois cadastros com
+    nome parecido na hora de escolher.
+
+    `cost_category` também entra: o pop-up de custo do roteiro puxa dela a
+    categoria assim que alguém escolhe o fornecedor na busca (é o que a
+    listagem já mandava). Sem ela, trocar a listagem pelo seletor faria a
+    categoria parar de vir sozinha.
+    """
+    document_display = serializers.ReadOnlyField()
+
+    class Meta:
+        model  = Fornecedor
+        fields = ['id', 'name', 'company_name', 'document_display', 'airline_abbr',
+                  'cost_category']
+
+
 class FornecedorListSerializer(serializers.ModelSerializer):
     """Versão leve para a listagem (mesma ideia da AgencyListSerializer)."""
     category_label   = serializers.ReadOnlyField()

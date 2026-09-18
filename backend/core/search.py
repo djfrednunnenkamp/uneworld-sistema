@@ -39,6 +39,25 @@ def _register_sqlite_unaccent(sender, connection, **kwargs):
         connection.connection.create_function('unaccent', 1, strip_accents)
 
 
+def _registrar_nas_conexoes_ja_abertas():
+    """O sinal acima só pega conexão NOVA — e a ordem dos imports não é nossa.
+
+    Quem importa este módulo depois de a conexão existir (o runner de testes
+    abre o banco antes de carregar as rotas, por exemplo) ficava com uma conexão
+    SQLite sem `unaccent()`, e a busca estourava "no such function: unaccent" —
+    em teste, e em dev na primeira requisição. Registrar aqui também torna o
+    módulo seguro de importar em qualquer momento.
+    """
+    from django.db import connections
+    for nome in connections:
+        conexao = connections[nome]
+        if conexao.vendor == 'sqlite' and conexao.connection is not None:
+            conexao.connection.create_function('unaccent', 1, strip_accents)
+
+
+_registrar_nas_conexoes_ja_abertas()
+
+
 class Unaccent(Transform):
     """Aplica unaccent() na coluna. No MySQL/MariaDB é no-op (a collation padrão
     já ignora acento e não existe a função unaccent())."""
@@ -104,3 +123,53 @@ class AccentInsensitiveSearchFilter(SearchFilter):
         if not ids:
             return base
         return base | queryset.filter(pk__in=ids)
+
+
+class SeletorSearchFilter(AccentInsensitiveSearchFilter):
+    """O mesmo filtro, aceitando também `?q=` como nome do que foi digitado.
+
+    Os seletores do front (roteiro, fornecedor, usuário) mandam `q` — é o nome
+    que eles já usam nas buscas do sistema (`/api/config/…?q=`, o seletor de
+    usuário). O `search` do DRF continua valendo: quem já chama assim não muda
+    nada. Sem os dois nomes, o seletor que busca no SERVIDOR precisaria de um
+    parâmetro diferente por tela, e a primeira que esquecesse voltaria a baixar
+    o catálogo inteiro — calada, porque o filtro é ignorado em silêncio.
+    """
+    PARAM_ALTERNATIVO = 'q'
+
+    def get_search_terms(self, request):
+        termos = super().get_search_terms(request)
+        # `search` manda quando vem preenchido; `q` só entra se ele não veio.
+        if termos or not request.query_params.get(self.PARAM_ALTERNATIVO):
+            return termos
+        from rest_framework.fields import CharField as DRFCharField
+        from rest_framework.filters import search_smart_split
+        valor = DRFCharField(trim_whitespace=False, allow_blank=True).run_validation(
+            request.query_params.get(self.PARAM_ALTERNATIVO, ''))
+        return [strip_accents(t) for t in search_smart_split(valor)]
+
+
+def busca_de_catalogo(queryset, termo, campos):
+    """Busca de catálogo: ignora ACENTO e aceita VÁRIAS palavras, em qualquer ordem.
+
+    Para os `get_queryset` que filtram `?q=` à mão, fora do SearchFilter do DRF
+    (aeroportos, companhias). Dois defeitos que ela conserta de uma vez:
+
+      · ACENTO — `Q(name__icontains=q)` não acha "São Paulo" com "sao paulo", e
+        833 dos 8.806 aeroportos têm acento no nome ou na cidade. O seletor
+        dizia "nenhum aeroporto encontrado" para aeroporto cadastrado, que é o
+        pior jeito de errar: quem procura conclui que o dado não existe.
+      · VÁRIAS PALAVRAS — "guarulhos sao paulo" é uma substring só para o
+        `icontains` e nunca casa, porque nome e cidade são colunas diferentes.
+        Aqui cada palavra digitada tem de aparecer em ALGUM dos campos, o que
+        também estreita a busca conforme se digita, em vez de alargá-la.
+
+    O termo é normalizado em Python e o `__unaccent` vai na coluna — a mesma
+    divisão do `AccentInsensitiveSearchFilter` (ver o comentário no topo).
+    """
+    for palavra in strip_accents(termo).split():
+        condicao = Q()
+        for campo in campos:
+            condicao |= Q(**{f'{campo}__unaccent__icontains': palavra})
+        queryset = queryset.filter(condicao)
+    return queryset

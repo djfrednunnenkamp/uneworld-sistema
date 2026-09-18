@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 from django.db import transaction
 from rest_framework import serializers
 
@@ -731,6 +732,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     # daqui — assim a regra mora num lugar só, no servidor.
     clauses_effective   = serializers.SerializerMethodField()
     shared_agencies_data = serializers.SerializerMethodField()
+    optionals_pricing   = serializers.SerializerMethodField()
 
     # ── Novos campos (WordPress) — todos ADITIVOS e opcionais ──
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
@@ -882,6 +884,18 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
         condicionais = [v for v in (obj.transport_clauses or {}).values() if isinstance(v, str)]
         return resolver_clausulas(obj.clauses.all(), obj.custom_clauses, condicionais)
 
+    def get_optionals_pricing(self, obj):
+        # Valor por pessoa de cada opcional (optional_id), para a vitrine casar
+        # com o `<li data-id>` de `info_optionals` e mostrar o preço — sem isso
+        # o payload publicado só tinha o texto (ver itineraries/pricing.py::optional_values).
+        from .pricing import optional_values
+        valores, labels = optional_values(obj)
+        return [
+            {'optional_id': oid, 'optional_label': labels.get(oid, ''),
+             'value_per_person': str(valor.quantize(Decimal('0.01'))), 'currency': obj.base_currency or 'USD'}
+            for oid, valor in valores.items()
+        ]
+
     class Meta:
         model  = Itinerary
         fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
@@ -910,7 +924,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
                   'info_general_template', 'info_general_template_linked',
                   'info_included_template', 'info_included_template_linked',
                   'info_not_included_template', 'info_not_included_template_linked',
-                  'info_optionals_template', 'info_optionals_template_linked',
+                  'info_optionals_template', 'info_optionals_template_linked', 'optionals_pricing',
                   'info_documents_template', 'info_documents_template_linked',
                   'info_insurance_template', 'info_insurance_template_linked',
                   'info_extras_template', 'info_extras_template_linked',
@@ -1141,6 +1155,20 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
         from trips.services import sync_passenger_list_for_itinerary
         sync_passenger_list_for_itinerary(instance)
         return instance
+
+
+class ItineraryPickerSerializer(serializers.ModelSerializer):
+    """O roteiro para ESCOLHER numa lista: id, nome e slug, nada mais.
+
+    Mesma ideia do `AgencyPickerSerializer`. A linha da listagem carrega capa,
+    países, continentes, agências compartilhadas e a foto publicada — dezenas
+    de KB por roteiro, tudo para desenhar um nome num seletor. O slug vem junto
+    porque é o identificador que aparece na URL do site (e é por ele que se
+    procura tanto quanto pelo nome quando dois roteiros se chamam parecido).
+    """
+    class Meta:
+        model  = Itinerary
+        fields = ['id', 'name', 'slug']
 
 
 class ItineraryListSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
