@@ -619,6 +619,11 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'expiry_date': str(d.expiry_date) if d.expiry_date else None,
             'issued_by': d.issued_by,
             'country': codes.get(d.issued_by, d.issued_by[:3].upper() if d.issued_by else ''),
+            # A coluna mostra a miniatura do documento ao passar o mouse: sem
+            # estes dois, a tela teria de pedir os documentos do passageiro um a
+            # um, linha por linha, só para desenhar uma imagem de 40px.
+            'preview_url': d.preview_url,
+            'mime_type': d.mime_type or '',
             'auto': auto,
         }
 

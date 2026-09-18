@@ -337,9 +337,7 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
         Quem consome decide COMO desenhar pelo `mime_type`, que vai no mesmo
         JSON: foto é `<img>`, PDF é a primeira página desenhada pelo pdf.js.
         """
-        if (obj.mime_type or '').startswith(self._PREVIA_SERVIVEL):
-            return f"/api/passengers/documents/{obj.id}/preview/"
-        return None
+        return obj.preview_url
 
     def get_display_name(self, obj):
         return nome_do_documento(obj, self.get_doc_type_label(obj))

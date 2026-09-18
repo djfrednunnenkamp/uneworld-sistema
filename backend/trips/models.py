@@ -307,9 +307,48 @@ class ListEnrollment(models.Model):
             lista = self.passenger_list if self.passenger_list_id else None
             if lista is not None and lista.list_type == 'aereo':
                 self.ticket_status = 'via_bloqueio'
+        # Escolher ANTES de gravar: entra na mesma ida ao banco, sem um UPDATE
+        # extra logo depois de o passageiro entrar na lista.
+        if entrando:
+            self.escolher_documento_da_viagem()
         super().save(*args, **kwargs)
         if entrando:
             self._promover_rascunho()
+
+    def documento_sugerido(self):
+        """O documento que ESTA viagem usaria para esta pessoa (ou `None`).
+
+        Não grava e não decide sozinho quando já há escolha — ver
+        `trips/documentos.py`, que é onde a regra mora.
+        """
+        if self.selected_passport_id or self.passenger_id is None:
+            return None
+        from .documentos import escolher_documento
+        lista = self.passenger_list if self.passenger_list_id else None
+        return escolher_documento(
+            self.passenger.documents.all(),
+            getattr(lista, 'category', ''),
+            getattr(lista, 'start_date', None),
+        )
+
+    def escolher_documento_da_viagem(self, salvar=False):
+        """O DOCUMENTO QUE ESTA PESSOA VAI LEVAR — escolhido sozinho.
+
+        A escolha é óbvia quase sempre (internacional pede passaporte, nacional
+        aceita identidade com foto) e ficava em branco até alguém abrir a ficha
+        de cada passageiro e marcar. Numa lista de quarenta, quarenta vezes.
+
+        Quem JÁ TEM escolha não é tocado — nem ao entrar, nem quando um
+        documento novo aparece depois: trocar sozinho mandaria a pessoa ao
+        aeroporto com um documento que ela não separou.
+        """
+        escolhido = self.documento_sugerido()
+        if escolhido is None:
+            return False
+        self.selected_passport = escolhido
+        if salvar:
+            self.save(update_fields=['selected_passport'])
+        return True
 
     def _promover_rascunho(self):
         """QUEM ENTRA NUMA VIAGEM NÃO É MAIS RASCUNHO.

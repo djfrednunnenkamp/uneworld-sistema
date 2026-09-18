@@ -225,6 +225,21 @@ class PassengerDocument(models.Model):
     upload_uid    = models.CharField('Carimbo do envio', max_length=64,
                                      null=True, blank=True, default=None, unique=True)
 
+    #: O que a view `preview` sabe servir inline (ela confere os BYTES; aqui é
+    #: só quem vale a pena tentar).
+    PREVIA_SERVIVEL = ('image/', 'application/pdf')
+
+    @property
+    def preview_url(self):
+        """O endereço da prévia — foto e PDF. `None` no que o navegador não
+        desenha: prometer prévia de um .docx daria uma caixa quebrada na tela.
+
+        Vive aqui porque quem mostra o documento é mais de um lugar (a ficha do
+        passageiro e a lista de passageiros), e a regra tem de ser a mesma."""
+        if (self.mime_type or '').startswith(self.PREVIA_SERVIVEL):
+            return f'/api/passengers/documents/{self.id}/preview/'
+        return None
+
     # ── De onde veio, e se já foi conferido ──────────────────────────────────
     # O documento pode chegar por duas portas: a agência anexa (como sempre) ou
     # o PRÓPRIO CLIENTE manda pelo link que recebeu. O que vem de fora não vale
