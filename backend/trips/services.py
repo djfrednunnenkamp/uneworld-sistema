@@ -1,6 +1,29 @@
 """Regras de negócio compartilhadas das listas de passageiros."""
 
 
+def situacao_da_viagem(inicio, fim, hoje):
+    """A viagem já foi, está acontecendo, ou ainda vai ser?
+
+    Não existe campo de situação: ela é sempre relativa a HOJE, e por isso é
+    conta, não dado guardado — uma viagem "futura" vira "em andamento" sozinha
+    na virada do dia. A regra estava escrita dentro da tela dos guias e voltou
+    a ser necessária nas viagens do passageiro; em dois lugares, um dia os dois
+    discordariam.
+
+    Sem data de início não há o que comparar: a lista existe mas ainda não tem
+    quando ('undated'). É comum — a lista nasce junto do roteiro, às vezes
+    antes de as datas fecharem.
+    """
+    if not inicio:
+        return 'undated'
+    if inicio > hoje:
+        return 'scheduled'
+    if fim and fim < hoje:
+        return 'done'
+    # Começou e não terminou (ou terminou sem data de fim registrada).
+    return 'ongoing'
+
+
 def derive_list_type(itinerary):
     """Tipo (transporte) da LISTA de passageiros a partir do roteiro.
 

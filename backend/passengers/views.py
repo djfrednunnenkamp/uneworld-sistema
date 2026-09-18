@@ -157,6 +157,10 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             return [RequirePermission('passengers_export')(), RequirePermission('passengers_view_full')()]
         if self.action in ('guides', 'guide_trips'):
             return [RequirePermission('guides_view')()]
+        # As viagens do passageiro são dado das LISTAS — quem as vê é quem pode
+        # ver lista de passageiros.
+        if self.action == 'trips':
+            return [RequirePermission('lists_view')()]
         if self.action in ('list', 'retrieve', 'agencies'):
             # Quem faz contratos também precisa LER/buscar passageiros (seletor de
             # hóspedes do contrato). Sem passengers_view_full os campos sensíveis
@@ -267,6 +271,100 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         resp['Content-Disposition'] = 'attachment; filename="modelo_passageiros.csv"'
         resp.content = '\ufeff'.encode('utf-8') + conteudo.encode('utf-8')
         return resp
+
+    @action(detail=True, methods=['get'], url_path='trips')
+    def trips(self, request, pk=None):
+        """TODAS as viagens deste passageiro — as que já fez, a que está
+        fazendo e as que ainda vai fazer.
+
+        A pergunta que isto responde é a do balcão: "quantas vezes essa pessoa
+        já viajou com a gente?". A resposta existia espalhada em 68 listas de
+        passageiros, e para montá-la alguém abria lista por lista procurando o
+        nome. Aqui ela sai de uma vez, pela inscrição (`ListEnrollment`), que é
+        onde o passageiro encontra a viagem.
+
+        Vem TUDO (sem paginar, sem filtrar por data): uma pessoa faz dezenas de
+        viagens numa vida, não milhares, e com a lista inteira na mão a tela
+        filtra e recalcula os números na hora, sem uma ida ao servidor por
+        clique. Os filtros são todos do front; o servidor entrega o material.
+
+        Cancelada aparece — com a situação na linha. Quem está conferindo
+        histórico precisa justamente saber que houve uma viagem desmarcada; o
+        resumo é que não a conta como viagem feita.
+        """
+        from collections import defaultdict
+        from django.utils import timezone
+        from trips.models import ListEnrollment
+        from trips.services import situacao_da_viagem
+        from users_api.permissions import agency_scope_ids
+
+        p = self.get_object()
+        hoje = timezone.localdate()
+
+        enr = (ListEnrollment.objects
+               .filter(passenger_id=p.id, passenger_list__is_deleted=False)
+               .select_related('passenger_list', 'passenger_list__departure_city',
+                               'passenger_list__departure_country', 'agency')
+               .prefetch_related('passenger_list__roteiros',
+                                 'passenger_list__roteiros__countries',
+                                 'passenger_list__roteiros__cities',
+                                 'crew_roles'))
+        # A viagem de OUTRA agência não é desta agência: o passageiro pode ser
+        # o mesmo, o histórico não. (A ficha já é limitada pelo escopo; esta é a
+        # segunda camada, a das linhas.)
+        escopo = agency_scope_ids(request.user)
+        if escopo is not None:
+            enr = enr.filter(agency_id__in=escopo)
+
+        por_ano = defaultdict(int)
+        viagens = []
+        for e in enr:
+            lista = e.passenger_list
+            inicio, fim = lista.start_date, lista.end_date
+            situacao = situacao_da_viagem(inicio, fim, hoje)
+            roteiro = lista.roteiros.first()   # M2M, mas 1:1 na prática
+            cancelada = e.enrollment_status == 'cancelado'
+            ano = inicio.year if inicio else None
+            if ano and not cancelada:
+                por_ano[ano] += 1
+            viagens.append({
+                'id': e.id,
+                'list_id': lista.id,
+                'name': (roteiro.name if roteiro else None) or lista.name or f'Lista #{lista.id}',
+                'itinerary_id': roteiro.id if roteiro else None,
+                'start_date': inicio.isoformat() if inicio else None,
+                'end_date': fim.isoformat() if fim else None,
+                'status': situacao,
+                'year': ano,
+                # Quantos dias durou/dura — a pergunta seguinte de quem olha o histórico.
+                'nights': (fim - inicio).days if (inicio and fim and fim >= inicio) else None,
+                'category': lista.category or '',
+                'list_type': lista.list_type or '',
+                'countries': [c.name for c in roteiro.countries.all()][:6] if roteiro else [],
+                'cities': [c.name for c in roteiro.cities.all()][:6] if roteiro else [],
+                'departure_city': getattr(lista.departure_city, 'name', '') or '',
+                'enrollment_status': e.enrollment_status or '',
+                'accommodation': e.accommodation or '',
+                'seat': e.seat or '',
+                'agency_id': e.agency_id,
+                'agency_name': getattr(e.agency, 'name', '') or '',
+                'crew_roles': [r.name for r in e.crew_roles.all()],
+                'origin': e.origin or '',
+                'enrolled_at': e.enrolled_at.isoformat() if e.enrolled_at else None,
+            })
+
+        viagens.sort(key=lambda v: (v['start_date'] or '0000'), reverse=True)
+        feitas = [v for v in viagens if v['enrollment_status'] != 'cancelado']
+        return Response({
+            'passenger_id': p.id,
+            'today': hoje.isoformat(),
+            'year': hoje.year,
+            # O resumo conta o que VALE como viagem: cancelada não é viagem feita.
+            'total': len(feitas),
+            'this_year': por_ano.get(hoje.year, 0),
+            'by_year': {str(a): q for a, q in sorted(por_ano.items())},
+            'trips': viagens,
+        })
 
     @action(detail=True, methods=['get'], url_path='guide-trips')
     def guide_trips(self, request, pk=None):
