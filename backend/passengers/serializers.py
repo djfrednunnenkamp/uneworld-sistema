@@ -127,10 +127,16 @@ class PassengerPickerSerializer(serializers.ModelSerializer):
     cada um — só para desenhar um nome custa megabytes por abertura de pop-up.
 
     Sem `SensitiveFieldsMixin`: aqui não sai nada além do que a linha mostra.
+
+    O `gender` entra porque o contrato o usa para PALPITAR a acomodação (casal ×
+    twin) assim que duas pessoas são escolhidas. Sem ele, quem monta um contrato
+    novo escolhendo gente na busca recebia sempre "Duplo Twin" e corrigia na mão
+    — o palpite só acertava ao REABRIR o contrato, onde o gênero vem no
+    `passenger_data`. É uma letra por linha, não muda o peso da resposta.
     """
     class Meta:
         model  = Passenger
-        fields = ['id', 'full_name', 'cpf', 'email']
+        fields = ['id', 'full_name', 'cpf', 'email', 'gender']
 
 
 class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
