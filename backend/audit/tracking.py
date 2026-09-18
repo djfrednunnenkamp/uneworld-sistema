@@ -150,6 +150,10 @@ TRACKED_MODELS = {
     'ListTask':             'Tarefa da lista',
     'Itinerary':                'Roteiro',
     'ItineraryImage':           'Imagem do roteiro',
+    # Cadastro de negócio como os irmãos acima: tem nome, datas de início e fim
+    # e decide o que some da vitrine enquanto está no ar. Quem tirou a lâmina do
+    # ar — e quando — é exatamente o tipo de pergunta que o log responde.
+    'ItineraryPromotion':       'Promoção do roteiro',
     'ItineraryDeparture':       'Aeroporto de partida',
     'ItineraryFlight':          'Voo',
     'ItineraryHotel':           'Hotel do roteiro',
