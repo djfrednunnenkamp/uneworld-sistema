@@ -53,7 +53,13 @@ def juntar_faces(frente, verso, guardar_divisao=None):
         guardar_divisao(divisao)
     buf = io.BytesIO(dados)
     nome = 'documento-frente-e-verso.webp'
-    return InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
+    juntado = InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
+    # Este arquivo JÁ é a saída do pipeline de imagem (decodificado das duas
+    # faces, normalizado, sem EXIF/GPS/ICC, em WebP). A marca evita que
+    # `validate_document_file` o decodifique e re-encode de novo — trabalho
+    # idêntico, segundos de CPU, e uma geração a mais de perda.
+    juntado.ja_passou_pelo_pipeline = True
+    return juntado
 
 
 def nome_do_documento(doc, rotulo_do_tipo_do_doc):

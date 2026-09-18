@@ -1,7 +1,7 @@
 import os
 import re
 import secrets
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from django.http import FileResponse, Http404
 import datetime
 
@@ -543,9 +543,38 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             docs = passenger.documents.all()
             return Response(PassengerDocumentSerializer(docs, many=True, context={'request': request}).data)
 
+        # MANDOU DE NOVO O MESMO ENVIO? Devolve o que já foi guardado.
+        #
+        # Upload é a requisição que mais falha depois de dar certo: os bytes
+        # sobem, o servidor grava, e a resposta se perde no caminho (rede caiu,
+        # proxy desistiu de esperar, aba fechada). Quem está do outro lado vê
+        # "não foi enviado" e manda de novo — criando a segunda cópia do mesmo
+        # RG. Com o carimbo da tentativa, repetir é seguro: o segundo POST
+        # encontra o primeiro e devolve ELE, sem gravar nada nem gastar o
+        # processamento da imagem outra vez.
+        carimbo = (request.data.get('upload_uid') or '').strip()[:64]
+        if carimbo:
+            ja = PassengerDocument.objects.filter(upload_uid=carimbo).first()
+            if ja is not None:
+                if ja.passenger_id != passenger.id:
+                    return Response({'error': 'Carimbo de envio já usado em outro passageiro.'}, status=409)
+                # 200 (e não 201): não foi criado agora — já existia.
+                return Response(PassengerDocumentSerializer(ja, context={'request': request}).data,
+                                status=status.HTTP_200_OK)
+
         serializer = PassengerDocumentSerializer(data=request.data, context={'request': request})
         if serializer.is_valid():
-            serializer.save(passenger=passenger)
+            try:
+                serializer.save(passenger=passenger, upload_uid=carimbo or None)
+            except IntegrityError:
+                # Duas tentativas do mesmo envio chegaram juntas (a repetição
+                # partiu antes de a primeira terminar). Quem perdeu a corrida
+                # devolve o que a outra gravou — o resultado é o mesmo.
+                ja = PassengerDocument.objects.filter(upload_uid=carimbo).first() if carimbo else None
+                if ja is None:
+                    raise
+                return Response(PassengerDocumentSerializer(ja, context={'request': request}).data,
+                                status=status.HTTP_200_OK)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

@@ -197,6 +197,21 @@ class PassengerDocument(models.Model):
     divisao_y     = models.PositiveIntegerField('Fim da frente (px)', null=True, blank=True)
     uploaded_at   = models.DateTimeField('Enviado em', auto_now_add=True)
 
+    # ── A MARCA DA TENTATIVA, para repetir sem duplicar ──────────────────────
+    # Quando a resposta não volta, quem enviou não sabe se o documento foi
+    # guardado: a conexão caiu depois de os bytes subirem, o proxy desistiu de
+    # esperar, a aba foi fechada. Mandar de novo criava a SEGUNDA cópia; não
+    # mandar arriscava ficar sem nenhuma. Por isso quem envia carimba a
+    # tentativa com um número sorteado: chegando o mesmo carimbo de novo, o
+    # servidor devolve o documento que já gravou em vez de criar outro — e
+    # repetir passa a ser seguro, que é o que torna a subida confiável numa
+    # rede ruim.
+    #
+    # Nulo nos documentos guardados antes disto (e em quem não manda carimbo):
+    # vários nulos convivem com `unique`, um mesmo carimbo não.
+    upload_uid    = models.CharField('Carimbo do envio', max_length=64,
+                                     null=True, blank=True, default=None, unique=True)
+
     # ── De onde veio, e se já foi conferido ──────────────────────────────────
     # O documento pode chegar por duas portas: a agência anexa (como sempre) ou
     # o PRÓPRIO CLIENTE manda pelo link que recebeu. O que vem de fora não vale

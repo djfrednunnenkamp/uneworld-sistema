@@ -72,8 +72,20 @@ MAX_INPUT_SIDE = _cfg('IMAGE_MAX_INPUT_SIDE', 20_000)
 #: Qualidade do WebP. 88 preserva bem fotografia de destino (uso da operadora)
 #: sem inflar o arquivo. Configurável por IMAGE_WEBP_QUALITY.
 WEBP_QUALITY = _cfg('IMAGE_WEBP_QUALITY', 88)
-#: Esforço do encoder (0–6). 6 = melhor compressão para a mesma qualidade.
-WEBP_METHOD = _cfg('IMAGE_WEBP_METHOD', 6)
+#: Esforço do encoder (0–6). Mais esforço = arquivo menor, MESMA qualidade
+#: (quem manda na qualidade é `WEBP_QUALITY`) — o preço é tempo de CPU, e ele
+#: não é linear: o 6 custa o DOBRO do 5 para economizar 2% de tamanho.
+#:
+#: Medido numa imagem de documento (2663×4000, o RG com frente e verso):
+#:     método 6 → 3,51 s e 3,62 MB
+#:     método 5 → 1,42 s e 3,70 MB   (2,5× mais rápido, +2,2%)
+#:     método 4 → 1,24 s e 3,89 MB   (2,8× mais rápido, +7,3%)
+#:
+#: Esses segundos são de CPU DENTRO da requisição, num servidor de um processo
+#: só: numa rajada de uploads eles viram fila, e a fila vira o proxy desistindo
+#: antes da resposta ("o servidor não respondeu"). 2% de disco é barato demais
+#: perto disso. Configurável por IMAGE_WEBP_METHOD para quem quiser o 6.
+WEBP_METHOD = _cfg('IMAGE_WEBP_METHOD', 5)
 
 #: Presets de saída — o lado maior da imagem final por tipo de uso. Evita que
 #: cada módulo invente o seu número.

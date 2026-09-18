@@ -537,7 +537,7 @@ IMAGE_MAX_INPUT_SIDE   = config('IMAGE_MAX_INPUT_SIDE',   default=20_000, cast=i
 # Qualidade do WebP: 88 preserva bem fotografia de destino (o material da
 # operadora) sem inflar o arquivo. Sobe para 92+ se quiser ainda mais fidelidade.
 IMAGE_WEBP_QUALITY     = config('IMAGE_WEBP_QUALITY',     default=88, cast=int)
-IMAGE_WEBP_METHOD      = config('IMAGE_WEBP_METHOD',      default=6, cast=int)
+IMAGE_WEBP_METHOD      = config('IMAGE_WEBP_METHOD',      default=5, cast=int)
 # Lado maior da imagem final no preset 'photo' (galeria/roteiro/destino).
 IMAGE_MAX_DIMENSION    = config('IMAGE_MAX_DIMENSION',    default=4000, cast=int)
 
