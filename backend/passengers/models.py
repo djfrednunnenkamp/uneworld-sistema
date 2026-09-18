@@ -145,6 +145,19 @@ class Passenger(models.Model):
         if self.first_name or self.last_name:
             self.full_name = f"{self.first_name} {self.last_name}".strip()
         self.full_name = nome_de_passageiro(self.full_name)
+        # E SE ALGUÉM SALVAR SÓ O PRIMEIRO NOME?
+        #
+        # `update_fields` diz ao banco quais colunas gravar. Passando
+        # `['first_name']`, o recálculo acima acontece mas NÃO É GRAVADO: o
+        # `full_name` — o campo por onde toda busca procura — congela no valor
+        # antigo, e a pessoa some do seletor com o nome novo. Hoje nenhum ponto
+        # do sistema faz isso; basta um dia alguém fazer, e o sintoma seria
+        # exatamente "renomeei e agora não acho".
+        campos = kwargs.get('update_fields')
+        if campos is not None:
+            campos = set(campos)
+            if campos & {'first_name', 'last_name'}:
+                kwargs['update_fields'] = campos | {'full_name'}
         super().save(*args, **kwargs)
 
     def __str__(self):

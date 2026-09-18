@@ -69,6 +69,12 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
     search_fields = ['full_name', 'email', 'cpf', 'city']
+    # Ninguém digita "069.309.480-04" — digita "069309". A coluna guarda com
+    # pontuação, então o `icontains` não achava o CPF certo e a tela respondia
+    # "nenhum resultado" para a pessoa que estava ali. (A página de Passageiros
+    # acha porque filtra no navegador, ignorando pontuação — era mais uma razão
+    # para "acho na lista e o seletor não acha".)
+    search_number_fields = ['cpf', 'phone1', 'mobile']
     ordering_fields = ['full_name', 'created_at', 'city']
     MERGE_LABEL = 'Passageiro'
     MERGE_UNIQUE_FIELDS = ['email']
@@ -127,7 +133,19 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         if self.action == 'list':
             if self.request.query_params.get('status') == 'rascunho':
                 qs = qs.filter(status='rascunho')
-            else:
+            elif not self.request.query_params.get('search'):
+                # …MAS QUEM PROCURA UM NOME QUER ACHAR A PESSOA.
+                #
+                # O rascunho nasce do salvamento automático de um cadastro novo, e
+                # ele pode nascer sem nome nenhum. Quem põe alguém na lista e
+                # depois vai lá preencher o nome tinha o pior dos mundos: a pessoa
+                # aparecia na aba "Rascunhos" da página de Passageiros e sumia de
+                # TODA busca — inclusive do seletor que a colocaria na viagem. Daí
+                # "eu acho na lista de passageiros e o seletor não acha".
+                #
+                # Sem termo de busca (a listagem da página), rascunho continua de
+                # fora: ele é cadastro pela metade e polui a tela de trabalho. Com
+                # termo, ele entra — e só o SEU, que a linha acima já garante.
                 qs = qs.exclude(status='rascunho')
         return qs
 

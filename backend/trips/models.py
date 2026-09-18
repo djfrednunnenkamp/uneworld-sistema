@@ -302,11 +302,35 @@ class ListEnrollment(models.Model):
         A conexão continua em "Sem bloqueio": o bloqueio é do trecho que a
         operadora comprou em bloco, e o voo de conexão é bilhete à parte.
         """
-        if self._state.adding and self.ticket_status == 'nao_emitida':
+        entrando = self._state.adding
+        if entrando and self.ticket_status == 'nao_emitida':
             lista = self.passenger_list if self.passenger_list_id else None
             if lista is not None and lista.list_type == 'aereo':
                 self.ticket_status = 'via_bloqueio'
         super().save(*args, **kwargs)
+        if entrando:
+            self._promover_rascunho()
+
+    def _promover_rascunho(self):
+        """QUEM ENTRA NUMA VIAGEM NÃO É MAIS RASCUNHO.
+
+        O cadastro nasce como rascunho no salvamento automático da ficha — às
+        vezes sem nome, só com o que já foi digitado — e rascunho fica fora das
+        buscas, porque é cadastro pela metade atrapalhando a tela de trabalho.
+
+        Só que pôr a pessoa numa lista de passageiros é a prova de que ela não é
+        mais um começo de cadastro: alguém a colocou numa viagem. Sem esta
+        promoção, ela some do seletor (inclusive para quem acabou de adicioná-la)
+        e reaparece só na aba "Rascunhos" da página de Passageiros — o "acho lá e
+        não acho aqui" que motivou isto.
+
+        Não mexe em mais nada da ficha: o que falta preencher continua faltando,
+        e as pendências do documento seguem apontando o que falta.
+        """
+        p = self.passenger
+        if p is not None and p.status == 'rascunho':
+            p.status = 'active'
+            p.save(update_fields=['status'])
 
 
 class Room(models.Model):
