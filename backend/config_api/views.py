@@ -778,11 +778,22 @@ class ItineraryCategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'name']
 
 
-class ItineraryCategoryViewSet(viewsets.ModelViewSet):
+class ItineraryCategoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """DUAS opções, e só: Internacional e Nacional (migração 0163).
+
+    Era cadastro livre, e virou o que todo cadastro livre vira — "Lucho",
+    "luchofffff", nomes de teste ao lado dos dois valores que a operação usa. A
+    categoria responde uma pergunta de duas respostas (a viagem sai do país ou
+    não), então saiu de Configurações e a lista aqui é só de LEITURA: o
+    formulário do roteiro continua escolhendo entre as duas, e ninguém inventa
+    uma terceira por API depois que a tela sumiu.
+
+    Ler continua liberado para quem pode ver roteiro (é uma lista de duas
+    palavras); o que não existe mais é criar, editar e apagar.
+    """
     queryset = ConfigItineraryCategory.objects.all()
     serializer_class = ItineraryCategorySerializer
     pagination_class = None
-    get_permissions = _settings_perm('settings_itinerary_categories')
 
 
 # ── Listas do Roteiro: Companhias Marítimas, Moedas ──
