@@ -35,6 +35,8 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
 from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
 from users_api.permissions import IsSuperUser, RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
+# Busca de catálogo sem acento e com várias palavras (ver core/search.py).
+from core.search import busca_de_catalogo
 from dashboard.jobs import run_job
 
 
@@ -2669,9 +2671,7 @@ class AirportViewSet(viewsets.ModelViewSet):
         qs = Airport.objects.all()
         q = self.request.query_params.get('q', '').strip()
         if q:
-            qs = qs.filter(
-                Q(name__icontains=q) | Q(iata_code__icontains=q) | Q(city__icontains=q)
-            )
+            qs = busca_de_catalogo(qs, q, ('name', 'iata_code', 'city'))
         if self.request.query_params.get('favorites') in ('1', 'true', 'True'):
             qs = qs.filter(is_favorite=True)
         return qs.order_by('-is_favorite', 'name')
@@ -2801,7 +2801,7 @@ class AirlineViewSet(viewsets.ModelViewSet):
         qs = Airline.objects.all()
         q = self.request.query_params.get('q', '').strip()
         if q:
-            qs = qs.filter(Q(name__icontains=q) | Q(iata_code__icontains=q))
+            qs = busca_de_catalogo(qs, q, ('name', 'iata_code'))
         if self.request.query_params.get('favorites') in ('1', 'true', 'True'):
             qs = qs.filter(is_favorite=True)
         return qs.order_by('-is_favorite', 'name')

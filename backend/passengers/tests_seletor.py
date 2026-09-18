@@ -34,7 +34,11 @@ class ListaEnxutaDoSeletorTest(TestCase):
         r = self.client.get('/api/passengers/?para=seletor')
         self.assertEqual(r.status_code, 200, r.data)
         linha = (r.data['results'] if 'results' in r.data else r.data)[0]
-        self.assertEqual(set(linha.keys()), {'id', 'full_name', 'cpf', 'email'})
+        # `gender` entrou em 18/09: o contrato usa o gênero para palpitar a
+        # acomodação (casal × twin) assim que duas pessoas são escolhidas, e sem
+        # ele um contrato NOVO saía sempre "Duplo Twin". Continua não vindo nada
+        # de sensível — nem nascimento, nem passaporte, nem agências.
+        self.assertEqual(set(linha.keys()), {'id', 'full_name', 'cpf', 'email', 'gender'})
         self.assertEqual(linha['full_name'], 'FRED NUNNENKAMP')  # o nome é gravado em maiúsculas
 
     def test_a_listagem_normal_continua_completa(self):
