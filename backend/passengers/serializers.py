@@ -308,8 +308,24 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
     def get_download_url(self, obj):
         return f"/api/passengers/documents/{obj.id}/download/"
 
+    # O que a view `preview` sabe servir inline com segurança (ela confere os
+    # BYTES do arquivo, não este campo — aqui é só quem vale a pena tentar).
+    _PREVIA_SERVIVEL = ('image/', 'application/pdf')
+
     def get_preview_url(self, obj):
-        if obj.mime_type and obj.mime_type.startswith('image/'):
+        """O endereço da prévia — de foto E de PDF.
+
+        Só imagem tinha prévia, e PDF é metade dos documentos que chegam
+        (escâner de cartório, CNH digital, comprovante do banco). Sem esta URL
+        o front não tinha o que mostrar: a lista exibia um emoji, o pop-up de
+        conferência dizia "sem prévia — baixe o arquivo", e quem enviou não via
+        o que enviou. A view já serve PDF inline (`%PDF` está na allowlist de
+        assinatura), então faltava só deixar de esconder o endereço.
+
+        Quem consome decide COMO desenhar pelo `mime_type`, que vai no mesmo
+        JSON: foto é `<img>`, PDF é a primeira página desenhada pelo pdf.js.
+        """
+        if (obj.mime_type or '').startswith(self._PREVIA_SERVIVEL):
             return f"/api/passengers/documents/{obj.id}/preview/"
         return None
 
