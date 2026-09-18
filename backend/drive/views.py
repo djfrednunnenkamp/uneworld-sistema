@@ -16,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
 from core.file_cleanup import delete_fieldfile
+from core.pagination import StandardResultsPagination
 from itineraries import blank_office, onlyoffice
 from users_api.permissions import RequirePermission, has_any_perm
 
@@ -581,17 +582,34 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         """Usuários para os seletores de compartilhar/transferir. Requer
         documentos_share (via get_permissions), exceto o próprio, ativos.
         ?perm=view → quem pode USAR o Drive (documentos_view) — para TRANSFERIR a
-        propriedade. Padrão → quem pode RECEBER compartilhamentos (documentos_receive)."""
+        propriedade. Padrão → quem pode RECEBER compartilhamentos (documentos_receive).
+
+        `?q=` procura no servidor (nome, sobrenome, username, e-mail; ignora
+        acento e caixa) e a resposta é PAGINADA:
+        `{count, next, previous, results:[{id, full_name, username, email, avatar_url}]}`.
+        Antes vinha todo mundo de uma vez e era o navegador que filtrava — com a
+        base cheia, abrir o pop-up de compartilhar travava a tela.
+
+        O padrão continua em 200 por página (`StandardResultsPagination`, o mesmo
+        das outras listagens) de propósito: a tela atual ainda filtra no
+        navegador o que recebe, e cortar em 20 sumiria com gente do seletor sem
+        avisar. Quem manda `q`/`page_size` já busca no servidor."""
         from django.contrib.auth.models import User
         need = 'documentos_view' if request.query_params.get('perm') == 'view' else 'documentos_receive'
         qs = (User.objects.filter(is_active=True)
               .filter(Q(is_superuser=True) | Q(**{f'permissions__{need}': True}))
               .exclude(id=request.user.id).distinct().order_by('username'))
+        q = (request.query_params.get('q') or '').strip()
+        if q:
+            from users_api.views import _busca_do_seletor   # a mesma busca do seletor de usuário
+            qs = _busca_do_seletor(qs, q)
+        paginacao = StandardResultsPagination()
+        pagina = paginacao.paginate_queryset(qs.select_related('permissions'), request, view=self)
         out = [{'id': u.id, 'full_name': (f'{u.first_name} {u.last_name}'.strip() or u.username),
                 'username': u.username, 'email': u.email,
                 'avatar_url': (u.permissions.avatar.url if getattr(u, 'permissions', None) and u.permissions.avatar else None)}
-               for u in qs.select_related('permissions')]
-        return Response(out)
+               for u in pagina]
+        return paginacao.get_paginated_response(out)
 
     @action(detail=True, methods=['post'])
     def share(self, request, pk=None):

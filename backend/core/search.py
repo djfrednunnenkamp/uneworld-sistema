@@ -104,3 +104,27 @@ class AccentInsensitiveSearchFilter(SearchFilter):
         if not ids:
             return base
         return base | queryset.filter(pk__in=ids)
+
+
+class SeletorSearchFilter(AccentInsensitiveSearchFilter):
+    """O mesmo filtro, aceitando também `?q=` como nome do que foi digitado.
+
+    Os seletores do front (roteiro, fornecedor, usuário) mandam `q` — é o nome
+    que eles já usam nas buscas do sistema (`/api/config/…?q=`, o seletor de
+    usuário). O `search` do DRF continua valendo: quem já chama assim não muda
+    nada. Sem os dois nomes, o seletor que busca no SERVIDOR precisaria de um
+    parâmetro diferente por tela, e a primeira que esquecesse voltaria a baixar
+    o catálogo inteiro — calada, porque o filtro é ignorado em silêncio.
+    """
+    PARAM_ALTERNATIVO = 'q'
+
+    def get_search_terms(self, request):
+        termos = super().get_search_terms(request)
+        # `search` manda quando vem preenchido; `q` só entra se ele não veio.
+        if termos or not request.query_params.get(self.PARAM_ALTERNATIVO):
+            return termos
+        from rest_framework.fields import CharField as DRFCharField
+        from rest_framework.filters import search_smart_split
+        valor = DRFCharField(trim_whitespace=False, allow_blank=True).run_validation(
+            request.query_params.get(self.PARAM_ALTERNATIVO, ''))
+        return [strip_accents(t) for t in search_smart_split(valor)]
