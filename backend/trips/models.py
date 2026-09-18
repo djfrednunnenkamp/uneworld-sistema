@@ -284,6 +284,30 @@ class ListEnrollment(models.Model):
 
     def __str__(self): return f'{self.passenger} → {self.passenger_list}'
 
+    def save(self, *args, **kwargs):
+        """NUMA LISTA AÉREA, O PASSAGEIRO NASCE COM BLOQUEIO AÉREO.
+
+        É o caso normal: o grupo viaja no bloco que a operadora comprou, e a
+        exceção — quem comprou por fora, quem ainda não tem passagem — é que
+        merece um clique. O padrão do campo (`nao_emitida`, "Sem bloqueio")
+        obrigava a abrir o pop-up de passagem de cada pessoa para dizer o que
+        já se sabia da lista inteira.
+
+        Fica no `save` porque passageiro entra na lista por SEIS portas — a
+        tela, o CSV, o bloqueio, o contrato e duas da reserva — e a regra
+        precisa ser a mesma em todas: seis chamadas seriam cinco chances de
+        esquecer. Só vale na CRIAÇÃO e só se ninguém pediu outra coisa; depois
+        disso quem manda é o pop-up, inclusive para voltar a "Sem bloqueio".
+
+        A conexão continua em "Sem bloqueio": o bloqueio é do trecho que a
+        operadora comprou em bloco, e o voo de conexão é bilhete à parte.
+        """
+        if self._state.adding and self.ticket_status == 'nao_emitida':
+            lista = self.passenger_list if self.passenger_list_id else None
+            if lista is not None and lista.list_type == 'aereo':
+                self.ticket_status = 'via_bloqueio'
+        super().save(*args, **kwargs)
+
 
 class Room(models.Model):
     passenger_list = models.ForeignKey(PassengerList, on_delete=models.CASCADE, related_name='rooms', verbose_name='Lista')
