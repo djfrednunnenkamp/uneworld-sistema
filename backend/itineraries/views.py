@@ -1187,12 +1187,22 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # mexer no esqueleto depois não reescreve roteiro nenhum.
         # Ver core/esqueletoDeValores.py.
         from core.esqueletoDeValores import aplicar_esqueleto
-        escolhido = None
-        pedido = self.request.data.get('pricing_skeleton')
-        if pedido:
+        SEM_PEDIDO = object()
+        pedido = self.request.data.get('pricing_skeleton', SEM_PEDIDO)
+        if pedido is SEM_PEDIDO:
+            # Quem NÃO fala de esqueleto (uma integração, um roteiro criado fora
+            # da tela) continua ganhando o que serve à categoria/modalidade/
+            # origem — é o comportamento que sempre valeu.
+            aplicar_esqueleto(it)
+        elif pedido:
             from config_api.models import ConfigPricingSkeleton
             escolhido = ConfigPricingSkeleton.objects.filter(pk=pedido).first()
-        aplicar_esqueleto(it, escolhido)
+            # Pediu um que não existe mais (apagado entre abrir a tela e criar):
+            # o roteiro nasce SEM esqueleto. Cair no automático montaria a aba
+            # Valores com números de um esqueleto que ninguém escolheu.
+            if escolhido is not None:
+                aplicar_esqueleto(it, escolhido)
+        # Pedido VAZIO é o × do dropdown: nenhum esqueleto, de propósito.
         # Roteiro NOVO já nasce com as cláusulas PADRÃO (is_default) das Configurações
         # marcadas — o usuário pode desmarcar por roteiro (e o contrato feito com ele
         # herda essas marcações). Só na criação em branco (não duplicação).

@@ -314,6 +314,47 @@ class EsqueletoTest(APITestCase):
         self.assertEqual([i.description for i in copia.items.all()], ['Hotel 1', 'Guia'])
         self.assertEqual(e.items.count(), 2, 'a original não pode perder as linhas')
 
+    def test_campo_vazio_quer_dizer_NENHUM_esqueleto(self):
+        """O × do dropdown não é "deixa o sistema escolher" — é "nenhum".
+
+        A tela mostra na caixa o esqueleto que vai entrar; limpar a caixa é uma
+        decisão, e cair no automático depois disso montaria a aba Valores com
+        números que a pessoa acabou de tirar da frente."""
+        self._esqueleto('Serve a tudo', itens=[dict(description='Hotel 1')])
+        r = self.client.post('/api/itineraries/', {
+            'name': 'ZZ Sem esqueleto', 'start_date': '2027-05-01', 'end_date': '2027-05-10',
+            'category': self.internacional.id, 'pricing_skeleton': '',
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        it = Itinerary.objects.get(pk=r.data['id'])
+        self.assertEqual(it.cost_items.count(), 0)
+        self.assertFalse(ItineraryPricingConfig.objects.filter(itinerary=it).exists())
+
+    def test_quem_nao_fala_de_esqueleto_continua_no_automatico(self):
+        """Uma integração, ou qualquer porta que não conheça o campo, continua
+        ganhando o que serve ao roteiro. NÃO mandar é diferente de mandar
+        vazio — e é essa diferença que deixa o × existir."""
+        self._esqueleto('Serve a tudo', itens=[dict(description='Hotel 1')])
+        r = self.client.post('/api/itineraries/', {
+            'name': 'ZZ Sem falar', 'start_date': '2027-05-01', 'end_date': '2027-05-10',
+            'category': self.internacional.id,
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        it = Itinerary.objects.get(pk=r.data['id'])
+        self.assertEqual([c.description for c in it.cost_items.all()], ['Hotel 1'])
+
+    def test_esqueleto_apagado_entre_abrir_e_criar_nao_vira_outro(self):
+        """Pedir um esqueleto que não existe mais nasce SEM esqueleto: entrar
+        com OUTRO seria montar a aba Valores com números que ninguém escolheu,
+        e com o nome de um esqueleto que a tela nunca mostrou."""
+        self._esqueleto('Serve a tudo', itens=[dict(description='Hotel 1')])
+        r = self.client.post('/api/itineraries/', {
+            'name': 'ZZ Fantasma', 'start_date': '2027-05-01', 'end_date': '2027-05-10',
+            'category': self.internacional.id, 'pricing_skeleton': 999999,
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Itinerary.objects.get(pk=r.data['id']).cost_items.count(), 0)
+
     def test_o_roteiro_novo_nasce_com_o_esqueleto_escolhido(self):
         e = self._esqueleto('Escolhido', itens=[dict(description='Hotel 1')], base_pax=22)
         r = self.client.post('/api/itineraries/', {
