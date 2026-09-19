@@ -24,11 +24,11 @@ escolheu.
 from core.classificacaoDoRoteiro import serve_ao_roteiro, quao_especifico
 
 
-def esqueletos_do_roteiro(categoria, modalidade, origem):
+def esqueletos_do_roteiro(categoria, modalidade, origem, tipo=None):
     """Os esqueletos ATIVOS que servem a este roteiro, do mais específico ao menos."""
     from config_api.models import ConfigPricingSkeleton
     servem = [e for e in ConfigPricingSkeleton.objects.filter(is_active=True).order_by('order', 'name')
-              if serve_ao_roteiro(e, modalidade, origem, categoria)]
+              if serve_ao_roteiro(e, modalidade, origem, categoria, tipo)]
     # `sorted` é estável: empatando a especificidade, vale a ordem do cadastro.
     return sorted(servem, key=lambda e: -quao_especifico(e))
 
@@ -36,7 +36,8 @@ def esqueletos_do_roteiro(categoria, modalidade, origem):
 def esqueleto_para(itinerary):
     """O esqueleto que o sistema usaria sozinho neste roteiro, ou `None`."""
     categoria = getattr(getattr(itinerary, 'category', None), 'name', '') or ''
-    achados = esqueletos_do_roteiro(categoria, itinerary.product_kind, itinerary.product_origin)
+    achados = esqueletos_do_roteiro(categoria, itinerary.product_kind, itinerary.product_origin,
+                                    itinerary.trip_type)
     return achados[0] if achados else None
 
 
@@ -57,9 +58,20 @@ def custo_da_linha(linha, itinerary, ordem=0):
         occupancy=linha.occupancy,
         nights=linha.nights,
         is_fee=bool(linha.is_fee),
-        # Vazio = vale para todas as acomodações; escolher capacidade é decisão
-        # de dentro do roteiro, que ainda não tem acomodação nenhuma.
-        fee_capacities=[],
+        # O escopo que vem de CATÁLOGO acompanha (acomodação, cabine, classe):
+        # ele existe antes do roteiro, e é o que faz o custo do esqueleto cair
+        # na aba certa já com a acomodação certa.
+        accommodation_type_id=linha.accommodation_type,
+        accommodation_capacity=linha.accommodation_capacity,
+        ship_cabin_id=linha.ship_cabin,
+        flight_class_id=linha.flight_class,
+        optional_label=(linha.optional_label or ''),
+        # O custo do roteiro não aceita nulo nestes dois (o padrão dele é
+        # 'percent' e 0); no esqueleto eles são nulos porque "não opino".
+        tax_kind=(linha.tax_kind or 'percent'),
+        tax_value=(linha.tax_value if linha.tax_value is not None else 0),
+        tax_name=(linha.tax_name or ''),
+        fee_capacities=list(linha.fee_capacities or []),
         included_in_price=bool(linha.included_in_price),
         notes=(linha.notes or ''),
         is_active=True,

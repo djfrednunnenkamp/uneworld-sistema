@@ -17,21 +17,23 @@ tudo o que foi cadastrado antes de a classificação existir.
 """
 
 
-def serve_ao_roteiro(cadastro, modalidade, origem, categoria=None):
-    """Este cadastro serve a um roteiro desta modalidade, origem e categoria?
+def serve_ao_roteiro(cadastro, modalidade, origem, categoria=None, tipo=None):
+    """Este cadastro serve a um roteiro desta modalidade, origem, categoria e tipo?
 
-    `categoria` é o NOME da categoria do roteiro ("Internacional"/"Nacional") e
-    é opcional: quem não classifica por ela (os modelos de pagamento) chama com
-    dois argumentos, como sempre chamou.
+    `categoria` e `tipo` são opcionais: quem não classifica por eles (os modelos
+    de pagamento) chama com dois argumentos, como sempre chamou.
     """
     kinds = list(getattr(cadastro, 'product_kinds', None) or [])
     origins = list(getattr(cadastro, 'product_origins', None) or [])
     cats = list(getattr(cadastro, 'categories', None) or [])
+    tipos = list(getattr(cadastro, 'trip_types', None) or [])
     if kinds and modalidade not in kinds:
         return False
     if origins and origem not in origins:
         return False
     if cats and (categoria or '') not in cats:
+        return False
+    if tipos and (tipo or '') not in tipos:
         return False
     return True
 
@@ -44,5 +46,5 @@ def quao_especifico(cadastro):
     "Internacional · próprio · UneWorld" descreve melhor aquele roteiro do que
     um genérico que atende a tudo.
     """
-    return sum(1 for campo in ('product_kinds', 'product_origins', 'categories')
+    return sum(1 for campo in ('product_kinds', 'product_origins', 'categories', 'trip_types')
                if list(getattr(cadastro, campo, None) or []))

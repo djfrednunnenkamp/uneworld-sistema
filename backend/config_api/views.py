@@ -1761,7 +1761,9 @@ class PricingSkeletonItemSerializer(serializers.ModelSerializer):
         model = ConfigPricingSkeletonItem
         fields = ['id', 'description', 'category', 'supplier', 'cost_type', 'currency',
                   'unit_value', 'quantity', 'basis', 'occupancy', 'nights', 'rateio_rule',
-                  'is_fee', 'included_in_price', 'notes', 'is_active', 'order']
+                  'is_fee', 'included_in_price', 'notes', 'is_active', 'order',
+                  'accommodation_type', 'accommodation_capacity', 'ship_cabin', 'flight_class',
+                  'optional_label', 'tax_kind', 'tax_value', 'tax_name', 'fee_capacities']
 
     def validate_description(self, v):
         nome = (v or '').strip()
@@ -1775,7 +1777,7 @@ class PricingSkeletonSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ConfigPricingSkeleton
-        fields = ['id', 'name', 'categories', 'product_kinds', 'product_origins',
+        fields = ['id', 'name', 'categories', 'trip_types', 'product_kinds', 'product_origins',
                   'base_currency', 'base_pax', 'min_pax', 'max_pax', 'free_pax', 'free_mode',
                   'margin_mode', 'margin_percent', 'final_fee_percent', 'min_margin_percent',
                   'reserva_online_percent', 'pagamento_imediato_percent',
@@ -1800,6 +1802,11 @@ class PricingSkeletonSerializer(serializers.ModelSerializer):
         from itineraries.models import Itinerary
         return PaymentPlanSerializer._classificacao(
             self, v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
+
+    def validate_trip_types(self, v):
+        from itineraries.models import Itinerary
+        return PaymentPlanSerializer._classificacao(
+            self, v, [c[0] for c in Itinerary.TYPE_CHOICES], 'Tipo')
 
     def validate_categories(self, v):
         nomes = list(ConfigItineraryCategory.objects.values_list('name', flat=True))

@@ -1718,8 +1718,8 @@ class ConfigPricingSkeleton(models.Model):
     pessoa que vai cotar não pergunta mais "o que eu preciso preencher?": está
     escrito na tela, linha por linha.
 
-    PARA QUE TIPO DE ROTEIRO ELE SERVE é o que os três eixos dizem — categoria,
-    modalidade e origem. Lista vazia quer dizer "qualquer um". Um roteiro pode
+    PARA QUE TIPO DE ROTEIRO ELE SERVE é o que os quatro eixos dizem — categoria,
+    tipo (aéreo/rodoviário/marítimo/ferroviário), modalidade e origem. Lista vazia quer dizer "qualquer um". Um roteiro pode
     ter mais de um esqueleto que lhe sirva (dois jeitos de montar um europeu
     aéreo próprio), e é por isso que quem cria escolhe num dropdown: os que
     servem vêm primeiro, mas dá para pegar qualquer outro.
@@ -1736,6 +1736,11 @@ class ConfigPricingSkeleton(models.Model):
 
     # ── Para que roteiro ele serve (vazio = qualquer um) ──
     categories = models.JSONField('Categorias atendidas', default=list, blank=True)
+    #: O TIPO do roteiro (aéreo, rodoviário, marítimo, ferroviário). Entrou
+    #: junto dos outros três porque é o eixo que mais muda o que se cota: um
+    #: rodoviário não tem bloqueio aéreo nem taxa de emissão, e um marítimo tem
+    #: cabine onde o aéreo tem quarto.
+    trip_types = models.JSONField('Tipos atendidos', default=list, blank=True)
     product_kinds = models.JSONField('Modalidades atendidas', default=list, blank=True)
     product_origins = models.JSONField('Origens atendidas', default=list, blank=True)
 
@@ -1830,6 +1835,21 @@ class ConfigPricingSkeletonItem(models.Model):
     rateio_rule = models.CharField('Regra de rateio', max_length=12, choices=RATEIO_CHOICES, default='base')
     is_fee = models.BooleanField('É taxa (cobrada à parte)', default=False)
     included_in_price = models.BooleanField('Entra no preço', default=True)
+
+    # Os campos de ESCOPO que vêm de catálogo, e por isso existem antes do
+    # roteiro: o tipo de acomodação (Duplo, Single), a categoria de cabine e a
+    # classe aérea. O que NÃO entra aqui é o que só nasce dentro do roteiro —
+    # saída, trecho, prazos de pagamento —, porque um roteiro recém-criado não
+    # tem nada disso e o custo nasceria preso a um escopo que ninguém escolheu.
+    accommodation_type = models.PositiveIntegerField('Tipo de acomodação', null=True, blank=True)
+    accommodation_capacity = models.PositiveIntegerField('Capacidade da acomodação', null=True, blank=True)
+    ship_cabin = models.PositiveIntegerField('Cabine', null=True, blank=True)
+    flight_class = models.PositiveIntegerField('Classe aérea', null=True, blank=True)
+    optional_label = models.CharField('Opcional', max_length=160, blank=True, default='')
+    tax_kind = models.CharField('Tipo da taxa', max_length=10, blank=True, default='')
+    tax_value = models.DecimalField('Valor da taxa', max_digits=12, decimal_places=4, null=True, blank=True)
+    tax_name = models.CharField('Nome da taxa', max_length=120, blank=True, default='')
+    fee_capacities = models.JSONField('Capacidades da taxa', default=list, blank=True)
     notes = models.TextField('Observações', blank=True, default='')
     is_active = models.BooleanField('Ativo', default=True)
     order = models.PositiveIntegerField('Ordem', default=0)
