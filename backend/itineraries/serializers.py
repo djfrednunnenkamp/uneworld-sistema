@@ -733,6 +733,12 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     clauses_effective   = serializers.SerializerMethodField()
     shared_agencies_data = serializers.SerializerMethodField()
     optionals_pricing   = serializers.SerializerMethodField()
+    # QUANTAS PESSOAS CABEM — derivado, nunca digitado. É a soma dos bloqueios de
+    # ASSENTO (aéreo + rodoviário) de `itineraries/capacity.py`, a MESMA conta que
+    # limita reserva e contrato. `None` quando não há bloqueio de assento: num
+    # cruzeiro só de cabines não existe número de assentos, e inventar um (cabine
+    # × ocupação) seria um terceiro número para a mesma pergunta.
+    capacity_seats      = serializers.SerializerMethodField()
 
     # ── Novos campos (WordPress) — todos ADITIVOS e opcionais ──
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
@@ -884,6 +890,10 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
         condicionais = [v for v in (obj.transport_clauses or {}).values() if isinstance(v, str)]
         return resolver_clausulas(obj.clauses.all(), obj.custom_clauses, condicionais)
 
+    def get_capacity_seats(self, obj):
+        from .capacity import seats_for_itinerary
+        return seats_for_itinerary(obj)
+
     def get_optionals_pricing(self, obj):
         # Valor por pessoa de cada opcional (optional_id), para a vitrine casar
         # com o `<li data-id>` de `info_optionals` e mostrar o preço — sem isso
@@ -898,7 +908,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity_seats', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
                   'has_voo', 'has_barco', 'has_terrestre', 'has_trem',
                   'clauses', 'custom_clauses', 'clauses_data', 'clauses_removed', 'clauses_effective',
                   'transport_clauses', 'transport_clauses_data',
@@ -1192,7 +1202,7 @@ class ItineraryListSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency',
                   'badge_text', 'badge_color',
                   'category_name', 'continent_name', 'continent_names', 'countries_data',
                   'maritime_company_name', 'cover', 'custo_real_done',

@@ -65,8 +65,11 @@ class Itinerary(models.Model):
     # Total de noites: normalmente calculado das datas. Se preenchido aqui (manual),
     # sobrepõe o cálculo — para casos em que o número de noites difere do intervalo.
     nights_override = models.PositiveIntegerField('Noites (manual)', null=True, blank=True)
-    # Capacidade total de pessoas do roteiro (nº de lugares no bloqueio aéreo).
-    capacity        = models.PositiveIntegerField('Capacidade (pessoas)', null=True, blank=True)
+    # (A capacidade NÃO mora mais aqui. Havia um campo `capacity` digitado à mão,
+    #  e ele não mandava em nada: quem limita reserva e contrato é a soma dos
+    #  bloqueios de assento — ver `itineraries/capacity.py`. Dois números para a
+    #  mesma pergunta significam um deles errado, e o errado era o que aparecia
+    #  na lâmina que a agência lê.)
     trip_type   = models.CharField('Tipo', max_length=20, choices=TYPE_CHOICES, default='aereo')
     # COMO o roteiro é operado (a modalidade) e DE QUEM ele é (a origem). Eram um
     # interruptor só ("produto próprio da UneWorld, sim/não"), que misturava as

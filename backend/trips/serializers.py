@@ -90,7 +90,7 @@ class RoteiroSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'start_date', 'end_date', 'capacity', 'trip_type', 'category_name', 'airports_data',
+        fields = ['id', 'name', 'start_date', 'end_date', 'trip_type', 'category_name', 'airports_data',
                   'has_barco', 'has_voo', 'has_terrestre', 'cabin_groups', 'cover']
 
     def get_cover(self, obj):
