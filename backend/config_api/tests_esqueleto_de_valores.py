@@ -232,6 +232,33 @@ class EsqueletoTest(APITestCase):
         e = ConfigPricingSkeleton.objects.get(pk=r.data['id'])
         self.assertEqual([i.description for i in e.items.all()], ['Hotel 1', 'Taxa'])
 
+    def test_a_api_aceita_linha_sem_campo_nenhum(self):
+        """NADA é obrigatório na linha do esqueleto.
+
+        Quem escreve o esqueleto está listando o que VAI ser cotado: não sabe o
+        fornecedor, nem o valor, nem quando paga — às vezes nem o nome. Exigir
+        qualquer campo ali seria pedir a resposta antes da pergunta."""
+        r = self.client.post('/api/config/pricing-skeletons/', {
+            'name': 'Em branco', 'items': [{}, {'category': 'Hospedagem'}],
+        }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        e = ConfigPricingSkeleton.objects.get(pk=r.data['id'])
+        self.assertEqual([i.description for i in e.items.all()], ['', ''])
+
+    def test_custo_sem_nome_nao_chega_em_branco_no_roteiro(self):
+        """A linha pode ser vazia no CADASTRO, mas no roteiro ela é uma linha
+        da tabela de custos: sem nome nenhum, viraria uma linha em branco que
+        ninguém sabe o que é. A categoria — que a sub-aba sempre preenche —
+        serve de nome; sem ela, 'Custo'."""
+        self._esqueleto('Vazios', itens=[
+            dict(description='', category='Hospedagem'),
+            dict(description='', category=''),
+        ])
+        it = self._roteiro()
+        aplicar_esqueleto(it)
+        self.assertEqual([c.description for c in it.cost_items.order_by('order')],
+                         ['Hospedagem', 'Custo'])
+
     def test_a_api_recusa_eixo_que_o_roteiro_nao_conhece(self):
         """Guardado, ele viraria um filtro que nunca casa — e o esqueleto
         sumiria da lista sem explicação nenhuma."""

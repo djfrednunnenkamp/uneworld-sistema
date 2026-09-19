@@ -1821,7 +1821,10 @@ class ConfigPricingSkeletonItem(models.Model):
     ]
 
     skeleton = models.ForeignKey(ConfigPricingSkeleton, on_delete=models.CASCADE, related_name='items')
-    description = models.CharField('Descrição', max_length=200)
+    # Nem a descrição é obrigatória: quem escreve o esqueleto às vezes ainda
+    # não sabe o nome do que vai cotar. Quem dá nome à linha em branco no
+    # roteiro é `core/esqueletoDeValores.custo_da_linha`.
+    description = models.CharField('Descrição', max_length=200, blank=True, default='')
     category = models.CharField('Categoria', max_length=80, blank=True, default='Outros')
     supplier = models.CharField('Fornecedor', max_length=160, blank=True, default='')
     cost_type = models.CharField('Tipo de custo', max_length=12, choices=COST_TYPE_CHOICES, default='per_person')

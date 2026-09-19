@@ -1766,10 +1766,15 @@ class PricingSkeletonItemSerializer(serializers.ModelSerializer):
                   'optional_label', 'tax_kind', 'tax_value', 'tax_name', 'fee_capacities']
 
     def validate_description(self, v):
-        nome = (v or '').strip()
-        if not nome:
-            raise serializers.ValidationError('Descreva o custo — é por ela que a pessoa sabe o que preencher.')
-        return nome
+        """NADA é obrigatório numa linha de esqueleto — nem a descrição.
+
+        No roteiro o custo já existe e precisa dizer de quem é a conta; no
+        esqueleto ele é um LEMBRETE do que vai ser cotado, e quem escreve
+        muitas vezes ainda não sabe nem o nome do hotel. Exigir aqui seria
+        pedir a resposta antes da pergunta. A linha sem nada se descreve
+        sozinha na hora de aplicar (ver `core/esqueletoDeValores.custo_da_linha`).
+        """
+        return (v or '').strip()
 
 
 class PricingSkeletonSerializer(serializers.ModelSerializer):

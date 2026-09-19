@@ -45,7 +45,11 @@ def custo_da_linha(linha, itinerary, ordem=0):
     """Os campos do item de custo que esta linha do esqueleto vira no roteiro."""
     return dict(
         itinerary=itinerary,
-        description=(linha.description or '').strip(),
+        # Linha sem descrição é permitida no esqueleto (nada ali é obrigatório),
+        # mas um custo sem nome nenhum no roteiro é uma linha em branco na tela:
+        # a categoria — que a sub-aba do pop-up sempre preenche — serve de nome.
+        description=((linha.description or '').strip()
+                     or (linha.category or '').strip() or 'Custo'),
         category=(linha.category or '').strip() or 'Outros',
         supplier=(linha.supplier or '').strip(),
         cost_type=linha.cost_type,
