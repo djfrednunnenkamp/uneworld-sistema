@@ -1783,8 +1783,8 @@ class PricingSkeletonSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConfigPricingSkeleton
         fields = ['id', 'name', 'categories', 'trip_types', 'product_kinds', 'product_origins',
-                  'base_currency', 'base_pax', 'min_pax', 'max_pax', 'free_pax', 'free_mode',
-                  'margin_mode', 'margin_percent', 'final_fee_percent', 'min_margin_percent',
+                  'base_currency', 'base_pax', 'free_pax', 'free_mode',
+                  'margin_mode', 'margin_percent', 'final_fee_percent',
                   'reserva_online_percent', 'pagamento_imediato_percent',
                   'reserva_operadora_percent', 'reservation_deadline_hours',
                   'notes', 'is_active', 'order', 'items']

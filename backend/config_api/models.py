@@ -1749,8 +1749,6 @@ class ConfigPricingSkeleton(models.Model):
     base_currency = models.CharField('Moeda base', max_length=8, blank=True, default='')
 
     base_pax = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
-    min_pax = models.PositiveIntegerField('Quantidade mínima', null=True, blank=True)
-    max_pax = models.PositiveIntegerField('Quantidade máxima estimada', null=True, blank=True)
     free_pax = models.PositiveIntegerField('Passageiros gratuitos', default=0)
     free_mode = models.CharField('Tratamento dos gratuitos', max_length=12,
                                  choices=FREE_MODE_CHOICES, default='absorbed')
@@ -1758,8 +1756,6 @@ class ConfigPricingSkeleton(models.Model):
                                    choices=MARGIN_MODE_CHOICES, default='percent')
     margin_percent = models.DecimalField('Markup (valor)', max_digits=10, decimal_places=4, default=80)
     final_fee_percent = models.DecimalField('Taxa final (%)', max_digits=6, decimal_places=3, default=0)
-    min_margin_percent = models.DecimalField('Margem mínima (%)', max_digits=6, decimal_places=3,
-                                             null=True, blank=True)
 
     #: Percentuais de reserva — `null` mantém a herança de Configurações › Reservas,
     #: que é o que um esqueleto que não quer opinar sobre isso deve fazer.
@@ -1789,8 +1785,8 @@ class ConfigPricingSkeleton(models.Model):
     #: (`ItineraryPricingConfig`). O nome é o mesmo dos dois lados de propósito:
     #: renomear um sem o outro é como o padrão some do roteiro sem aviso.
     CAMPOS_DO_CALCULO = (
-        'base_pax', 'min_pax', 'max_pax', 'free_pax', 'free_mode',
-        'margin_mode', 'margin_percent', 'final_fee_percent', 'min_margin_percent',
+        'base_pax', 'free_pax', 'free_mode',
+        'margin_mode', 'margin_percent', 'final_fee_percent',
         'reserva_online_percent', 'pagamento_imediato_percent',
         'reserva_operadora_percent', 'reservation_deadline_hours',
     )

@@ -259,6 +259,32 @@ class EsqueletoTest(APITestCase):
         self.assertEqual([c.description for c in it.cost_items.order_by('order')],
                          ['Hospedagem', 'Custo'])
 
+    def test_o_esqueleto_nao_carrega_campo_que_ninguem_le(self):
+        """Margem mínima, quantidade mínima e máxima NÃO voltam para cá.
+
+        Vieram de espelhar o modelo do roteiro, onde também quase não fazem
+        nada: a margem mínima marca a linha em `pricing.py`, mas "Preços
+        finais" calcula no navegador e nunca pede essa conta; a quantidade
+        mínima é o piso de um laço de `break_even()`, servido por um endpoint
+        que nenhuma tela chama; a máxima não é lida em lugar nenhum — quem
+        manda na capacidade é a Disponibilidade.
+
+        O único efeito de preenchê-los era ruim: entram na foto publicada, e
+        mexer neles apagava o selo "publicado" sem nada ter mudado. Um campo
+        que só sabe causar dano é pior que um campo ausente."""
+        for campo in ('min_pax', 'max_pax', 'min_margin_percent'):
+            self.assertNotIn(campo, [f.name for f in ConfigPricingSkeleton._meta.fields],
+                             f'{campo} voltou ao esqueleto')
+            self.assertNotIn(campo, ConfigPricingSkeleton.CAMPOS_DO_CALCULO,
+                             f'{campo} voltou a ser copiado para o roteiro')
+        # e a API não pode aceitá-los de fininho
+        r = self.client.post('/api/config/pricing-skeletons/',
+                             {'name': 'X', 'min_pax': 5, 'max_pax': 40, 'min_margin_percent': 30},
+                             format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        for campo in ('min_pax', 'max_pax', 'min_margin_percent'):
+            self.assertNotIn(campo, r.data)
+
     def test_a_api_recusa_eixo_que_o_roteiro_nao_conhece(self):
         """Guardado, ele viraria um filtro que nunca casa — e o esqueleto
         sumiria da lista sem explicação nenhuma."""
