@@ -1844,6 +1844,27 @@ class PricingSkeletonViewSet(viewsets.ModelViewSet):
     # do custo do roteiro, e quem cuida de uma cuida da outra.
     get_permissions = _settings_perm('settings_cost_categories')
 
+    @action(detail=False, methods=['post'])
+    def reorder(self, request):
+        """A ORDEM DA LISTA É O DESEMPATE, e por isso ela se arrasta.
+
+        Quando dois esqueletos atendem o MESMO roteiro com a mesma
+        especificidade — dois jeitos de montar um "Internacional · bloqueios ·
+        UneWorld" —, a escolha automática pega o PRIMEIRO da lista
+        (`core/esqueletoDeValores.py`). Sem poder mexer na ordem, esse desempate
+        seria a ordem alfabética: o esqueleto preferido dependeria do nome que
+        alguém deu a ele.
+        """
+        from audit.tracking import log_event
+        ids = request.data.get('ids', [])
+        for i, eid in enumerate(ids):
+            ConfigPricingSkeleton.objects.filter(id=eid).update(order=i)
+        if ids:
+            log_event('update', model_name='ConfigPricingSkeleton', model_label='Esqueleto de valores',
+                      object_id=ids[0], object_repr='Esqueletos de valores',
+                      changes={'Ordem': {'antes': '—', 'depois': 'reordenada'}})
+        return Response({'ok': True})
+
     @action(detail=True, methods=['post'])
     def duplicar(self, request, pk=None):
         """Uma cópia para mexer sem desmontar a que já funciona."""

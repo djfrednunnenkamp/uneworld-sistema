@@ -242,6 +242,40 @@ class EsqueletoTest(APITestCase):
                               {'name': 'X', 'categories': ['Interplanetário']}, format='json')
         self.assertEqual(r2.status_code, 400)
 
+    def test_reordenar_muda_o_desempate(self):
+        """A ordem da lista NÃO é enfeite: é o desempate da escolha automática.
+
+        Dois jeitos de montar o mesmo "Internacional · bloqueios · UneWorld"
+        empatam em especificidade — e aí entra o primeiro da lista. Sem poder
+        arrastar, o preferido seria o que tem o nome alfabeticamente menor."""
+        a = self._esqueleto('AAA', categories=['Internacional'], order=0,
+                            itens=[dict(description='Do AAA')])
+        z = self._esqueleto('ZZZ', categories=['Internacional'], order=1,
+                            itens=[dict(description='Do ZZZ')])
+        it = self._roteiro(category=self.internacional)
+        self.assertEqual(esqueleto_para(it).name, 'AAA')
+
+        # arrasta o ZZZ para cima
+        r = self.client.post('/api/config/pricing-skeletons/reorder/',
+                             {'ids': [z.id, a.id]}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(esqueleto_para(it).name, 'ZZZ',
+                         'a ordem da lista tem de mandar no desempate')
+
+    def test_a_ordem_nao_vence_a_especificidade(self):
+        """Pôr o genérico em primeiro não pode fazer ele ganhar do específico:
+        a ordem desempata QUEM JÁ EMPATOU, não decide a disputa."""
+        generico = self._esqueleto('Genérico', order=0)
+        especifico = self._esqueleto('Específico', categories=['Internacional'], order=9)
+        self.client.post('/api/config/pricing-skeletons/reorder/',
+                         {'ids': [generico.id, especifico.id]}, format='json')
+        it = self._roteiro(category=self.internacional)
+        self.assertEqual(esqueleto_para(it).name, 'Específico')
+
+    def test_reordenar_com_lista_vazia_nao_quebra(self):
+        r = self.client.post('/api/config/pricing-skeletons/reorder/', {'ids': []}, format='json')
+        self.assertEqual(r.status_code, 200)
+
     def test_duplicar_traz_as_linhas_junto(self):
         """Duplicar existe para mexer num item sem desmontar o que já funciona —
         uma cópia sem os custos não serviria para isso."""
