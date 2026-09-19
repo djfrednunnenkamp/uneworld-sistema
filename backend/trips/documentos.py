@@ -22,10 +22,18 @@ por onde alguém entra numa lista:
      mandou pelo link nasce "aguardando conferência", e o sistema inteiro trata
      isso como "ainda não vale" — escolher um desses seria dar por resolvido o
      que ninguém olhou. Ele entra assim que for conferido.
-  3. VENCIDO NÃO SERVE. Um passaporte que expira antes da viagem não é o
-     documento daquela viagem; se é o único que existe, a viagem fica sem
-     escolha — e o X na tela é a informação certa, não um documento inútil
-     escolhido para tapar o buraco.
+  3. VENCIDO FICA POR ÚLTIMO — mas fica. Entre dois passaportes, o válido
+     ganha do vencido, sempre e antes de qualquer outro critério. Quando o
+     vencido é o ÚNICO que existe, ele é escolhido assim mesmo.
+
+     Esta regra já foi "vencido não serve, e a viagem fica sem escolha". O
+     problema é o que a tela dizia depois: o mesmo X vermelho de quem não tem
+     documento nenhum. São dois problemas diferentes e com ações diferentes —
+     "esta pessoa precisa tirar um passaporte" e "esta pessoa precisa RENOVAR o
+     passaporte que tem" —, e quem olhava a lista ia pedir um documento que já
+     estava lá. Escolhendo-o, a tela passa a mostrar QUAL documento é e que ele
+     está vencido (selo âmbar com ampulheta), que é a informação que faz alguém
+     agir.
 """
 
 #: O documento de viagem internacional.
@@ -73,17 +81,20 @@ def escolher_documento(documentos, categoria, data_da_viagem=None):
     carregada serve — esta função não vai ao banco).
     """
     servem = tipos_que_servem(categoria)
-    candidatos = [d for d in documentos
-                  if d.doc_type in servem and _conferido(d) and _vale_na_viagem(d, data_da_viagem)]
+    candidatos = [d for d in documentos if d.doc_type in servem and _conferido(d)]
     if not candidatos:
         return None
 
     def ordem(doc):
-        # 1º o brasileiro (o passaporte que a pessoa realmente usa); depois o
-        # tipo na ordem em que `servem` os lista (passaporte antes de RG antes
-        # de CNH numa viagem nacional); e, empatando, o mais novo — que é o de
-        # validade mais longa nos casos que importam.
-        return (0 if _brasileiro(doc) else 1,
+        # A VALIDADE VEM PRIMEIRO, e na frente de tudo: um passaporte italiano
+        # válido é melhor que um brasileiro vencido — o vencido não embarca
+        # ninguém, e é essa a única pergunta que importa antes das outras.
+        # Depois o brasileiro (o passaporte que a pessoa realmente usa); o tipo
+        # na ordem em que `servem` os lista (passaporte antes de RG antes de CNH
+        # numa viagem nacional); e, empatando, o mais novo — que é o de validade
+        # mais longa nos casos que importam.
+        return (0 if _vale_na_viagem(doc, data_da_viagem) else 1,
+                0 if _brasileiro(doc) else 1,
                 servem.index(doc.doc_type),
                 -(doc.id or 0))
 

@@ -72,12 +72,45 @@ class EscolhaPuraTest(APITestCase):
         docs[0].review_status = 'approved'
         self.assertEqual(escolher_documento(docs, 'Internacional').id, 1)
 
-    def test_vencido_antes_da_viagem_nao_serve(self):
+    def test_entre_o_vencido_e_o_valido_ganha_o_valido(self):
         viagem = date(2027, 6, 1)
         vencido = self.Doc(1, 'passport', expiry_date=date(2027, 1, 1))
         valido = self.Doc(2, 'passport', expiry_date=date(2030, 1, 1))
-        self.assertIsNone(escolher_documento([vencido], 'Internacional', viagem))
         self.assertEqual(escolher_documento([vencido, valido], 'Internacional', viagem).id, 2)
+        # e a ordem em que chegam não muda nada
+        self.assertEqual(escolher_documento([valido, vencido], 'Internacional', viagem).id, 2)
+
+    def test_a_validade_ganha_ate_do_brasileiro(self):
+        """O brasileiro é a preferência entre passaportes que SERVEM. Um
+        brasileiro vencido não embarca ninguém, e o italiano válido embarca."""
+        viagem = date(2027, 6, 1)
+        br = self.Doc(1, 'passport', issued_by='Brasil', expiry_date=date(2027, 1, 1))
+        it = self.Doc(2, 'passport', issued_by='Itália', expiry_date=date(2030, 1, 1))
+        self.assertEqual(escolher_documento([br, it], 'Internacional', viagem).id, 2)
+
+    def test_o_unico_passaporte_vencido_e_escolhido_assim_mesmo(self):
+        """A regra já foi "vencido não serve, e a viagem fica sem escolha". O
+        problema era o que a tela dizia depois: o mesmo X vermelho de quem não
+        tem documento nenhum — e quem olhava a lista ia pedir um passaporte que
+        já existia e só precisava ser renovado. Escolhido, a tela mostra QUAL é
+        e que está vencido."""
+        viagem = date(2027, 6, 1)
+        vencido = self.Doc(1, 'passport', expiry_date=date(2027, 1, 1))
+        self.assertEqual(escolher_documento([vencido], 'Internacional', viagem).id, 1)
+
+    def test_vencido_continua_valendo_só_para_o_tipo_certo(self):
+        """Escolher o vencido é o último recurso DENTRO do que serve — não uma
+        porta para o RG entrar numa viagem internacional."""
+        viagem = date(2027, 6, 1)
+        rg = self.Doc(1, 'rg', expiry_date=date(2027, 1, 1))
+        self.assertIsNone(escolher_documento([rg], 'Internacional', viagem))
+
+    def test_o_vencido_nao_atropela_a_conferencia(self):
+        """O que o cliente mandou e ninguém olhou continua fora — mesmo que a
+        alternativa seja ficar sem documento nenhum."""
+        viagem = date(2027, 6, 1)
+        pendente = self.Doc(1, 'passport', review_status='pending')
+        self.assertIsNone(escolher_documento([pendente], 'Internacional', viagem))
 
     def test_documento_sem_validade_serve(self):
         """RG antigo não tem validade — recusá-lo deixaria gente sem documento."""
@@ -262,11 +295,23 @@ class SugestaoDaListaTest(APITestCase):
         self._inscrever(self.internacional)
         self.assertIsNone(self._sugerido(self.internacional))
 
-    def test_nao_sugere_o_que_vence_antes_da_viagem(self):
-        self._doc('passport', doc_number='AB123', issued_by='Brasil',
-                  expiry_date=self.hoje + timedelta(days=10))   # a viagem sai em 60
+    def test_sugere_o_vencido_quando_é_o_que_existe(self):
+        """Sugerir é a mesma conta de escolher, e ela mudou: o vencido entra
+        quando não há outro. O X vermelho de "não tem documento" mandava pedir
+        um passaporte que já existia — a tela precisa dizer QUAL é e que está
+        vencido (âmbar com ampulheta), que é o que faz alguém renovar."""
+        p = self._doc('passport', doc_number='AB123', issued_by='Brasil',
+                      expiry_date=self.hoje + timedelta(days=10))   # a viagem sai em 60
         self._inscrever(self.internacional)
-        self.assertIsNone(self._sugerido(self.internacional))
+        self.assertEqual(self._sugerido(self.internacional)['id'], p.id)
+
+    def test_entre_o_vencido_e_o_valido_sugere_o_valido(self):
+        self._doc('passport', doc_number='VELHO', issued_by='Brasil',
+                  expiry_date=self.hoje + timedelta(days=10))
+        bom = self._doc('passport', doc_number='NOVO', issued_by='Brasil',
+                        expiry_date=self.hoje + timedelta(days=900))
+        self._inscrever(self.internacional)
+        self.assertEqual(self._sugerido(self.internacional)['id'], bom.id)
 
     def test_com_dois_passaportes_sugere_o_brasileiro(self):
         self._doc('passport', doc_number='IT9', issued_by='Itália')
