@@ -37,7 +37,7 @@ router.register('banks',                views.BankViewSet,               basenam
 router.register('ai-prompts',            views.AIPromptViewSet,           basename='ai-prompt')
 router.register('bank-account-types',   views.BankAccountTypeViewSet,    basename='bank-account-type')
 router.register('cost-categories',       views.CostCategoryViewSet,       basename='cost-category')
-router.register('itinerary-fees',        views.ItineraryFeeViewSet,       basename='itinerary-fee')
+router.register('pricing-skeletons',     views.PricingSkeletonViewSet,    basename='pricing-skeleton')
 router.register('job-roles',             views.JobRoleViewSet,            basename='job-role')
 router.register('teams',                 views.TeamViewSet,               basename='team')
 router.register('flight-segments',       views.FlightSegmentViewSet,      basename='flight-segment')
@@ -63,7 +63,6 @@ urlpatterns = [
     path('system-settings/',  views.system_settings,    name='system-settings'),
     path('reservation-settings/', views.reservation_settings, name='reservation-settings'),
     path('payment-settings/',     views.payment_settings,     name='payment-settings'),
-    path('pricing-settings/',     views.pricing_settings,     name='pricing-settings'),
     path('branding/',            views.branding_logos,      name='branding-logos'),
     path('branding-title/',      views.branding_title_set,  name='branding-title-set'),
     path('branding-colors/',     views.branding_colors_set, name='branding-colors-set'),

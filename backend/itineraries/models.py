@@ -1260,20 +1260,20 @@ class ItineraryPricingConfig(models.Model):
 
     @classmethod
     def garantir(cls, itinerary):
-        """A config do cálculo deste roteiro — criando-a com os PADRÕES DA CASA
-        se ainda não existir (`config_api.PricingSettings`).
+        """A configuração do cálculo deste roteiro, criando-a se faltar.
 
-        Ficam num lugar só porque o roteiro nasce por quatro caminhos diferentes
+        Ela nascia com os PADRÕES DOS VALORES (um singleton de Configurações).
+        Esse singleton saiu: quem define como um roteiro novo nasce é o
+        ESQUELETO DE VALORES (`core/esqueletoDeValores.py`), que além da
+        configuração traz os custos já descritos e a moeda. Aqui ficam só os
+        defaults do próprio modelo — o esqueleto grava por cima logo depois.
+        Fica num lugar só porque o roteiro nasce por quatro caminhos diferentes
         (abrir a aba Valores, calcular preço, duplicar, importar) e nascer com
-        markup diferente conforme o caminho seria impossível de explicar. Mudar o
-        padrão depois NÃO mexe em roteiro que já existe: o cálculo dele é
-        decisão de quem o montou.
+        markup diferente conforme o caminho seria impossível de explicar.
+
+        Devolve `(config, criada)`, como o `get_or_create` que ela embrulha.
         """
-        from config_api.models import PricingSettings
-        return cls.objects.get_or_create(
-            itinerary=itinerary,
-            defaults=PricingSettings.get().valores_para_roteiro_novo(),
-        )
+        return cls.objects.get_or_create(itinerary=itinerary)
 
 
 class ItineraryCurrencyRate(models.Model):

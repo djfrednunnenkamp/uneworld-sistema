@@ -176,7 +176,8 @@ TRACKED_MODELS = {
     'VoucherTemplate':          'Template de voucher',
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
-    'ConfigItineraryFee':       'Taxa padrão do roteiro',
+    'ConfigPricingSkeleton':    'Esqueleto de valores',
+    'ConfigPricingSkeletonItem': 'Linha do esqueleto de valores',
     'ConfigFlightSegment':      'Segmento de voo (custo)',
     # Configurações que ficaram de fora quando a tela delas foi criada. Toda
     # linha de Configurações é auditada — cadastrar, editar e apagar aparecem no
@@ -194,7 +195,6 @@ TRACKED_MODELS = {
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
     'PaymentSettings':          'Arredondamento padrão dos pagamentos',
-    'PricingSettings':          'Padrões dos valores (cálculo do roteiro)',
     # ── Faltavam: linhas do negócio que ninguém via mudar ──────────────────
     'ContactDepartment':        'Departamento (contatos)',
     'ContactPerson':            'Contato',

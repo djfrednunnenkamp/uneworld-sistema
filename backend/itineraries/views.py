@@ -1179,13 +1179,20 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 it.payment_plans = plans
                 it.payment_plan = plans[0]   # compat.: contrato ainda lê um só
                 it.save(update_fields=['payment_plans', 'payment_plan'])
-        # E com as TAXAS PADRÃO das Configurações que servem a esta modalidade e
-        # origem (taxa de serviço, de emissão, seguro…): custos que todo roteiro
-        # tem e que eram redigitados um por um na aba Valores — quem esquecia,
-        # vendia sem eles. Cada taxa vira um custo comum, editável ou removível
-        # só neste roteiro. Ver core/taxasPadrao.py.
-        from core.taxasPadrao import aplicar_taxas_padrao
-        aplicar_taxas_padrao(it)
+        # E com o ESQUELETO DE VALORES: a aba Valores já montada — os custos
+        # que esta casa sempre tem, descritos e esperando a cotação, mais a
+        # configuração do cálculo e a moeda. Quem criou o roteiro pode ter
+        # escolhido um no dropdown (`pricing_skeleton`); sem escolha, o sistema
+        # usa o que serve a esta categoria/modalidade/origem. Tudo COPIADO:
+        # mexer no esqueleto depois não reescreve roteiro nenhum.
+        # Ver core/esqueletoDeValores.py.
+        from core.esqueletoDeValores import aplicar_esqueleto
+        escolhido = None
+        pedido = self.request.data.get('pricing_skeleton')
+        if pedido:
+            from config_api.models import ConfigPricingSkeleton
+            escolhido = ConfigPricingSkeleton.objects.filter(pk=pedido).first()
+        aplicar_esqueleto(it, escolhido)
         # Roteiro NOVO já nasce com as cláusulas PADRÃO (is_default) das Configurações
         # marcadas — o usuário pode desmarcar por roteiro (e o contrato feito com ele
         # herda essas marcações). Só na criação em branco (não duplicação).
@@ -1367,9 +1374,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # padrão que servem a ela — senão duplicar daria um roteiro com a aba
         # Valores vazia, o contrário do que criar um roteiro faz. Se um dia a
         # duplicação passar a copiar custos, a função não faz nada (ver
-        # core/taxasPadrao.py).
-        from core.taxasPadrao import aplicar_taxas_padrao
-        aplicar_taxas_padrao(copy)
+        # core/esqueletoDeValores.py).
+        from core.esqueletoDeValores import aplicar_esqueleto
+        aplicar_esqueleto(copy)
 
         return Response({'id': copy.id, 'name': copy.name, 'status': copy.status,
                          'is_published': copy.is_published}, status=status.HTTP_201_CREATED)

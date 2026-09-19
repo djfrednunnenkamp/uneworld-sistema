@@ -21,7 +21,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigAccommodation, ConfigShipCabin, Airport, Airline,
                      BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
-                     ConfigItineraryFee,
+                     ConfigPricingSkeleton, ConfigPricingSkeletonItem,
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory, ConfigBank, ConfigBankAccountType,
                      AIPrompt,
@@ -29,7 +29,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ConfigTeam,
-                     ReservationSettings, PaymentSettings, PricingSettings, AIConnector,
+                     ReservationSettings, PaymentSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
 from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
@@ -1756,22 +1756,41 @@ class PaymentPlanViewSet(viewsets.ModelViewSet):
             _touch_unpublished(it)
 
 
-class ItineraryFeeSerializer(serializers.ModelSerializer):
+class PricingSkeletonItemSerializer(serializers.ModelSerializer):
     class Meta:
-        model = ConfigItineraryFee
-        fields = ['id', 'name', 'is_fee', 'category', 'supplier', 'cost_type', 'rateio_rule',
-                  'currency', 'unit_value', 'notes', 'is_active', 'order',
-                  'product_kinds', 'product_origins']
+        model = ConfigPricingSkeletonItem
+        fields = ['id', 'description', 'category', 'supplier', 'cost_type', 'currency',
+                  'unit_value', 'quantity', 'basis', 'occupancy', 'nights', 'rateio_rule',
+                  'is_fee', 'included_in_price', 'notes', 'is_active', 'order']
+
+    def validate_description(self, v):
+        nome = (v or '').strip()
+        if not nome:
+            raise serializers.ValidationError('Descreva o custo — é por ela que a pessoa sabe o que preencher.')
+        return nome
+
+
+class PricingSkeletonSerializer(serializers.ModelSerializer):
+    items = PricingSkeletonItemSerializer(many=True, required=False)
+
+    class Meta:
+        model = ConfigPricingSkeleton
+        fields = ['id', 'name', 'categories', 'product_kinds', 'product_origins',
+                  'base_currency', 'base_pax', 'min_pax', 'max_pax', 'free_pax', 'free_mode',
+                  'margin_mode', 'margin_percent', 'final_fee_percent', 'min_margin_percent',
+                  'reserva_online_percent', 'pagamento_imediato_percent',
+                  'reserva_operadora_percent', 'reservation_deadline_hours',
+                  'notes', 'is_active', 'order', 'items']
 
     def validate_name(self, v):
         nome = (v or '').strip()
         if not nome:
-            raise serializers.ValidationError('Dê um nome à taxa.')
+            raise serializers.ValidationError('Dê um nome ao esqueleto.')
         return nome
 
-    """A classificação é a MESMA do modelo de pagamento — mesmos valores, mesma
-    recusa a um valor que o roteiro não conhece (guardado, ele viraria um filtro
-    que nunca casa e a taxa sumiria dos roteiros sem explicação)."""
+    """Os três eixos recusam o que o roteiro não conhece: guardado, um valor
+    inventado viraria um filtro que nunca casa, e o esqueleto sumiria da lista
+    sem explicação nenhuma."""
     def validate_product_kinds(self, v):
         from itineraries.models import Itinerary
         return PaymentPlanSerializer._classificacao(
@@ -1782,22 +1801,64 @@ class ItineraryFeeSerializer(serializers.ModelSerializer):
         return PaymentPlanSerializer._classificacao(
             self, v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
 
+    def validate_categories(self, v):
+        nomes = list(ConfigItineraryCategory.objects.values_list('name', flat=True))
+        return PaymentPlanSerializer._classificacao(self, v, nomes, 'Categoria')
 
-class ItineraryFeeViewSet(viewsets.ModelViewSet):
-    """Taxas padrão do roteiro — ver core/taxasPadrao.py.
+    # As linhas viajam DENTRO do esqueleto: elas não existem sozinhas, e um
+    # endpoint separado faria a tela salvar em dois passos que podem falhar pela
+    # metade — esqueleto gravado, custos não.
+    def _gravar_itens(self, esqueleto, itens):
+        esqueleto.items.all().delete()
+        ConfigPricingSkeletonItem.objects.bulk_create([
+            ConfigPricingSkeletonItem(skeleton=esqueleto, **{**linha, 'order': linha.get('order', i)})
+            for i, linha in enumerate(itens)])
 
-    Sem vínculo vivo de propósito (o modelo de pagamento tem): o custo de um
+    def create(self, validated):
+        itens = validated.pop('items', None)
+        esqueleto = super().create(validated)
+        if itens is not None:
+            self._gravar_itens(esqueleto, itens)
+        return esqueleto
+
+    def update(self, instance, validated):
+        itens = validated.pop('items', None)
+        esqueleto = super().update(instance, validated)
+        if itens is not None:
+            self._gravar_itens(esqueleto, itens)
+        return esqueleto
+
+
+class PricingSkeletonViewSet(viewsets.ModelViewSet):
+    """Esqueletos de valores — ver core/esqueletoDeValores.py.
+
+    Sem vínculo vivo, como todo cadastro que alimenta roteiro: o custo de um
     roteiro é o que foi cotado para aquela viagem, e mexer no preço de um
     roteiro já vendido por causa de um acerto de cadastro seria o contrário do
-    que se espera. Aqui a taxa vale para os roteiros criados DAQUI PARA A FRENTE.
+    que se espera. O esqueleto vale para os roteiros criados DAQUI PARA A FRENTE.
     """
-    queryset = ConfigItineraryFee.objects.all()
-    serializer_class = ItineraryFeeSerializer
+    queryset = ConfigPricingSkeleton.objects.prefetch_related('items').all()
+    serializer_class = PricingSkeletonSerializer
     pagination_class = None
     # Mesma área das Categorias de custo: é a parte de Configurações que trata
     # do custo do roteiro, e quem cuida de uma cuida da outra.
     get_permissions = _settings_perm('settings_cost_categories')
 
+    @action(detail=True, methods=['post'])
+    def duplicar(self, request, pk=None):
+        """Uma cópia para mexer sem desmontar a que já funciona."""
+        original = self.get_object()
+        itens = list(original.items.all())
+        original.pk = None
+        original.name = f'{original.name} (cópia)'
+        original.save()
+        ConfigPricingSkeletonItem.objects.bulk_create([
+            ConfigPricingSkeletonItem(
+                skeleton=original,
+                **{c.name: getattr(i, c.name) for c in ConfigPricingSkeletonItem._meta.fields
+                   if c.name not in ('id', 'skeleton')})
+            for i in itens])
+        return Response(self.get_serializer(original).data, status=201)
 
 class ExchangeRateSerializer(serializers.ModelSerializer):
     base_rate = serializers.DecimalField(max_digits=12, decimal_places=4, required=False, allow_null=True)
@@ -3119,28 +3180,10 @@ def payment_settings(request):
 
 # ── Padrões do CÁLCULO dos roteiros (aba Valores) ──────────────────────────
 
-class PricingSettingsSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = PricingSettings
-        fields = ['base_pax', 'free_pax', 'free_mode', 'margin_mode', 'margin_percent',
-                  'final_fee_percent', 'min_pax', 'max_pax', 'min_margin_percent']
 
 
-@api_view(['GET', 'PATCH'])
-@permission_classes([IsAuthenticated])
-def pricing_settings(request):
-    """Os padrões com que um roteiro NOVO nasce na aba Valores. Todo mundo lê (a
-    tela do roteiro mostra o que está herdando); só a operadora muda."""
-    u = request.user
-    obj = PricingSettings.get()
-    if request.method == 'PATCH':
-        if not bool(u and (u.is_staff or u.is_superuser)):
-            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
-        ser = PricingSettingsSerializer(obj, data=request.data, partial=True)
-        ser.is_valid(raise_exception=True)
-        ser.save()
-        return Response(ser.data)
-    return Response(PricingSettingsSerializer(obj).data)
+
+
 
 
 # ── Configurações de reserva (percentuais) ──────────────────────────────────
