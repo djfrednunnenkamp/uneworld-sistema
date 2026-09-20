@@ -452,6 +452,11 @@ REST_FRAMEWORK = {
         'twofa_verify': '20/min',
         'twofa_manage': '10/min',
         'password_reset': '5/hour',
+        # Conferir o token de um link (redefinir senha, convite) tem escopo
+        # PRÓPRIO: essa checagem roda ao abrir a página, sem ninguém pedir, e
+        # dividir a cota com "pedir redefinição" travava quem só recarregou a
+        # tela. Ver core/throttling.py::TokenValidationRateThrottle.
+        'token_validate': '60/hour',
         'invite': '10/hour',
         'webhook': '60/min',
         # Porta pública do cliente (envio de documento). Ver DocumentRequest:
@@ -531,7 +536,11 @@ SITE_PUBLIC_ORIGINS = [o.strip() for o in config(
 RESEND_API_KEY  = config('RESEND_API_KEY', default='')
 RESEND_WEBHOOK_SECRET = config('RESEND_WEBHOOK_SECRET', default='')
 RESEND_FROM     = config('RESEND_FROM_EMAIL', default='UneWorld Turismo <noreply@uneworld.com.br>')
-FRONTEND_URL    = config('FRONTEND_URL', default='http://localhost:5173')
+# A BASE DOS LINKS QUE SAEM POR E-MAIL (redefinir senha, convite). A barra do
+# fim é tirada aqui, uma vez: os links são montados com f'{FRONTEND_URL}/rota' e
+# um "https://site.com/" no .env produzia "https://site.com//redefinir-senha" —
+# que alguns servidores e clientes de e-mail tratam como outro endereço.
+FRONTEND_URL    = config('FRONTEND_URL', default='http://localhost:5173').rstrip('/')
 BACKEND_URL          = config('BACKEND_URL',          default='')
 EMAIL_PREVIEW_ENABLED = config('EMAIL_PREVIEW_ENABLED', default='True') == 'True'
 
