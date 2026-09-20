@@ -1583,6 +1583,14 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         obj.published_at = timezone.now()
         obj._skip_audit_signal = True   # eu logo 'publish'; evita 'update' duplicado
         obj.save(update_fields=['published_data', 'is_published', 'visibility', 'has_unpublished_changes', 'published_at'])
+        # PUBLICAR É O QUE LEVA O ROTEIRO PARA FORA DELE. A lista de passageiros
+        # espelha nome, datas, categoria, tipo, aeroportos de embarque e mapa de
+        # ônibus — tudo da foto (trips/services.py). Antes ela era sincronizada a
+        # cada save do roteiro e a cada saída de voo criada, então uma edição
+        # "para ver como fica" aparecia na lista no mesmo segundo; agora a
+        # sincronização só tem efeito aqui, que é quando a versão muda.
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(obj)
         _audit(request, 'publish', obj)
         return Response(ItinerarySerializer(obj, context=self.get_serializer_context()).data)
 
@@ -1594,6 +1602,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         obj.visibility = 'agencies' if obj.shared_agencies.exists() else 'unlisted'
         obj._skip_audit_signal = True   # eu logo 'unpublish'; evita 'update' duplicado
         obj.save(update_fields=['is_published', 'visibility'])
+        # Tirado do ar, não há versão publicada a respeitar: a lista volta a
+        # espelhar o roteiro vivo (mesma regra de `itineraries/publicado.py`).
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(obj)
         _audit(request, 'unpublish', obj)
         return Response(ItinerarySerializer(obj, context=self.get_serializer_context()).data)
 
