@@ -5,7 +5,6 @@ from itineraries.models import Itinerary
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.parsers import MultiPartParser, FormParser
 from core.pagination import StandardResultsPagination
 from core.soft_delete import SoftDeleteViewSetMixin
 from users_api.permissions import RequirePermission
@@ -379,8 +378,6 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('lists_edit')()]
         if self.action == 'notify_reservation':
             return [RequirePermission('lists_passengers_add')()]
-        if self.action == 'import_csv':
-            return [RequirePermission('lists_csv_upload')()]
         if self.action == 'log_download':
             return [RequirePermission('lists_download')()]
         if self.action in ('documents_zip', 'document_types'):
@@ -804,151 +801,6 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
         return Response({'sent': len(sent), 'recipients': sent})
 
-    @action(detail=True, methods=['post'], url_path='import-csv',
-            parser_classes=[MultiPartParser, FormParser])
-    def import_csv(self, request, pk=None):
-        """Importa passageiros em massa via CSV e os adiciona à lista."""
-        import csv
-        import io
-        from datetime import datetime
-        from passengers.models import Passenger as PassengerModel
-
-        pl = self.get_object()
-        file = request.FILES.get('file')
-        if not file:
-            return Response({'error': 'Arquivo CSV não enviado.'}, status=400)
-
-        try:
-            decoded = file.read().decode('utf-8-sig')
-        except UnicodeDecodeError:
-            decoded = file.read().decode('latin-1')
-
-        sample = decoded[:1024]
-        delimiter = ';' if sample.count(';') > sample.count(',') else ','
-        reader = csv.DictReader(io.StringIO(decoded), delimiter=delimiter)
-
-        def norm_key(k):
-            return (k or '').strip().lower()
-
-        def get_field(row, *names):
-            for k, v in row.items():
-                if norm_key(k) in names:
-                    return (v or '').strip()
-            return ''
-
-        def parse_date(s):
-            s = (s or '').strip()
-            if not s:
-                return None
-            for fmt in ('%d/%m/%Y', '%Y-%m-%d', '%d-%m-%Y'):
-                try:
-                    return datetime.strptime(s, fmt).date()
-                except ValueError:
-                    continue
-            return None
-
-        valid_statuses = dict(ListEnrollment.STATUS_CHOICES)
-        created_passengers = 0
-        added = 0
-        skipped = []
-        errors = []
-        enrollments = []
-
-        for i, row in enumerate(reader, start=2):  # linha 1 = cabeçalho
-            full_name = get_field(row, 'nome', 'nome completo', 'nome_completo', 'passageiro')
-            cpf       = get_field(row, 'cpf')
-            email     = get_field(row, 'email', 'e-mail')
-            mobile    = get_field(row, 'telefone', 'celular')
-            gender    = get_field(row, 'genero', 'gênero', 'sexo')
-            birth     = parse_date(get_field(row, 'data_nascimento', 'data de nascimento', 'nascimento'))
-            nationality   = get_field(row, 'nacionalidade')
-            accommodation = get_field(row, 'acomodacao', 'acomodação', 'quarto')
-            notes         = get_field(row, 'observacoes', 'observações', 'notas')
-
-            status_raw = get_field(row, 'status').lower()
-            enrollment_status = status_raw if status_raw in valid_statuses else 'pendente'
-
-            if not full_name and not cpf and not email:
-                continue  # linha vazia
-
-            if not full_name:
-                errors.append(f'Linha {i}: nome é obrigatório.')
-                continue
-
-            passenger = None
-            if cpf:
-                passenger = PassengerModel.objects.filter(cpf=cpf, is_deleted=False).exclude(cpf='').first()
-            if not passenger and email:
-                passenger = PassengerModel.objects.filter(email=email, is_deleted=False).first()
-
-            if not passenger:
-                if not email:
-                    errors.append(f'Linha {i}: e-mail é obrigatório para cadastrar "{full_name}".')
-                    continue
-                try:
-                    # full_name sozinho não preenche os campos Primeiro nome/
-                    # Sobrenome usados na tela de edição — divide na primeira
-                    # palavra (heurística simples, sem isso ficam vazios lá).
-                    name_parts = full_name.split(' ', 1)
-                    first_name = name_parts[0]
-                    last_name  = name_parts[1] if len(name_parts) > 1 else ''
-                    passenger = PassengerModel.objects.create(
-                        full_name=full_name,
-                        first_name=first_name,
-                        last_name=last_name,
-                        email=email,
-                        cpf=cpf,
-                        mobile=mobile,
-                        gender=gender,
-                        birth_date=birth,
-                        nationality=nationality or 'BRASILEIRA',
-                    )
-                    created_passengers += 1
-                except Exception as exc:
-                    errors.append(f'Linha {i}: erro ao criar passageiro "{full_name}" ({exc}).')
-                    continue
-
-            if pl.list_enrollments.filter(passenger=passenger).exists():
-                skipped.append(f'{passenger.full_name}: já está nesta lista.')
-                continue
-
-            e = ListEnrollment.objects.create(
-                passenger_list=pl, passenger=passenger,
-                accommodation=accommodation,
-                enrollment_status=enrollment_status,
-                notes=notes,
-                # Embarque padrão = aeroporto preferido da lista (pré-preenche o EMB).
-                departure_airport=pl.default_airport,
-            )
-            _autocheck_guia(e)   # guia de cadastro já entra com a função "Guia" marcada
-            added += 1
-            enrollments.append(ListEnrollmentSerializer(e).data)
-
-        from audit.models import AuditLog
-        from audit.middleware import get_current_user, get_current_ip
-        from audit.tracking import user_display
-        log_user = get_current_user()
-        AuditLog.objects.create(
-            user=log_user, user_display=user_display(log_user), action='upload',
-            model_name='PassengerList', model_label='Lista de Passageiros',
-            object_id=str(pl.pk), object_repr=str(pl)[:500],
-            changes={
-                'Arquivo': file.name,
-                'Passageiros adicionados': added,
-                'Passageiros novos criados': created_passengers,
-                'Ignorados': len(skipped),
-                'Erros': len(errors),
-            },
-            ip_address=get_current_ip(),
-        )
-
-        return Response({
-            'added': added,
-            'created_passengers': created_passengers,
-            'skipped': skipped,
-            'errors': errors,
-            'enrollments': enrollments,
-        }, status=201)
 
     @action(detail=True, methods=['patch', 'delete'], url_path=r'passageiros/(?P<enrollment_id>\d+)')
     def manage_passenger(self, request, pk=None, enrollment_id=None):
