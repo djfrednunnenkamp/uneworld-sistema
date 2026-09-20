@@ -93,6 +93,20 @@ def valor(itinerary, campo, *, vivo=NAO_PUBLICADO):
     return f[campo]
 
 
+def campo(itinerary, nome, padrao=None):
+    """O jeito curto de ler UM campo do roteiro como o sistema deve vê-lo.
+
+    Publicado → o valor da foto (inclusive vazio, que é resposta). Nunca
+    publicado → o valor vivo. Foto sem a chave (publicação anterior ao campo) →
+    o valor vivo também: um campo que não existia não foi publicado vazio, ele
+    simplesmente não existia, e mostrar nada no lugar do que a tela mostra seria
+    inventar um apagamento.
+    """
+    vivo = getattr(itinerary, nome, padrao) if itinerary is not None else padrao
+    v = valor(itinerary, nome, vivo=vivo)
+    return vivo if v is NAO_PUBLICADO else v
+
+
 def colecao_de_valores(itinerary, chave):
     """Uma coleção de dentro da foto dos valores (ex.: 'departures').
 

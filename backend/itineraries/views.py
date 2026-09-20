@@ -38,8 +38,28 @@ from core.search import SeletorSearchFilter
 
 def _itinerary_cover_url(it, request):
     """URL absoluta da capa do roteiro (imagem kind='cover' ou 1ª da galeria). NUNCA
-    um vídeo — sem imagem real retorna None (o front mostra o placeholder)."""
+    um vídeo — sem imagem real retorna None (o front mostra o placeholder).
+
+    QUAL imagem é a capa vem do PUBLICADO (trocar a capa sem publicar não troca
+    a capa na lâmina nem na vitrine); o ENDEREÇO dela vem do arquivo de hoje. A
+    foto guarda a URL absoluta de quando se publicou, com o host daquele dia —
+    servir aquilo quebraria a imagem no dia em que o domínio mudasse. É o mesmo
+    princípio dos nomes de lugar: da foto vem o id, do banco vem o resto.
+    """
+    from .publicado import valor as _pub_valor
     imgs = list(it.images.all())
+    publicadas = _pub_valor(it, 'images', vivo=None)
+    if isinstance(publicadas, list):
+        por_id = {i.id: i for i in imgs}
+        fotos = [m for m in publicadas if isinstance(m, dict) and not m.get('is_video')]
+        em_ordem = sorted(fotos, key=lambda m: (m.get('order') or 0, m.get('id') or 0))
+        alvo = next((m for m in em_ordem if m.get('kind') == 'cover'), None) \
+            or next((m for m in em_ordem if not m.get('day')), None)
+        escolhida = por_id.get(alvo.get('id')) if alvo else None
+        # Publicada e depois apagada da galeria: não há arquivo para servir, e a
+        # capa de hoje é melhor que um espaço vazio.
+        if escolhida and escolhida.image:
+            return request.build_absolute_uri(escolhida.image.url) if request else escolhida.image.url
     cover = next((i for i in imgs if i.kind == 'cover' and not i.is_video), None) \
         or next((i for i in imgs if i.day_id is None and not i.is_video), None)
     if not cover or not cover.image:
@@ -973,21 +993,39 @@ def compute_site_order(pool=None):
     order_by = getattr(ss, 'site_order_by', 'start_date') or 'start_date'
     items = list(pool if pool is not None
                  else Itinerary.objects.filter(is_published=True, is_deleted=False))
+    # ORDENA PELO QUE O CARD MOSTRA. O card da vitrine é feito do publicado
+    # (`pub_name`/`pub_start_date`), mas a ORDEM saía dos campos vivos: um
+    # roteiro com a data em estudo aparecia entre os de março exibindo "10 de
+    # maio" no próprio card — a lista dizia uma coisa e cada cartão dizia outra.
+    # Mesma conta para o corte do que já aconteceu.
+    from datetime import date as _date
+    from .publicado import campo as _pub
+
+    def _data(r, nome):
+        v = _pub(r, nome)
+        if isinstance(v, _date) or v is None:
+            return v
+        try:
+            return _date.fromisoformat(str(v)[:10])   # na foto a data é texto ISO
+        except ValueError:
+            return None
+
     # Só roteiros AINDA POR ACONTECER: os em andamento (já começaram) ou concluídos
     # saem da vitrine — não são mais vendáveis no site. Sem data = mantém.
     from django.utils import timezone
     today = timezone.localdate()
-    items = [r for r in items if r.start_date is None or r.start_date > today]
+    inicio = {r.id: _data(r, 'start_date') for r in items}
+    items = [r for r in items if inicio[r.id] is None or inicio[r.id] > today]
     n = len(items)
 
     # 1) ordena pelo CAMPO escolhido (data de início / nome / cadastro).
     if order_by == 'name':
-        auto = sorted(items, key=lambda r: ((r.name or '').lower(), r.id), reverse=desc)
+        auto = sorted(items, key=lambda r: ((_pub(r, 'name') or '').lower(), r.id), reverse=desc)
     elif order_by == 'created_at':
         auto = sorted(items, key=lambda r: (r.created_at, r.id), reverse=desc)
     else:  # start_date — SEM data sempre por último, independente da direção
-        dated   = sorted([r for r in items if r.start_date], key=lambda r: (r.start_date, r.id), reverse=desc)
-        undated = sorted([r for r in items if not r.start_date], key=lambda r: r.id)
+        dated   = sorted([r for r in items if inicio[r.id]], key=lambda r: (inicio[r.id], r.id), reverse=desc)
+        undated = sorted([r for r in items if not inicio[r.id]], key=lambda r: r.id)
         auto = dated + undated
     # 2) próprios primeiro (sort ESTÁVEL preserva a ordem do campo dentro do grupo).
     if own_first:

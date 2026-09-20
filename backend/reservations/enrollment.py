@@ -406,14 +406,28 @@ def enviar_comprovante(reservation, passenger_list=None):
     if not linhas:
         linhas = [linha('', '') for _ in range(max(1, int(reservation.pax or 1)))]
 
+    # O COMPROVANTE SAI DE CASA: nome e datas são os PUBLICADOS. Ele vai por
+    # e-mail para quem vendeu e para o cliente; mandar as datas que ainda estão
+    # sendo estudadas no roteiro é prometer uma viagem que não foi publicada.
+    from itineraries.publicado import campo
+    from datetime import date as _date
     itin = reservation.itinerary
-    periodo = ' a '.join(d.strftime('%d/%m/%Y') for d in
-                         (getattr(itin, 'start_date', None), getattr(itin, 'end_date', None)) if d)
+
+    def _dia(nome):
+        v = campo(itin, nome) if itin is not None else None
+        if isinstance(v, _date):
+            return v
+        try:                                   # na foto a data é texto ISO
+            return _date.fromisoformat(str(v)[:10]) if v else None
+        except ValueError:
+            return None
+
+    periodo = ' a '.join(d.strftime('%d/%m/%Y') for d in (_dia('start_date'), _dia('end_date')) if d)
     acomodacoes = {l['accommodation'] for l in linhas if l['accommodation']}
     comum = dict(
         responsible_name=(user.get_full_name() or '').strip() if user else '',
         list_name=(passenger_list.name if passenger_list else ''),
-        itinerary=(getattr(itin, 'name', '') or ''),
+        itinerary=(campo(itin, 'name') or '') if itin is not None else '',
         period=periodo,
         agency=agencia,
         accommodation=(acomodacoes.pop() if len(acomodacoes) == 1 else ''),
