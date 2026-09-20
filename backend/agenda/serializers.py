@@ -208,11 +208,20 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
         return value[:40]
 
     def validate_table_columns(self, value):
-        # Dict {tableId: [{key: str, on: bool}, ...]}. Guardamos só o essencial.
+        """Dict {tableId: [{key: str, on: bool}, ...]}. Guardamos só o essencial.
+
+        O TETO ERA 30 E O SISTEMA JÁ TEM 29 TABELAS configuráveis
+        (`Uni_Front/src/utils/tableColumns.js::TABLE_CATALOGS`). Quem mexesse
+        nas colunas de mais de trinta perderia as excedentes em silêncio — e
+        descobriria isso reabrindo a tabela e vendo as colunas de volta ao
+        padrão, sem mensagem nenhuma. O teto existe contra payload absurdo, não
+        contra uso normal: 200 deixa folga para o sistema dobrar de tamanho
+        antes de alguém precisar pensar nisso de novo.
+        """
         if not isinstance(value, dict):
             raise serializers.ValidationError('Formato inválido.')
         out = {}
-        for table_id, cols in list(value.items())[:30]:
+        for table_id, cols in list(value.items())[:200]:
             if not isinstance(table_id, str) or not isinstance(cols, list):
                 continue
             clean = []
