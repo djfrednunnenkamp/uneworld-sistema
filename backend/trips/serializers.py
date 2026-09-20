@@ -278,12 +278,24 @@ class PassengerListSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         # Lista vinculada a um roteiro ATIVO tem os campos herdados do roteiro
-        # travados (nome, tipo, categoria, datas e aeroportos base). Se o roteiro
-        # está na lixeira, a lista fica avulsa e volta a editar tudo.
+        # travados (nome, tipo, categoria, datas e o CONJUNTO de aeroportos base).
+        # Se o roteiro está na lixeira, a lista fica avulsa e volta a editar tudo.
         if instance.roteiros.filter(is_deleted=False).exists():
             for f in ('name', 'list_type', 'category', 'start_date', 'end_date',
-                      'default_airport', 'default_airports'):
+                      'default_airports'):
                 validated_data.pop(f, None)
+            # O PADRÃO, PORÉM, É ESCOLHA DE QUEM ORGANIZA A LISTA. O roteiro diz
+            # DE ONDE o grupo pode sair; qual dessas saídas é a que o próximo
+            # passageiro herda é decisão de quem está montando o grupo — a mesma
+            # regra do mapa de ônibus (o roteiro define o conjunto, a lista
+            # escolhe dentro dele). Fora do conjunto não vale: seria embarcar o
+            # grupo por um aeroporto que o roteiro não vende.
+            escolhido = validated_data.get('default_airport', ...)
+            if escolhido is not ...:
+                base = set(instance.default_airports.values_list('id', flat=True))
+                if escolhido is not None and getattr(escolhido, 'id', escolhido) not in base:
+                    raise serializers.ValidationError({
+                        'default_airport': 'Escolha um dos aeroportos de saída do roteiro.'})
         # Capacidade/acomodações são derivadas da disponibilidade do roteiro quando
         # ela existe — ignora qualquer valor manual enviado nesses casos.
         if instance.inventory_totals is not None:
