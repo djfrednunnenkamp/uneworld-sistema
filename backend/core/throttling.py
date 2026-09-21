@@ -56,7 +56,27 @@ class TwoFactorManageRateThrottle(_IPScopedThrottle):
 
 
 class PasswordResetRateThrottle(_IPScopedThrottle):
+    """PEDIR um link e TROCAR a senha — as ações caras, 5 por hora por IP."""
     scope = 'password_reset'
+
+
+class TokenValidationRateThrottle(_IPScopedThrottle):
+    """CONFERIR um token de link (redefinir senha, convite) — escopo PRÓPRIO.
+
+    Esta checagem roda sozinha, ao ABRIR a página do link: ninguém a pede. Com
+    ela na mesma cota de "pedir redefinição" (5/hora por IP), abrir o e-mail,
+    recarregar a página ou voltar já queimava o limite — e aí a tela dizia
+    "link inválido ou expirado", porque era isso que o front entendia de um
+    429. Quem via essa frase pedia OUTRO link, que invalidava o anterior e
+    esbarrava no mesmo bloqueio: um beco sem saída de uma hora. Um escritório
+    inteiro sai pelo mesmo IP, então bastavam cinco pessoas para travar todo
+    mundo.
+
+    Conferir é LEITURA e o token é um UUID de 122 bits: adivinhar por força
+    bruta não é caminho viável (seriam mais anos que a idade do universo). O
+    limite aqui é só contra varredura boba, e por isso é largo.
+    """
+    scope = 'token_validate'
 
 
 class InviteRateThrottle(_IPScopedThrottle):

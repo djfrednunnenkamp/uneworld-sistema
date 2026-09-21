@@ -284,6 +284,97 @@ class ListEnrollment(models.Model):
 
     def __str__(self): return f'{self.passenger} → {self.passenger_list}'
 
+    def save(self, *args, **kwargs):
+        """NUMA LISTA AÉREA, O PASSAGEIRO NASCE COM BLOQUEIO AÉREO.
+
+        É o caso normal: o grupo viaja no bloco que a operadora comprou, e a
+        exceção — quem comprou por fora, quem ainda não tem passagem — é que
+        merece um clique. O padrão do campo (`nao_emitida`, "Sem bloqueio")
+        obrigava a abrir o pop-up de passagem de cada pessoa para dizer o que
+        já se sabia da lista inteira.
+
+        Fica no `save` porque passageiro entra na lista por SEIS portas — a
+        tela, o CSV, o bloqueio, o contrato e duas da reserva — e a regra
+        precisa ser a mesma em todas: seis chamadas seriam cinco chances de
+        esquecer. Só vale na CRIAÇÃO e só se ninguém pediu outra coisa; depois
+        disso quem manda é o pop-up, inclusive para voltar a "Sem bloqueio".
+
+        A conexão continua em "Sem bloqueio": o bloqueio é do trecho que a
+        operadora comprou em bloco, e o voo de conexão é bilhete à parte.
+        """
+        entrando = self._state.adding
+        if entrando and self.ticket_status == 'nao_emitida':
+            lista = self.passenger_list if self.passenger_list_id else None
+            if lista is not None and lista.list_type == 'aereo':
+                self.ticket_status = 'via_bloqueio'
+        # Escolher ANTES de gravar: entra na mesma ida ao banco, sem um UPDATE
+        # extra logo depois de o passageiro entrar na lista.
+        if entrando:
+            self.escolher_documento_da_viagem()
+        super().save(*args, **kwargs)
+        if entrando:
+            self._promover_rascunho()
+
+    def documento_sugerido(self, documentos=None):
+        """O documento que ESTA viagem usaria para esta pessoa (ou `None`).
+
+        Não grava e não decide sozinho quando já há escolha — ver
+        `trips/documentos.py`, que é onde a regra mora.
+
+        `documentos` existe para quem já tem a lista na mão (a listagem da tela
+        pré-carrega os documentos de todo mundo de uma vez): sem ele, desenhar
+        uma lista de quarenta custaria quarenta idas ao banco.
+        """
+        if self.selected_passport_id or self.passenger_id is None:
+            return None
+        from .documentos import escolher_documento
+        lista = self.passenger_list if self.passenger_list_id else None
+        return escolher_documento(
+            self.passenger.documents.all() if documentos is None else documentos,
+            getattr(lista, 'category', ''),
+            getattr(lista, 'start_date', None),
+        )
+
+    def escolher_documento_da_viagem(self, salvar=False):
+        """O DOCUMENTO QUE ESTA PESSOA VAI LEVAR — escolhido sozinho.
+
+        A escolha é óbvia quase sempre (internacional pede passaporte, nacional
+        aceita identidade com foto) e ficava em branco até alguém abrir a ficha
+        de cada passageiro e marcar. Numa lista de quarenta, quarenta vezes.
+
+        Quem JÁ TEM escolha não é tocado — nem ao entrar, nem quando um
+        documento novo aparece depois: trocar sozinho mandaria a pessoa ao
+        aeroporto com um documento que ela não separou.
+        """
+        escolhido = self.documento_sugerido()
+        if escolhido is None:
+            return False
+        self.selected_passport = escolhido
+        if salvar:
+            self.save(update_fields=['selected_passport'])
+        return True
+
+    def _promover_rascunho(self):
+        """QUEM ENTRA NUMA VIAGEM NÃO É MAIS RASCUNHO.
+
+        O cadastro nasce como rascunho no salvamento automático da ficha — às
+        vezes sem nome, só com o que já foi digitado — e rascunho fica fora das
+        buscas, porque é cadastro pela metade atrapalhando a tela de trabalho.
+
+        Só que pôr a pessoa numa lista de passageiros é a prova de que ela não é
+        mais um começo de cadastro: alguém a colocou numa viagem. Sem esta
+        promoção, ela some do seletor (inclusive para quem acabou de adicioná-la)
+        e reaparece só na aba "Rascunhos" da página de Passageiros — o "acho lá e
+        não acho aqui" que motivou isto.
+
+        Não mexe em mais nada da ficha: o que falta preencher continua faltando,
+        e as pendências do documento seguem apontando o que falta.
+        """
+        p = self.passenger
+        if p is not None and p.status == 'rascunho':
+            p.status = 'active'
+            p.save(update_fields=['status'])
+
 
 class Room(models.Model):
     passenger_list = models.ForeignKey(PassengerList, on_delete=models.CASCADE, related_name='rooms', verbose_name='Lista')

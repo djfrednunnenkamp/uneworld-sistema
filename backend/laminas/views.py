@@ -13,15 +13,26 @@ from .serializers import LaminaSerializer, UserColorPaletteSerializer
 
 
 def _card(it, request):
-    """Dados de um roteiro para um card da lâmina: capa, título, destinos e datas."""
+    """Dados de um roteiro para um card da lâmina: capa, título, destinos e datas.
+
+    TUDO DO PUBLICADO. A lâmina é material que vai para a agência e para o
+    cliente: título, destinos e datas ainda em estudo no roteiro não podem sair
+    impressos. Roteiro nunca publicado (o "exclusivo", que nasce sem publicação)
+    cai no vivo — ali não há versão a respeitar.
+    """
+    from itineraries.publicado import campo, valor as pub_valor
+    cidades_pub = pub_valor(it, 'cities_data', vivo=None)
+    cidades = ([c.get('name') for c in cidades_pub if isinstance(c, dict) and c.get('name')]
+               if isinstance(cidades_pub, list)
+               else [c.name for c in it.cities.all() if c.name])
     return {
         'id': it.id,
-        'name': it.name,
+        'name': campo(it, 'name'),
         'cover': _itinerary_cover_url(it, request),
-        'cities': [c.name for c in it.cities.all() if c.name],
-        'start_date': it.start_date,
-        'end_date': it.end_date,
-        'nights_override': it.nights_override,
+        'cities': cidades,
+        'start_date': campo(it, 'start_date'),
+        'end_date': campo(it, 'end_date'),
+        'nights_override': campo(it, 'nights_override'),
     }
 
 

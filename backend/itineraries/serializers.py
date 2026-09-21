@@ -5,7 +5,9 @@ from rest_framework import serializers
 
 from core.serializers import DatasVaziasSaoNulas   # data vazia = sem data (regra única)
 
-from config_api.models import ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate, ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany
+from config_api.models import (ConfigCity, ConfigCountry, Airport, Airline, ConfigInclusion, ConfigSpecialDate,
+                               ConfigContinent, ConfigHotel, ConfigBoat, ConfigTerrestreCompany,
+                               ConfigShipCabin, ConfigAccommodation)
 from .models import (Itinerary, ItineraryAccommodationLine, ItineraryDay, ItineraryImage, ItineraryMapPoint,
                      ItineraryFieldTemplate, ItineraryDeparture, ItineraryFlight, ItineraryHotel, ItineraryBoat,
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
@@ -22,9 +24,52 @@ class ItineraryFieldTemplateSerializer(serializers.ModelSerializer):
         fields = ['id', 'field', 'name', 'content', 'order']
 
 
+class _ReferenciaQuePodeTerSumido(serializers.PrimaryKeyRelatedField):
+    """Referência de conveniência: sumiu, vira NULO — não derruba o salvamento.
+
+    As linhas de acomodação são derivadas dos preços e guardam o que importa
+    (rótulo, capacidade, valor) em campos próprios; a cabine e o tipo são ponteiros
+    para mostrar foto e nome do cadastro. Só que cabine some no meio do caminho: o
+    repuxe do navio FUNDE duas cabines numa (é o ponto de correlacionar), e quem
+    estava com o roteiro aberto continua com a antiga na tela.
+
+    Antes, salvar o roteiro nessa situação respondia
+    `{"ship_cabin": ["Pk inválido \"294\" - objeto não existe."]}` e o roteiro
+    INTEIRO não salvava — um erro de banco na cara de quem só queria guardar o
+    trabalho, e sem saída: recarregar a página perdia o que estava editado.
+
+    O banco já trata o mesmo caso assim (`on_delete=SET_NULL`): a linha continua
+    valendo sem a referência. Aqui é a mesma regra, um passo antes.
+    """
+
+    def to_internal_value(self, data):
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError:
+            pass
+        # Perdoar o que SUMIU não é perdoar qualquer coisa: um id que nunca
+        # poderia existir ('abacaxi', um objeto) é engano de quem chamou, e
+        # engano calado vira dado errado gravado.
+        try:
+            int(data)
+        except (TypeError, ValueError):
+            self.fail('incorrect_type', data_type=type(data).__name__)
+        return None
+
+
 class ItineraryAccommodationLineSerializer(serializers.ModelSerializer):
+    """A linha da tabela de valores por acomodação — DERIVADA dos preços.
+
+    `ship_cabin` e `accommodation_type` são referências de conveniência: o que a
+    linha precisa para existir (rótulo, capacidade, valor) já está denormalizado
+    nela. Por isso uma referência que sumiu não pode derrubar o salvamento do
+    roteiro inteiro — ver `_ReferenciaQuePodeTerSumido`.
+    """
     accommodation_type_name = serializers.CharField(source='accommodation_type.name', read_only=True, default=None)
     ship_cabin_image = serializers.SerializerMethodField()
+    # Cabine e tipo apagados enquanto a tela estava aberta viram NULO em vez de erro.
+    ship_cabin = _ReferenciaQuePodeTerSumido(queryset=ConfigShipCabin.objects.all(), required=False, allow_null=True)
+    accommodation_type = _ReferenciaQuePodeTerSumido(queryset=ConfigAccommodation.objects.all(), required=False, allow_null=True)
 
     class Meta:
         model  = ItineraryAccommodationLine
@@ -688,6 +733,12 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
     clauses_effective   = serializers.SerializerMethodField()
     shared_agencies_data = serializers.SerializerMethodField()
     optionals_pricing   = serializers.SerializerMethodField()
+    # QUANTAS PESSOAS CABEM — derivado, nunca digitado. É a soma dos bloqueios de
+    # ASSENTO (aéreo + rodoviário) de `itineraries/capacity.py`, a MESMA conta que
+    # limita reserva e contrato. `None` quando não há bloqueio de assento: num
+    # cruzeiro só de cabines não existe número de assentos, e inventar um (cabine
+    # × ocupação) seria um terceiro número para a mesma pergunta.
+    capacity_seats      = serializers.SerializerMethodField()
 
     # ── Novos campos (WordPress) — todos ADITIVOS e opcionais ──
     maritime_company_name = serializers.CharField(source='maritime_company.name', read_only=True, default=None)
@@ -839,6 +890,10 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
         condicionais = [v for v in (obj.transport_clauses or {}).values() if isinstance(v, str)]
         return resolver_clausulas(obj.clauses.all(), obj.custom_clauses, condicionais)
 
+    def get_capacity_seats(self, obj):
+        from .capacity import seats_for_itinerary
+        return seats_for_itinerary(obj)
+
     def get_optionals_pricing(self, obj):
         # Valor por pessoa de cada opcional (optional_id), para a vitrine casar
         # com o `<li data-id>` de `info_optionals` e mostrar o preço — sem isso
@@ -853,7 +908,7 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'nights_override', 'capacity_seats', 'trip_type', 'product_kind', 'product_origin', 'badge_text', 'badge_color',
                   'has_voo', 'has_barco', 'has_terrestre', 'has_trem',
                   'clauses', 'custom_clauses', 'clauses_data', 'clauses_removed', 'clauses_effective',
                   'transport_clauses', 'transport_clauses_data',
@@ -1147,7 +1202,7 @@ class ItineraryListSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency', 'capacity',
+        fields = ['id', 'name', 'subtitle', 'slug', 'start_date', 'end_date', 'trip_type', 'base_currency',
                   'badge_text', 'badge_color',
                   'category_name', 'continent_name', 'continent_names', 'countries_data',
                   'maritime_company_name', 'cover', 'custo_real_done',

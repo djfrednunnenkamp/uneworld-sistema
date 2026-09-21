@@ -10,7 +10,8 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
-from core.throttling import LoginRateThrottle, PasswordResetRateThrottle, InviteRateThrottle
+from core.throttling import (LoginRateThrottle, PasswordResetRateThrottle, InviteRateThrottle,
+                            TokenValidationRateThrottle)
 from core.file_cleanup import delete_fieldfile
 # AQUI, e não dentro da função que usa: importar `core.search` é o que registra o
 # `unaccent()` do SQLite (o receiver de `connection_created`) e o transform
@@ -1390,7 +1391,11 @@ def send_user_invite(request, pk):
 
 
 @api_view(['GET', 'POST'])
-@throttle_classes([InviteRateThrottle])
+# Conferir o convite roda ao ABRIR o link, sem ninguém pedir: escopo próprio,
+# largo (ver core/throttling.py::TokenValidationRateThrottle). Na cota de
+# "convidar" (10/hora por IP), recarregar a tela do convite bastava para a
+# pessoa ver "convite inválido" e ficar sem caminho.
+@throttle_classes([TokenValidationRateThrottle])
 @permission_classes([AllowAny])
 def validate_invite(request):
     # F-01: token vai no corpo (POST) para não vazar em URL/logs/histórico. O GET
@@ -1408,7 +1413,7 @@ def validate_invite(request):
 
 
 @api_view(['POST'])
-@throttle_classes([PasswordResetRateThrottle])
+@throttle_classes([TokenValidationRateThrottle])
 @permission_classes([AllowAny])
 def validate_reset_token(request):
     """F-07: valida o token de redefinição no CARREGAMENTO da página, para mostrar

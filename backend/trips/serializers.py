@@ -90,7 +90,7 @@ class RoteiroSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Itinerary
-        fields = ['id', 'name', 'start_date', 'end_date', 'capacity', 'trip_type', 'category_name', 'airports_data',
+        fields = ['id', 'name', 'start_date', 'end_date', 'trip_type', 'category_name', 'airports_data',
                   'has_barco', 'has_voo', 'has_terrestre', 'cabin_groups', 'cover']
 
     def get_cover(self, obj):
@@ -278,12 +278,24 @@ class PassengerListSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         # Lista vinculada a um roteiro ATIVO tem os campos herdados do roteiro
-        # travados (nome, tipo, categoria, datas e aeroportos base). Se o roteiro
-        # está na lixeira, a lista fica avulsa e volta a editar tudo.
+        # travados (nome, tipo, categoria, datas e o CONJUNTO de aeroportos base).
+        # Se o roteiro está na lixeira, a lista fica avulsa e volta a editar tudo.
         if instance.roteiros.filter(is_deleted=False).exists():
             for f in ('name', 'list_type', 'category', 'start_date', 'end_date',
-                      'default_airport', 'default_airports'):
+                      'default_airports'):
                 validated_data.pop(f, None)
+            # O PADRÃO, PORÉM, É ESCOLHA DE QUEM ORGANIZA A LISTA. O roteiro diz
+            # DE ONDE o grupo pode sair; qual dessas saídas é a que o próximo
+            # passageiro herda é decisão de quem está montando o grupo — a mesma
+            # regra do mapa de ônibus (o roteiro define o conjunto, a lista
+            # escolhe dentro dele). Fora do conjunto não vale: seria embarcar o
+            # grupo por um aeroporto que o roteiro não vende.
+            escolhido = validated_data.get('default_airport', ...)
+            if escolhido is not ...:
+                base = set(instance.default_airports.values_list('id', flat=True))
+                if escolhido is not None and getattr(escolhido, 'id', escolhido) not in base:
+                    raise serializers.ValidationError({
+                        'default_airport': 'Escolha um dos aeroportos de saída do roteiro.'})
         # Capacidade/acomodações são derivadas da disponibilidade do roteiro quando
         # ela existe — ignora qualquer valor manual enviado nesses casos.
         if instance.inventory_totals is not None:
@@ -619,22 +631,39 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'expiry_date': str(d.expiry_date) if d.expiry_date else None,
             'issued_by': d.issued_by,
             'country': codes.get(d.issued_by, d.issued_by[:3].upper() if d.issued_by else ''),
+            # A coluna mostra a miniatura do documento ao passar o mouse: sem
+            # estes dois, a tela teria de pedir os documentos do passageiro um a
+            # um, linha por linha, só para desenhar uma imagem de 40px.
+            'preview_url': d.preview_url,
+            'mime_type': d.mime_type or '',
             'auto': auto,
         }
 
     def get_selected_passport_data(self, obj):
+        """O documento desta viagem — o escolhido, ou o que o sistema sugere.
+
+        A sugestão aqui era uma SEGUNDA REGRA, mais velha que a de verdade:
+        "se a pessoa só tem um documento (passaporte ou RG), sugere esse". Ela
+        não sabia a CATEGORIA da viagem, então oferecia um RG numa viagem
+        internacional — que é justamente o documento com que ninguém embarca —,
+        e a tela ainda pintava o selo de verde. Também ignorava o que ainda não
+        foi conferido, o que vence antes da viagem, e não enxergava CNH nem
+        carteira de classe (que valem numa viagem nacional): quem só tinha CNH
+        ficava sem sugestão nenhuma.
+
+        Agora passa pela MESMA função que escolhe sozinho quando o passageiro
+        entra na lista (`trips/documentos.py`). Continua sem gravar: vai marcada
+        como `auto`, e a tela oferece "Confirmar este documento".
+        """
         if obj.selected_passport_id:
             return self._doc_to_dict(obj.selected_passport)
-        # Nenhum documento escolhido ainda — se o passageiro só tem UM
-        # documento útil (passaporte ou RG) cadastrado, sugere ele já
-        # preenchido (sem gravar no banco), marcado como "auto" pra exibir
-        # um aviso de verificação até alguém confirmar de fato.
         if obj.passenger_id:
             docs = getattr(obj.passenger, 'id_docs', None)   # prefetch da listagem
             if docs is None:
-                docs = list(obj.passenger.documents.filter(doc_type__in=['passport', 'rg']))
-            if len(docs) == 1:
-                return self._doc_to_dict(docs[0], auto=True)
+                docs = list(obj.passenger.documents.all())
+            sugerido = obj.documento_sugerido(docs)
+            if sugerido is not None:
+                return self._doc_to_dict(sugerido, auto=True)
         return None
 
     reserva_de_agencia = serializers.SerializerMethodField()

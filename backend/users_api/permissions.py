@@ -175,7 +175,6 @@ PERMISSION_FIELDS = [
     'lists_delete',
     'lists_view_logs',
     'lists_download',
-    'lists_csv_upload',
     # Vouchers
     'voucher_view',
     'voucher_edit',
