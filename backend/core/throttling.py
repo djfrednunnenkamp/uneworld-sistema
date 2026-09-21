@@ -56,7 +56,27 @@ class TwoFactorManageRateThrottle(_IPScopedThrottle):
 
 
 class PasswordResetRateThrottle(_IPScopedThrottle):
+    """PEDIR um link e TROCAR a senha — as ações caras, 5 por hora por IP."""
     scope = 'password_reset'
+
+
+class TokenValidationRateThrottle(_IPScopedThrottle):
+    """CONFERIR um token de link (redefinir senha, convite) — escopo PRÓPRIO.
+
+    Esta checagem roda sozinha, ao ABRIR a página do link: ninguém a pede. Com
+    ela na mesma cota de "pedir redefinição" (5/hora por IP), abrir o e-mail,
+    recarregar a página ou voltar já queimava o limite — e aí a tela dizia
+    "link inválido ou expirado", porque era isso que o front entendia de um
+    429. Quem via essa frase pedia OUTRO link, que invalidava o anterior e
+    esbarrava no mesmo bloqueio: um beco sem saída de uma hora. Um escritório
+    inteiro sai pelo mesmo IP, então bastavam cinco pessoas para travar todo
+    mundo.
+
+    Conferir é LEITURA e o token é um UUID de 122 bits: adivinhar por força
+    bruta não é caminho viável (seriam mais anos que a idade do universo). O
+    limite aqui é só contra varredura boba, e por isso é largo.
+    """
+    scope = 'token_validate'
 
 
 class InviteRateThrottle(_IPScopedThrottle):
@@ -89,3 +109,23 @@ class DocRequestSubmitRateThrottle(_IPScopedThrottle):
     """Enviar o arquivo. Poucas por hora: o pedido é de uso único, então mais
     de um envio por IP já é sinal de que algo está errado."""
     scope = 'doc_request_submit'
+
+
+class LeadSubmitRateThrottle(_IPScopedThrottle):
+    """Formulário de contato do site público.
+
+    É a única porta em que qualquer um escreve no banco sem token nenhum na
+    mão — o pedido de documento pelo menos exige o token na URL. Aqui só o IP
+    identifica quem está do outro lado, então o teto por IP É a proteção
+    principal, não o barulho de fundo."""
+    scope = 'lead_submit'
+
+
+class CurriculoSubmitRateThrottle(_IPScopedThrottle):
+    """Envio de currículo pelo "Trabalhe conosco" do site.
+
+    Junto com o envio de documento do passageiro, é uma das duas portas em que
+    alguém de fora escreve um ARQUIVO no disco. A diferença é que aquela exige
+    o token do pedido na URL e esta não exige nada — então o teto por IP é
+    mais apertado."""
+    scope = 'curriculo_submit'

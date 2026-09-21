@@ -53,7 +53,13 @@ def juntar_faces(frente, verso, guardar_divisao=None):
         guardar_divisao(divisao)
     buf = io.BytesIO(dados)
     nome = 'documento-frente-e-verso.webp'
-    return InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
+    juntado = InMemoryUploadedFile(buf, 'file', nome, CONTENT_TYPE, len(dados), None)
+    # Este arquivo JÁ é a saída do pipeline de imagem (decodificado das duas
+    # faces, normalizado, sem EXIF/GPS/ICC, em WebP). A marca evita que
+    # `validate_document_file` o decodifique e re-encode de novo — trabalho
+    # idêntico, segundos de CPU, e uma geração a mais de perda.
+    juntado.ja_passou_pelo_pipeline = True
+    return juntado
 
 
 def nome_do_documento(doc, rotulo_do_tipo_do_doc):
@@ -127,10 +133,16 @@ class PassengerPickerSerializer(serializers.ModelSerializer):
     cada um — só para desenhar um nome custa megabytes por abertura de pop-up.
 
     Sem `SensitiveFieldsMixin`: aqui não sai nada além do que a linha mostra.
+
+    O `gender` entra porque o contrato o usa para PALPITAR a acomodação (casal ×
+    twin) assim que duas pessoas são escolhidas. Sem ele, quem monta um contrato
+    novo escolhendo gente na busca recebia sempre "Duplo Twin" e corrigia na mão
+    — o palpite só acertava ao REABRIR o contrato, onde o gênero vem no
+    `passenger_data`. É uma letra por linha, não muda o peso da resposta.
     """
     class Meta:
         model  = Passenger
-        fields = ['id', 'full_name', 'cpf', 'email']
+        fields = ['id', 'full_name', 'cpf', 'email', 'gender']
 
 
 class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
@@ -263,7 +275,7 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'doc_type', 'doc_type_label', 'label', 'display_name',
             'doc_number', 'doc_model', 'doc_category',
-            'issued_date', 'expiry_date', 'issued_by',
+            'issued_date', 'expiry_date', 'issued_by', 'extra_fields',
             'file',
             'original_name', 'file_size', 'mime_type', 'notes',
             'uploaded_at', 'download_url', 'preview_url', 'divisao_y', 'dois_lados',
@@ -308,10 +320,24 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
     def get_download_url(self, obj):
         return f"/api/passengers/documents/{obj.id}/download/"
 
+    # O que a view `preview` sabe servir inline com segurança (ela confere os
+    # BYTES do arquivo, não este campo — aqui é só quem vale a pena tentar).
+    _PREVIA_SERVIVEL = ('image/', 'application/pdf')
+
     def get_preview_url(self, obj):
-        if obj.mime_type and obj.mime_type.startswith('image/'):
-            return f"/api/passengers/documents/{obj.id}/preview/"
-        return None
+        """O endereço da prévia — de foto E de PDF.
+
+        Só imagem tinha prévia, e PDF é metade dos documentos que chegam
+        (escâner de cartório, CNH digital, comprovante do banco). Sem esta URL
+        o front não tinha o que mostrar: a lista exibia um emoji, o pop-up de
+        conferência dizia "sem prévia — baixe o arquivo", e quem enviou não via
+        o que enviou. A view já serve PDF inline (`%PDF` está na allowlist de
+        assinatura), então faltava só deixar de esconder o endereço.
+
+        Quem consome decide COMO desenhar pelo `mime_type`, que vai no mesmo
+        JSON: foto é `<img>`, PDF é a primeira página desenhada pelo pdf.js.
+        """
+        return obj.preview_url
 
     def get_display_name(self, obj):
         return nome_do_documento(obj, self.get_doc_type_label(obj))
@@ -340,6 +366,21 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             attrs['original_name'] = original_name
             attrs['file_size']     = f.size
             attrs['mime_type']     = f.content_type or ''
+        # OS CAMPOS PERSONALIZADOS chegam SOLTOS, um por chave
+        # (`nome_do_passageiro=MARIA`), tanto da tela da agência quanto do link
+        # do cliente — é assim que os campos de coluna já chegavam, e uma
+        # segunda forma de mandar a mesma coisa é uma segunda chance de errar.
+        # Quem separa o que é coluna do que é personalizado é o TIPO.
+        bruto = getattr(self, 'initial_data', None)
+        tipo = attrs.get('doc_type') or getattr(self.instance, 'doc_type', '')
+        if bruto is not None and 'extra_fields' not in attrs:
+            extras = extras_do_tipo(tipo, bruto)
+            if extras or self.instance is None:
+                # Editando, só mexe no que veio: o que não foi mandado continua
+                # guardado (a tela de edição pode não mostrar todos os campos).
+                atual = dict(getattr(self.instance, 'extra_fields', None) or {})
+                atual.update(extras)
+                attrs['extra_fields'] = atual
         return _com_o_formato_do_tipo(attrs, self.instance)
 
 
@@ -434,9 +475,56 @@ def campos_obrigatorios_do_tipo(doc_type):
     mandar: sem esta lista, um passaporte entraria sem número e sem validade —
     e ninguém descobre isso até o dia do embarque.
 
-    Só as chaves que o cadastro realmente guarda entram (o resto o sistema já
-    descarta ao gravar)."""
+    Vale para TODOS os campos do tipo, inclusive os que a casa criou: eles são
+    guardados em `PassengerDocument.extra_fields`, então marcar "obrigatório"
+    num campo personalizado significa o que está escrito na tela."""
     from config_api.models import CustomDocField
-    GRAVADAS = {'doc_number', 'issued_date', 'expiry_date', 'issued_by', 'doc_category'}
     return [f.key for f in CustomDocField.objects.filter(doc_type__key=doc_type, required=True)
-            if f.key in GRAVADAS]
+                                                 .order_by('order', 'id')]
+
+
+# ── OS CAMPOS QUE A CASA CRIOU ─────────────────────────────────────────────
+# O tipo de documento é configurável, e o que se acrescenta ali ("Nome do
+# passageiro", "Nome da mãe") não tem coluna no banco — nem poderia ter, porque
+# nasce depois dele. Vai para `extra_fields`, por chave.
+#
+# Esta função é a ÚNICA porta: as duas maneiras de um documento entrar (a
+# agência anexando e o cliente pelo link) passam por aqui, senão uma delas
+# guardaria e a outra não — que é exatamente como o defeito começou.
+COLUNAS_DO_DOCUMENTO = {
+    'doc_number', 'doc_model', 'doc_category', 'issued_date', 'expiry_date',
+    'issued_by', 'label', 'notes', 'doc_type', 'file', 'file_back',
+}
+
+
+def extras_do_tipo(doc_type, dados):
+    """O que veio para os campos personalizados daquele tipo, já formatado.
+
+    Só entra o que o TIPO declara: chave que ninguém cadastrou não vira dado
+    guardado — o formulário que chega pelo link é o que o cliente quiser mandar.
+    """
+    if not doc_type:
+        return {}
+    from config_api.models import CustomDocField
+    from core.formatoDoCampo import aplicar_formato, formato_do_campo, serve_no_padrao, tamanho_do_padrao
+    saida, erros = {}, {}
+    for f in CustomDocField.objects.filter(doc_type__key=doc_type).order_by('order', 'id'):
+        if f.key in COLUNAS_DO_DOCUMENTO:
+            continue
+        v = dados.get(f.key)
+        if v in (None, ''):
+            continue
+        v = str(v)
+        if f.field_type == 'text':
+            # A mesma regra de formato das colunas (core/formatoDoCampo.py): o
+            # teto corta, o desenho recusa.
+            v = aplicar_formato(v, **formato_do_campo(f))
+            teto = f.max_length or tamanho_do_padrao(f.pattern)
+            if teto and len(v) > teto:
+                v = v[:teto]
+            if not serve_no_padrao(v, f.pattern):
+                erros[f.key] = [f'"{f.label}" não está no formato esperado.']
+        saida[f.key] = v
+    if erros:
+        raise serializers.ValidationError(erros)
+    return saida

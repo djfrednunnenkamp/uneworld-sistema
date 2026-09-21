@@ -1,7 +1,7 @@
 import os
 import re
 import secrets
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from django.http import FileResponse, Http404
 import datetime
 
@@ -21,7 +21,7 @@ from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
 from .models import Passenger, PassengerDocument, DocumentRequest, DocumentUploadStaging
 from .serializers import (PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer,
-                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo,
+                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo, extras_do_tipo,
                           tem_verso)
 from core.search import AccentInsensitiveSearchFilter
 from core.csv_import import ImportError_
@@ -69,6 +69,12 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
     search_fields = ['full_name', 'email', 'cpf', 'city']
+    # Ninguém digita "069.309.480-04" — digita "069309". A coluna guarda com
+    # pontuação, então o `icontains` não achava o CPF certo e a tela respondia
+    # "nenhum resultado" para a pessoa que estava ali. (A página de Passageiros
+    # acha porque filtra no navegador, ignorando pontuação — era mais uma razão
+    # para "acho na lista e o seletor não acha".)
+    search_number_fields = ['cpf', 'phone1', 'mobile']
     ordering_fields = ['full_name', 'created_at', 'city']
     MERGE_LABEL = 'Passageiro'
     MERGE_UNIQUE_FIELDS = ['email']
@@ -127,7 +133,19 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         if self.action == 'list':
             if self.request.query_params.get('status') == 'rascunho':
                 qs = qs.filter(status='rascunho')
-            else:
+            elif not self.request.query_params.get('search'):
+                # …MAS QUEM PROCURA UM NOME QUER ACHAR A PESSOA.
+                #
+                # O rascunho nasce do salvamento automático de um cadastro novo, e
+                # ele pode nascer sem nome nenhum. Quem põe alguém na lista e
+                # depois vai lá preencher o nome tinha o pior dos mundos: a pessoa
+                # aparecia na aba "Rascunhos" da página de Passageiros e sumia de
+                # TODA busca — inclusive do seletor que a colocaria na viagem. Daí
+                # "eu acho na lista de passageiros e o seletor não acha".
+                #
+                # Sem termo de busca (a listagem da página), rascunho continua de
+                # fora: ele é cadastro pela metade e polui a tela de trabalho. Com
+                # termo, ele entra — e só o SEU, que a linha acima já garante.
                 qs = qs.exclude(status='rascunho')
         return qs
 
@@ -157,6 +175,10 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             return [RequirePermission('passengers_export')(), RequirePermission('passengers_view_full')()]
         if self.action in ('guides', 'guide_trips'):
             return [RequirePermission('guides_view')()]
+        # As viagens do passageiro são dado das LISTAS — quem as vê é quem pode
+        # ver lista de passageiros.
+        if self.action == 'trips':
+            return [RequirePermission('lists_view')()]
         if self.action in ('list', 'retrieve', 'agencies'):
             # Quem faz contratos também precisa LER/buscar passageiros (seletor de
             # hóspedes do contrato). Sem passengers_view_full os campos sensíveis
@@ -267,6 +289,100 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         resp['Content-Disposition'] = 'attachment; filename="modelo_passageiros.csv"'
         resp.content = '\ufeff'.encode('utf-8') + conteudo.encode('utf-8')
         return resp
+
+    @action(detail=True, methods=['get'], url_path='trips')
+    def trips(self, request, pk=None):
+        """TODAS as viagens deste passageiro — as que já fez, a que está
+        fazendo e as que ainda vai fazer.
+
+        A pergunta que isto responde é a do balcão: "quantas vezes essa pessoa
+        já viajou com a gente?". A resposta existia espalhada em 68 listas de
+        passageiros, e para montá-la alguém abria lista por lista procurando o
+        nome. Aqui ela sai de uma vez, pela inscrição (`ListEnrollment`), que é
+        onde o passageiro encontra a viagem.
+
+        Vem TUDO (sem paginar, sem filtrar por data): uma pessoa faz dezenas de
+        viagens numa vida, não milhares, e com a lista inteira na mão a tela
+        filtra e recalcula os números na hora, sem uma ida ao servidor por
+        clique. Os filtros são todos do front; o servidor entrega o material.
+
+        Cancelada aparece — com a situação na linha. Quem está conferindo
+        histórico precisa justamente saber que houve uma viagem desmarcada; o
+        resumo é que não a conta como viagem feita.
+        """
+        from collections import defaultdict
+        from django.utils import timezone
+        from trips.models import ListEnrollment
+        from trips.services import situacao_da_viagem
+        from users_api.permissions import agency_scope_ids
+
+        p = self.get_object()
+        hoje = timezone.localdate()
+
+        enr = (ListEnrollment.objects
+               .filter(passenger_id=p.id, passenger_list__is_deleted=False)
+               .select_related('passenger_list', 'passenger_list__departure_city',
+                               'passenger_list__departure_country', 'agency')
+               .prefetch_related('passenger_list__roteiros',
+                                 'passenger_list__roteiros__countries',
+                                 'passenger_list__roteiros__cities',
+                                 'crew_roles'))
+        # A viagem de OUTRA agência não é desta agência: o passageiro pode ser
+        # o mesmo, o histórico não. (A ficha já é limitada pelo escopo; esta é a
+        # segunda camada, a das linhas.)
+        escopo = agency_scope_ids(request.user)
+        if escopo is not None:
+            enr = enr.filter(agency_id__in=escopo)
+
+        por_ano = defaultdict(int)
+        viagens = []
+        for e in enr:
+            lista = e.passenger_list
+            inicio, fim = lista.start_date, lista.end_date
+            situacao = situacao_da_viagem(inicio, fim, hoje)
+            roteiro = lista.roteiros.first()   # M2M, mas 1:1 na prática
+            cancelada = e.enrollment_status == 'cancelado'
+            ano = inicio.year if inicio else None
+            if ano and not cancelada:
+                por_ano[ano] += 1
+            viagens.append({
+                'id': e.id,
+                'list_id': lista.id,
+                'name': (roteiro.name if roteiro else None) or lista.name or f'Lista #{lista.id}',
+                'itinerary_id': roteiro.id if roteiro else None,
+                'start_date': inicio.isoformat() if inicio else None,
+                'end_date': fim.isoformat() if fim else None,
+                'status': situacao,
+                'year': ano,
+                # Quantos dias durou/dura — a pergunta seguinte de quem olha o histórico.
+                'nights': (fim - inicio).days if (inicio and fim and fim >= inicio) else None,
+                'category': lista.category or '',
+                'list_type': lista.list_type or '',
+                'countries': [c.name for c in roteiro.countries.all()][:6] if roteiro else [],
+                'cities': [c.name for c in roteiro.cities.all()][:6] if roteiro else [],
+                'departure_city': getattr(lista.departure_city, 'name', '') or '',
+                'enrollment_status': e.enrollment_status or '',
+                'accommodation': e.accommodation or '',
+                'seat': e.seat or '',
+                'agency_id': e.agency_id,
+                'agency_name': getattr(e.agency, 'name', '') or '',
+                'crew_roles': [r.name for r in e.crew_roles.all()],
+                'origin': e.origin or '',
+                'enrolled_at': e.enrolled_at.isoformat() if e.enrolled_at else None,
+            })
+
+        viagens.sort(key=lambda v: (v['start_date'] or '0000'), reverse=True)
+        feitas = [v for v in viagens if v['enrollment_status'] != 'cancelado']
+        return Response({
+            'passenger_id': p.id,
+            'today': hoje.isoformat(),
+            'year': hoje.year,
+            # O resumo conta o que VALE como viagem: cancelada não é viagem feita.
+            'total': len(feitas),
+            'this_year': por_ano.get(hoje.year, 0),
+            'by_year': {str(a): q for a, q in sorted(por_ano.items())},
+            'trips': viagens,
+        })
 
     @action(detail=True, methods=['get'], url_path='guide-trips')
     def guide_trips(self, request, pk=None):
@@ -543,9 +659,38 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             docs = passenger.documents.all()
             return Response(PassengerDocumentSerializer(docs, many=True, context={'request': request}).data)
 
+        # MANDOU DE NOVO O MESMO ENVIO? Devolve o que já foi guardado.
+        #
+        # Upload é a requisição que mais falha depois de dar certo: os bytes
+        # sobem, o servidor grava, e a resposta se perde no caminho (rede caiu,
+        # proxy desistiu de esperar, aba fechada). Quem está do outro lado vê
+        # "não foi enviado" e manda de novo — criando a segunda cópia do mesmo
+        # RG. Com o carimbo da tentativa, repetir é seguro: o segundo POST
+        # encontra o primeiro e devolve ELE, sem gravar nada nem gastar o
+        # processamento da imagem outra vez.
+        carimbo = (request.data.get('upload_uid') or '').strip()[:64]
+        if carimbo:
+            ja = PassengerDocument.objects.filter(upload_uid=carimbo).first()
+            if ja is not None:
+                if ja.passenger_id != passenger.id:
+                    return Response({'error': 'Carimbo de envio já usado em outro passageiro.'}, status=409)
+                # 200 (e não 201): não foi criado agora — já existia.
+                return Response(PassengerDocumentSerializer(ja, context={'request': request}).data,
+                                status=status.HTTP_200_OK)
+
         serializer = PassengerDocumentSerializer(data=request.data, context={'request': request})
         if serializer.is_valid():
-            serializer.save(passenger=passenger)
+            try:
+                serializer.save(passenger=passenger, upload_uid=carimbo or None)
+            except IntegrityError:
+                # Duas tentativas do mesmo envio chegaram juntas (a repetição
+                # partiu antes de a primeira terminar). Quem perdeu a corrida
+                # devolve o que a outra gravou — o resultado é o mesmo.
+                ja = PassengerDocument.objects.filter(upload_uid=carimbo).first() if carimbo else None
+                if ja is None:
+                    raise
+                return Response(PassengerDocumentSerializer(ja, context={'request': request}).data,
+                                status=status.HTTP_200_OK)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1275,6 +1420,11 @@ def doc_request_submit(request, token):
         v = request.data.get(k)
         if v not in (None, ''):
             dados[k] = v
+    # O QUE A CASA ACRESCENTOU NO TIPO ("Nome do passageiro", "Nome da mãe"):
+    # não tem coluna, vai para `extra_fields`. Mesma função que a tela da
+    # agência usa — o que o cliente digita e o que a equipe digita têm de ser
+    # guardados do mesmo jeito.
+    dados['extra_fields'] = extras_do_tipo(tipo, request.data)
     ser = PassengerDocumentSerializer(data=dados, context={'request': request})
     if not ser.is_valid():
         return Response(ser.errors, status=400)

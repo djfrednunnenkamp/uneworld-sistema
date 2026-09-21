@@ -388,6 +388,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
         from trips.models import ListEnrollment
         from config_api.models import ReservationSettings
         from itineraries.capacity import seats_published
+        from itineraries.publicado import campo
         # As contagens do hub não podem incluir o que já venceu.
         self.expirar_vencidas()
         rsettings = ReservationSettings.get()
@@ -430,9 +431,12 @@ class ReservationViewSet(viewsets.ModelViewSet):
         vivos = set()
         for itin in itins:
             row = rows[itin.id]
-            row['itinerary_name'] = itin.name
-            row['start_date'] = itin.start_date
-            row['end_date'] = itin.end_date
+            # Nome e datas do PUBLICADO, como a capacidade logo abaixo: a mesma
+            # linha do hub misturava as duas versões do roteiro — o título com a
+            # edição em curso, os assentos com o que estava no ar.
+            row['itinerary_name'] = campo(itin, 'name')
+            row['start_date'] = campo(itin, 'start_date')
+            row['end_date'] = campo(itin, 'end_date')
             row['cover'] = self._cover_url(itin, request)
             # Capacidade/percentuais de reserva vêm da FOTO PUBLICADA (published_data),
             # não do vivo — alterações só valem no hub após republicar. O snapshot

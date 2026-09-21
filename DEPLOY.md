@@ -338,6 +338,38 @@ pedido de conversão saía com o padrão do Python. O sintoma era invisível —
 código engole a exceção e devolve "sem miniatura". Corrigido em 10/09/2026: as
 chamadas ao DS se identificam como `UneWorld-Intranet/1.0`.
 
+## Mapas do roteiro — nenhuma chave, nenhuma variável
+
+**Não há nada a configurar no `.env` para o mapa funcionar.** Os quatro serviços
+que ele usa são abertos e não pedem cadastro, conta nem token:
+
+| Serviço | Para quê | Host |
+|---|---|---|
+| **OpenFreeMap** | estilos Claro, Liberty e Escuro — serve o estilo, os tiles vetoriais, os sprites e as fontes, tudo de um host só | `tiles.openfreemap.org` |
+| **ArcGIS World Imagery** (Esri) | o **satélite**, que é o estilo PADRÃO do sistema, e a camada de rótulos | `server.arcgisonline.com` |
+| **OpenStreetMap** | o estilo de ruas em raster | `tile.openstreetmap.org` |
+| **Nominatim** | procurar um lugar pelo nome e o endereço de uma coordenada | `nominatim.openstreetmap.org` |
+
+**O que o deploy precisa ter (e já tem):** os quatro hosts liberados na
+`Content-Security-Policy` do nginx do front (`img-src` e `connect-src`, em
+`Uni_Front/nginx.conf`). Se o mapa abrir **cinza, sem nenhum erro visível**, é
+quase sempre CSP: confira se o proxy da frente (Nginx Proxy Manager, Cloudflare)
+não está injetando uma CSP **própria** por cima — a do nginx da imagem já está
+correta, mas uma segunda, mais restritiva, ganha.
+
+**Sobre o uso sem chave:** funciona e é legítimo, mas os três provedores de tile
+são serviços de comunidade ou públicos, com política de uso justo — quem abusa é
+bloqueado, sem aviso. Para o volume de uma operadora isso não é problema. Se um
+dia o mapa ficar lento ou parar só em produção (e a CSP estiver certa), o
+caminho é contratar tiles com chave (MapTiler, Mapbox) ou servir os próprios —
+`Uni_Front/src/utils/mapTiles.js` concentra os endereços num lugar só.
+
+> **`MAXMIND_ACCOUNT_ID` / `MAXMIND_LICENSE_KEY` não são do mapa.** Elas servem
+> só para o comando `update_geoip`, que baixa a base GeoLite2 usada para mostrar
+> a cidade aproximada de um login no Log do Sistema. São **opcionais**: sem a
+> base, `locate_ip` devolve vazio e o resto segue igual — nada quebra, o login só
+> não mostra de onde veio.
+
 ## Vídeos da Galeria (FFmpeg)
 
 Todo vídeo enviado à Galeria gera **duas versões** para tocar em qualquer navegador,

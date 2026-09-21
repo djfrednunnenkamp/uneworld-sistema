@@ -98,6 +98,24 @@ def validate_document_file(file, allowed_exts=None, allow_images=True, *,
 
     # Camada 2 (imagem) — pipeline central: decodifica, normaliza, limpa e
     # converte para WebP. Devolve um arquivo NOVO (nunca os bytes originais).
+    #
+    # …a não ser que este arquivo TENHA SAÍDO desse mesmo pipeline agora há
+    # pouco. É o caso do documento com verso: `juntar_faces` decodifica as duas
+    # faces, normaliza, empilha e já entrega um WebP limpo — e então isto aqui
+    # decodificava esse WebP para re-encodá-lo igual. Dois encodes por
+    # documento, cada um segundos de CPU, e o segundo sem acrescentar NADA: a
+    # sanitização (EXIF, GPS, ICC, payload escondido) já aconteceu quando as
+    # faces foram lidas, e reprocessar a nossa própria saída só a degrada mais
+    # uma geração. Era metade do tempo de cada upload de RG — o tempo que
+    # fazia o proxy desistir antes da resposta, numa rajada de documentos.
+    if getattr(file, 'ja_passou_pelo_pipeline', False):
+        if file.size > imgsvc.MAX_UPLOAD_BYTES:
+            raise ValidationError(
+                f'Imagem muito grande ({file.size // 1024 // 1024} MB). '
+                f'Máximo: {imgsvc.MAX_UPLOAD_BYTES // 1024 // 1024} MB.'
+            )
+        file.seek(0)
+        return file
     processed = imgsvc.process_image(file, preset=preset, flatten_bg=flatten_bg)
     return _as_uploaded(processed, file)
 

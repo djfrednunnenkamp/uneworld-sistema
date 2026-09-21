@@ -24,7 +24,7 @@ from .models import (Itinerary, ItineraryImage, ItineraryFieldTemplate, Itinerar
                      ItineraryTerrestreDeparture, ItineraryTerrestreLeg, ItineraryDocument, ItineraryDocumentFolder,
                      ItineraryPricingConfig, ItineraryCostItem, ItineraryCurrencyRate,
                      ItineraryInventoryBlock, ItineraryCostPayment, ItineraryMapPoint)
-from .serializers import (ItinerarySerializer, ItineraryListSerializer,
+from .serializers import (ItinerarySerializer, ItineraryListSerializer, ItineraryPickerSerializer,
                           ItineraryImageSerializer, ItineraryPromotionSerializer, ItineraryMapPointSerializer, ItineraryFieldTemplateSerializer,
                           ItineraryDepartureSerializer, ItineraryFlightSerializer,
                           ItineraryHotelSerializer, ItineraryBoatSerializer, ItineraryBusSerializer,
@@ -33,13 +33,33 @@ from .serializers import (ItinerarySerializer, ItineraryListSerializer,
                           ItineraryPricingConfigSerializer, ItineraryCostItemSerializer,
                           ItineraryCurrencyRateSerializer, ItineraryInventoryBlockSerializer,
                           ItineraryCostPaymentSerializer)
-from core.search import AccentInsensitiveSearchFilter
+from core.search import SeletorSearchFilter
 
 
 def _itinerary_cover_url(it, request):
     """URL absoluta da capa do roteiro (imagem kind='cover' ou 1ª da galeria). NUNCA
-    um vídeo — sem imagem real retorna None (o front mostra o placeholder)."""
+    um vídeo — sem imagem real retorna None (o front mostra o placeholder).
+
+    QUAL imagem é a capa vem do PUBLICADO (trocar a capa sem publicar não troca
+    a capa na lâmina nem na vitrine); o ENDEREÇO dela vem do arquivo de hoje. A
+    foto guarda a URL absoluta de quando se publicou, com o host daquele dia —
+    servir aquilo quebraria a imagem no dia em que o domínio mudasse. É o mesmo
+    princípio dos nomes de lugar: da foto vem o id, do banco vem o resto.
+    """
+    from .publicado import valor as _pub_valor
     imgs = list(it.images.all())
+    publicadas = _pub_valor(it, 'images', vivo=None)
+    if isinstance(publicadas, list):
+        por_id = {i.id: i for i in imgs}
+        fotos = [m for m in publicadas if isinstance(m, dict) and not m.get('is_video')]
+        em_ordem = sorted(fotos, key=lambda m: (m.get('order') or 0, m.get('id') or 0))
+        alvo = next((m for m in em_ordem if m.get('kind') == 'cover'), None) \
+            or next((m for m in em_ordem if not m.get('day')), None)
+        escolhida = por_id.get(alvo.get('id')) if alvo else None
+        # Publicada e depois apagada da galeria: não há arquivo para servir, e a
+        # capa de hoje é melhor que um espaço vazio.
+        if escolhida and escolhida.image:
+            return request.build_absolute_uri(escolhida.image.url) if request else escolhida.image.url
     cover = next((i for i in imgs if i.kind == 'cover' and not i.is_video), None) \
         or next((i for i in imgs if i.day_id is None and not i.is_video), None)
     if not cover or not cover.image:
@@ -973,21 +993,39 @@ def compute_site_order(pool=None):
     order_by = getattr(ss, 'site_order_by', 'start_date') or 'start_date'
     items = list(pool if pool is not None
                  else Itinerary.objects.filter(is_published=True, is_deleted=False))
+    # ORDENA PELO QUE O CARD MOSTRA. O card da vitrine é feito do publicado
+    # (`pub_name`/`pub_start_date`), mas a ORDEM saía dos campos vivos: um
+    # roteiro com a data em estudo aparecia entre os de março exibindo "10 de
+    # maio" no próprio card — a lista dizia uma coisa e cada cartão dizia outra.
+    # Mesma conta para o corte do que já aconteceu.
+    from datetime import date as _date
+    from .publicado import campo as _pub
+
+    def _data(r, nome):
+        v = _pub(r, nome)
+        if isinstance(v, _date) or v is None:
+            return v
+        try:
+            return _date.fromisoformat(str(v)[:10])   # na foto a data é texto ISO
+        except ValueError:
+            return None
+
     # Só roteiros AINDA POR ACONTECER: os em andamento (já começaram) ou concluídos
     # saem da vitrine — não são mais vendáveis no site. Sem data = mantém.
     from django.utils import timezone
     today = timezone.localdate()
-    items = [r for r in items if r.start_date is None or r.start_date > today]
+    inicio = {r.id: _data(r, 'start_date') for r in items}
+    items = [r for r in items if inicio[r.id] is None or inicio[r.id] > today]
     n = len(items)
 
     # 1) ordena pelo CAMPO escolhido (data de início / nome / cadastro).
     if order_by == 'name':
-        auto = sorted(items, key=lambda r: ((r.name or '').lower(), r.id), reverse=desc)
+        auto = sorted(items, key=lambda r: ((_pub(r, 'name') or '').lower(), r.id), reverse=desc)
     elif order_by == 'created_at':
         auto = sorted(items, key=lambda r: (r.created_at, r.id), reverse=desc)
     else:  # start_date — SEM data sempre por último, independente da direção
-        dated   = sorted([r for r in items if r.start_date], key=lambda r: (r.start_date, r.id), reverse=desc)
-        undated = sorted([r for r in items if not r.start_date], key=lambda r: r.id)
+        dated   = sorted([r for r in items if inicio[r.id]], key=lambda r: (inicio[r.id], r.id), reverse=desc)
+        undated = sorted([r for r in items if not inicio[r.id]], key=lambda r: r.id)
         auto = dated + undated
     # 2) próprios primeiro (sort ESTÁVEL preserva a ordem do campo dentro do grupo).
     if own_first:
@@ -1023,9 +1061,16 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         'promotions__images', 'promotions__hides_images',
     )
     pagination_class = StandardResultsPagination
-    filter_backends  = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
+    # SeletorSearchFilter: o mesmo filtro de sempre, aceitando `?q=` além de
+    # `?search=` — é assim que o seletor de roteiro busca no SERVIDOR.
+    filter_backends  = [SeletorSearchFilter, filters.OrderingFilter]
     search_fields    = ['name', 'slug']
     ordering_fields  = ['created_at', 'start_date', 'name']
+
+    def _para_seletor(self):
+        """`?para=seletor`: quem só vai desenhar o nome do roteiro numa lista."""
+        return (self.action == 'list'
+                and self.request.query_params.get('para') == 'seletor')
 
     def handle_exception(self, exc):
         # Loga o detalhe de validação (qual campo falhou) ao salvar — diagnóstico do 400.
@@ -1119,7 +1164,12 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         from django.db.models import Q
         from users_api.permissions import agency_scope_ids
         qs = super().get_queryset()   # aplica o filtro is_deleted do mixin
-        if self.action == 'list':
+        if self._para_seletor():
+            # O seletor lê três colunas: sem os prefetches da listagem (capa,
+            # países, continentes, agências compartilhadas) e sem os textos
+            # ricos, que são dezenas de KB por roteiro.
+            qs = qs.prefetch_related(None).defer(*self._LIST_DEFER)
+        elif self.action == 'list':
             qs = self._slim_list_queryset(qs)
         u = self.request.user
         # Usuário de agência: só enxerga roteiros PÚBLICOS (visibility='public', que
@@ -1167,13 +1217,30 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 it.payment_plans = plans
                 it.payment_plan = plans[0]   # compat.: contrato ainda lê um só
                 it.save(update_fields=['payment_plans', 'payment_plan'])
-        # E com as TAXAS PADRÃO das Configurações que servem a esta modalidade e
-        # origem (taxa de serviço, de emissão, seguro…): custos que todo roteiro
-        # tem e que eram redigitados um por um na aba Valores — quem esquecia,
-        # vendia sem eles. Cada taxa vira um custo comum, editável ou removível
-        # só neste roteiro. Ver core/taxasPadrao.py.
-        from core.taxasPadrao import aplicar_taxas_padrao
-        aplicar_taxas_padrao(it)
+        # E com o ESQUELETO DE VALORES: a aba Valores já montada — os custos
+        # que esta casa sempre tem, descritos e esperando a cotação, mais a
+        # configuração do cálculo e a moeda. Quem criou o roteiro pode ter
+        # escolhido um no dropdown (`pricing_skeleton`); sem escolha, o sistema
+        # usa o que serve a esta categoria/modalidade/origem. Tudo COPIADO:
+        # mexer no esqueleto depois não reescreve roteiro nenhum.
+        # Ver core/esqueletoDeValores.py.
+        from core.esqueletoDeValores import aplicar_esqueleto
+        SEM_PEDIDO = object()
+        pedido = self.request.data.get('pricing_skeleton', SEM_PEDIDO)
+        if pedido is SEM_PEDIDO:
+            # Quem NÃO fala de esqueleto (uma integração, um roteiro criado fora
+            # da tela) continua ganhando o que serve à categoria/modalidade/
+            # origem — é o comportamento que sempre valeu.
+            aplicar_esqueleto(it)
+        elif pedido:
+            from config_api.models import ConfigPricingSkeleton
+            escolhido = ConfigPricingSkeleton.objects.filter(pk=pedido).first()
+            # Pediu um que não existe mais (apagado entre abrir a tela e criar):
+            # o roteiro nasce SEM esqueleto. Cair no automático montaria a aba
+            # Valores com números de um esqueleto que ninguém escolheu.
+            if escolhido is not None:
+                aplicar_esqueleto(it, escolhido)
+        # Pedido VAZIO é o × do dropdown: nenhum esqueleto, de propósito.
         # Roteiro NOVO já nasce com as cláusulas PADRÃO (is_default) das Configurações
         # marcadas — o usuário pode desmarcar por roteiro (e o contrato feito com ele
         # herda essas marcações). Só na criação em branco (não duplicação).
@@ -1355,9 +1422,9 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # padrão que servem a ela — senão duplicar daria um roteiro com a aba
         # Valores vazia, o contrário do que criar um roteiro faz. Se um dia a
         # duplicação passar a copiar custos, a função não faz nada (ver
-        # core/taxasPadrao.py).
-        from core.taxasPadrao import aplicar_taxas_padrao
-        aplicar_taxas_padrao(copy)
+        # core/esqueletoDeValores.py).
+        from core.esqueletoDeValores import aplicar_esqueleto
+        aplicar_esqueleto(copy)
 
         return Response({'id': copy.id, 'name': copy.name, 'status': copy.status,
                          'is_published': copy.is_published}, status=status.HTTP_201_CREATED)
@@ -1390,6 +1457,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return resp
 
     def get_serializer_class(self):
+        if self._para_seletor():
+            return ItineraryPickerSerializer
         return ItineraryListSerializer if self.action == 'list' else ItinerarySerializer
 
     def get_permissions(self):
@@ -1552,6 +1621,14 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         obj.published_at = timezone.now()
         obj._skip_audit_signal = True   # eu logo 'publish'; evita 'update' duplicado
         obj.save(update_fields=['published_data', 'is_published', 'visibility', 'has_unpublished_changes', 'published_at'])
+        # PUBLICAR É O QUE LEVA O ROTEIRO PARA FORA DELE. A lista de passageiros
+        # espelha nome, datas, categoria, tipo, aeroportos de embarque e mapa de
+        # ônibus — tudo da foto (trips/services.py). Antes ela era sincronizada a
+        # cada save do roteiro e a cada saída de voo criada, então uma edição
+        # "para ver como fica" aparecia na lista no mesmo segundo; agora a
+        # sincronização só tem efeito aqui, que é quando a versão muda.
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(obj)
         _audit(request, 'publish', obj)
         return Response(ItinerarySerializer(obj, context=self.get_serializer_context()).data)
 
@@ -1563,6 +1640,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         obj.visibility = 'agencies' if obj.shared_agencies.exists() else 'unlisted'
         obj._skip_audit_signal = True   # eu logo 'unpublish'; evita 'update' duplicado
         obj.save(update_fields=['is_published', 'visibility'])
+        # Tirado do ar, não há versão publicada a respeitar: a lista volta a
+        # espelhar o roteiro vivo (mesma regra de `itineraries/publicado.py`).
+        from trips.services import sync_passenger_list_for_itinerary
+        sync_passenger_list_for_itinerary(obj)
         _audit(request, 'unpublish', obj)
         return Response(ItinerarySerializer(obj, context=self.get_serializer_context()).data)
 

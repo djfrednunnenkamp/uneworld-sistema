@@ -21,7 +21,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigAccommodation, ConfigShipCabin, Airport, Airline,
                      BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
-                     ConfigItineraryFee,
+                     ConfigPricingSkeleton, ConfigPricingSkeletonItem,
                      ConfigItineraryCategory, ConfigContinent,
                      ConfigMaritimeCompany, ConfigCurrency, ConfigCostCategory, ConfigBank, ConfigBankAccountType,
                      AIPrompt,
@@ -29,12 +29,14 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigInclusion, ConfigSpecialDate, ConfigBoatSector,
                      ConfigHotel, ConfigHotelCategory, ConfigHotelMedia, ConfigBoat, ConfigBoatMedia,
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ConfigTeam,
-                     ReservationSettings, PaymentSettings, PricingSettings, AIConnector,
+                     ReservationSettings, PaymentSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
 )
 from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
 from users_api.permissions import IsSuperUser, RequirePermission
 from core.soft_delete import SoftDeleteViewSetMixin
+# Busca de catálogo sem acento e com várias palavras (ver core/search.py).
+from core.search import busca_de_catalogo
 from dashboard.jobs import run_job
 
 
@@ -778,11 +780,22 @@ class ItineraryCategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'name']
 
 
-class ItineraryCategoryViewSet(viewsets.ModelViewSet):
+class ItineraryCategoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """DUAS opções, e só: Internacional e Nacional (migração 0163).
+
+    Era cadastro livre, e virou o que todo cadastro livre vira — "Lucho",
+    "luchofffff", nomes de teste ao lado dos dois valores que a operação usa. A
+    categoria responde uma pergunta de duas respostas (a viagem sai do país ou
+    não), então saiu de Configurações e a lista aqui é só de LEITURA: o
+    formulário do roteiro continua escolhendo entre as duas, e ninguém inventa
+    uma terceira por API depois que a tela sumiu.
+
+    Ler continua liberado para quem pode ver roteiro (é uma lista de duas
+    palavras); o que não existe mais é criar, editar e apagar.
+    """
     queryset = ConfigItineraryCategory.objects.all()
     serializer_class = ItineraryCategorySerializer
     pagination_class = None
-    get_permissions = _settings_perm('settings_itinerary_categories')
 
 
 # ── Listas do Roteiro: Companhias Marítimas, Moedas ──
@@ -1743,22 +1756,48 @@ class PaymentPlanViewSet(viewsets.ModelViewSet):
             _touch_unpublished(it)
 
 
-class ItineraryFeeSerializer(serializers.ModelSerializer):
+class PricingSkeletonItemSerializer(serializers.ModelSerializer):
     class Meta:
-        model = ConfigItineraryFee
-        fields = ['id', 'name', 'is_fee', 'category', 'supplier', 'cost_type', 'rateio_rule',
-                  'currency', 'unit_value', 'notes', 'is_active', 'order',
-                  'product_kinds', 'product_origins']
+        model = ConfigPricingSkeletonItem
+        fields = ['id', 'description', 'category', 'supplier', 'cost_type', 'currency',
+                  'unit_value', 'quantity', 'basis', 'occupancy', 'nights', 'rateio_rule',
+                  'is_fee', 'included_in_price', 'notes', 'is_active', 'order',
+                  'accommodation_type', 'accommodation_capacity', 'ship_cabin', 'flight_class',
+                  'optional_label', 'tax_kind', 'tax_value', 'tax_name', 'fee_capacities']
+
+    def validate_description(self, v):
+        """NADA é obrigatório numa linha de esqueleto — nem a descrição.
+
+        No roteiro o custo já existe e precisa dizer de quem é a conta; no
+        esqueleto ele é um LEMBRETE do que vai ser cotado, e quem escreve
+        muitas vezes ainda não sabe nem o nome do hotel. Exigir aqui seria
+        pedir a resposta antes da pergunta. A linha sem nada se descreve
+        sozinha na hora de aplicar (ver `core/esqueletoDeValores.custo_da_linha`).
+        """
+        return (v or '').strip()
+
+
+class PricingSkeletonSerializer(serializers.ModelSerializer):
+    items = PricingSkeletonItemSerializer(many=True, required=False)
+
+    class Meta:
+        model = ConfigPricingSkeleton
+        fields = ['id', 'name', 'categories', 'trip_types', 'product_kinds', 'product_origins',
+                  'base_currency', 'base_pax', 'free_pax', 'free_mode',
+                  'margin_mode', 'margin_percent', 'final_fee_percent',
+                  'reserva_online_percent', 'pagamento_imediato_percent',
+                  'reserva_operadora_percent', 'reservation_deadline_hours',
+                  'notes', 'is_active', 'order', 'items']
 
     def validate_name(self, v):
         nome = (v or '').strip()
         if not nome:
-            raise serializers.ValidationError('Dê um nome à taxa.')
+            raise serializers.ValidationError('Dê um nome ao esqueleto.')
         return nome
 
-    """A classificação é a MESMA do modelo de pagamento — mesmos valores, mesma
-    recusa a um valor que o roteiro não conhece (guardado, ele viraria um filtro
-    que nunca casa e a taxa sumiria dos roteiros sem explicação)."""
+    """Os três eixos recusam o que o roteiro não conhece: guardado, um valor
+    inventado viraria um filtro que nunca casa, e o esqueleto sumiria da lista
+    sem explicação nenhuma."""
     def validate_product_kinds(self, v):
         from itineraries.models import Itinerary
         return PaymentPlanSerializer._classificacao(
@@ -1769,22 +1808,90 @@ class ItineraryFeeSerializer(serializers.ModelSerializer):
         return PaymentPlanSerializer._classificacao(
             self, v, [c[0] for c in Itinerary.PRODUCT_ORIGIN_CHOICES], 'Origem')
 
+    def validate_trip_types(self, v):
+        from itineraries.models import Itinerary
+        return PaymentPlanSerializer._classificacao(
+            self, v, [c[0] for c in Itinerary.TYPE_CHOICES], 'Tipo')
 
-class ItineraryFeeViewSet(viewsets.ModelViewSet):
-    """Taxas padrão do roteiro — ver core/taxasPadrao.py.
+    def validate_categories(self, v):
+        nomes = list(ConfigItineraryCategory.objects.values_list('name', flat=True))
+        return PaymentPlanSerializer._classificacao(self, v, nomes, 'Categoria')
 
-    Sem vínculo vivo de propósito (o modelo de pagamento tem): o custo de um
+    # As linhas viajam DENTRO do esqueleto: elas não existem sozinhas, e um
+    # endpoint separado faria a tela salvar em dois passos que podem falhar pela
+    # metade — esqueleto gravado, custos não.
+    def _gravar_itens(self, esqueleto, itens):
+        esqueleto.items.all().delete()
+        ConfigPricingSkeletonItem.objects.bulk_create([
+            ConfigPricingSkeletonItem(skeleton=esqueleto, **{**linha, 'order': linha.get('order', i)})
+            for i, linha in enumerate(itens)])
+
+    def create(self, validated):
+        itens = validated.pop('items', None)
+        esqueleto = super().create(validated)
+        if itens is not None:
+            self._gravar_itens(esqueleto, itens)
+        return esqueleto
+
+    def update(self, instance, validated):
+        itens = validated.pop('items', None)
+        esqueleto = super().update(instance, validated)
+        if itens is not None:
+            self._gravar_itens(esqueleto, itens)
+        return esqueleto
+
+
+class PricingSkeletonViewSet(viewsets.ModelViewSet):
+    """Esqueletos de valores — ver core/esqueletoDeValores.py.
+
+    Sem vínculo vivo, como todo cadastro que alimenta roteiro: o custo de um
     roteiro é o que foi cotado para aquela viagem, e mexer no preço de um
     roteiro já vendido por causa de um acerto de cadastro seria o contrário do
-    que se espera. Aqui a taxa vale para os roteiros criados DAQUI PARA A FRENTE.
+    que se espera. O esqueleto vale para os roteiros criados DAQUI PARA A FRENTE.
     """
-    queryset = ConfigItineraryFee.objects.all()
-    serializer_class = ItineraryFeeSerializer
+    queryset = ConfigPricingSkeleton.objects.prefetch_related('items').all()
+    serializer_class = PricingSkeletonSerializer
     pagination_class = None
     # Mesma área das Categorias de custo: é a parte de Configurações que trata
     # do custo do roteiro, e quem cuida de uma cuida da outra.
     get_permissions = _settings_perm('settings_cost_categories')
 
+    @action(detail=False, methods=['post'])
+    def reorder(self, request):
+        """A ORDEM DA LISTA É O DESEMPATE, e por isso ela se arrasta.
+
+        Quando dois esqueletos atendem o MESMO roteiro com a mesma
+        especificidade — dois jeitos de montar um "Internacional · bloqueios ·
+        UneWorld" —, a escolha automática pega o PRIMEIRO da lista
+        (`core/esqueletoDeValores.py`). Sem poder mexer na ordem, esse desempate
+        seria a ordem alfabética: o esqueleto preferido dependeria do nome que
+        alguém deu a ele.
+        """
+        from audit.tracking import log_event
+        ids = request.data.get('ids', [])
+        for i, eid in enumerate(ids):
+            ConfigPricingSkeleton.objects.filter(id=eid).update(order=i)
+        if ids:
+            log_event('update', model_name='ConfigPricingSkeleton', model_label='Esqueleto de valores',
+                      object_id=ids[0], object_repr='Esqueletos de valores',
+                      changes={'Ordem': {'antes': '—', 'depois': 'reordenada'}})
+        return Response({'ok': True})
+
+    @action(detail=True, methods=['post'])
+    def duplicar(self, request, pk=None):
+        """Uma cópia para mexer sem desmontar a que já funciona."""
+        original = self.get_object()
+        itens = list(original.items.all())
+        original.pk = None
+        original.name = f'{original.name} (cópia)'
+        original.save()
+        ConfigPricingSkeletonItem.objects.bulk_create([
+            ConfigPricingSkeletonItem(
+                skeleton=original,
+                **{c.name: getattr(i, c.name) for c in ConfigPricingSkeletonItem._meta.fields
+                   if c.name not in ('id', 'skeleton')})
+            for i in itens])
+        return Response(self.get_serializer(original).data, status=201)
 
 class ExchangeRateSerializer(serializers.ModelSerializer):
     base_rate = serializers.DecimalField(max_digits=12, decimal_places=4, required=False, allow_null=True)
@@ -2517,10 +2624,17 @@ class AccommodationViewSet(_ScopedTypeMixin, viewsets.ModelViewSet):
 
 class ShipCabinSerializer(serializers.ModelSerializer):
     name = serializers.CharField(max_length=200)   # sem UniqueValidator herdado
+    # DE ONDE a cabine veio, só para LER: a que nasceu de um setor do veículo
+    # volta com "Trazer as cabines"; a que alguém pôs à mão, não — e a tela do
+    # roteiro precisa dizer isso antes de deixar excluir. Escrever quem é o
+    # setor de origem continua sendo coisa da cópia, nunca do formulário.
+    source_sector = serializers.PrimaryKeyRelatedField(read_only=True)
+    source_sector_name = serializers.CharField(source='source_sector.boat.name', read_only=True, default=None)
 
     class Meta:
         model = ConfigShipCabin
-        fields = ['id', 'kind', 'category', 'name', 'capacity', 'is_couple', 'itinerary']
+        fields = ['id', 'kind', 'category', 'name', 'capacity', 'is_couple', 'itinerary',
+                  'source_sector', 'source_sector_name']
         validators = []   # unicidade por escopo (itinerary, category, name) — ver abaixo
 
     def validate(self, attrs):
@@ -2669,9 +2783,7 @@ class AirportViewSet(viewsets.ModelViewSet):
         qs = Airport.objects.all()
         q = self.request.query_params.get('q', '').strip()
         if q:
-            qs = qs.filter(
-                Q(name__icontains=q) | Q(iata_code__icontains=q) | Q(city__icontains=q)
-            )
+            qs = busca_de_catalogo(qs, q, ('name', 'iata_code', 'city'))
         if self.request.query_params.get('favorites') in ('1', 'true', 'True'):
             qs = qs.filter(is_favorite=True)
         return qs.order_by('-is_favorite', 'name')
@@ -2801,7 +2913,7 @@ class AirlineViewSet(viewsets.ModelViewSet):
         qs = Airline.objects.all()
         q = self.request.query_params.get('q', '').strip()
         if q:
-            qs = qs.filter(Q(name__icontains=q) | Q(iata_code__icontains=q))
+            qs = busca_de_catalogo(qs, q, ('name', 'iata_code'))
         if self.request.query_params.get('favorites') in ('1', 'true', 'True'):
             qs = qs.filter(is_favorite=True)
         return qs.order_by('-is_favorite', 'name')
@@ -3101,28 +3213,10 @@ def payment_settings(request):
 
 # ── Padrões do CÁLCULO dos roteiros (aba Valores) ──────────────────────────
 
-class PricingSettingsSerializer(serializers.ModelSerializer):
-    class Meta:
-        model  = PricingSettings
-        fields = ['base_pax', 'free_pax', 'free_mode', 'margin_mode', 'margin_percent',
-                  'final_fee_percent', 'min_pax', 'max_pax', 'min_margin_percent']
 
 
-@api_view(['GET', 'PATCH'])
-@permission_classes([IsAuthenticated])
-def pricing_settings(request):
-    """Os padrões com que um roteiro NOVO nasce na aba Valores. Todo mundo lê (a
-    tela do roteiro mostra o que está herdando); só a operadora muda."""
-    u = request.user
-    obj = PricingSettings.get()
-    if request.method == 'PATCH':
-        if not bool(u and (u.is_staff or u.is_superuser)):
-            return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
-        ser = PricingSettingsSerializer(obj, data=request.data, partial=True)
-        ser.is_valid(raise_exception=True)
-        ser.save()
-        return Response(ser.data)
-    return Response(PricingSettingsSerializer(obj).data)
+
+
 
 
 # ── Configurações de reserva (percentuais) ──────────────────────────────────

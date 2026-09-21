@@ -145,6 +145,19 @@ class Passenger(models.Model):
         if self.first_name or self.last_name:
             self.full_name = f"{self.first_name} {self.last_name}".strip()
         self.full_name = nome_de_passageiro(self.full_name)
+        # E SE ALGUÉM SALVAR SÓ O PRIMEIRO NOME?
+        #
+        # `update_fields` diz ao banco quais colunas gravar. Passando
+        # `['first_name']`, o recálculo acima acontece mas NÃO É GRAVADO: o
+        # `full_name` — o campo por onde toda busca procura — congela no valor
+        # antigo, e a pessoa some do seletor com o nome novo. Hoje nenhum ponto
+        # do sistema faz isso; basta um dia alguém fazer, e o sintoma seria
+        # exatamente "renomeei e agora não acho".
+        campos = kwargs.get('update_fields')
+        if campos is not None:
+            campos = set(campos)
+            if campos & {'first_name', 'last_name'}:
+                kwargs['update_fields'] = campos | {'full_name'}
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -179,6 +192,16 @@ class PassengerDocument(models.Model):
     issued_date   = models.DateField('Data de emissão', null=True, blank=True)
     expiry_date   = models.DateField('Validade', null=True, blank=True)
     issued_by     = models.CharField('Emissor / Órgão', max_length=200, blank=True)
+    # OS CAMPOS QUE A CASA CRIOU. O tipo de documento é configurável
+    # (Configurações › Tipos de documento): quem cadastra pode acrescentar
+    # "Nome do passageiro", "Nome da mãe", "Número da via". Para esses não há
+    # coluna — e não pode haver, porque eles nascem depois do banco. Ficam aqui,
+    # por chave: {'nome_do_passageiro': 'MARIA SOUZA'}. Sem isto, o campo novo
+    # aparecia no cadastro, era digitado pelo cliente e o sistema o descartava
+    # em silêncio na hora de gravar.
+    # `db_default`: servidor com código antigo ainda insere documentos sem saber
+    # desta coluna (ver a regra em docs/SYSTEM_DESIGN_GUIDE.md).
+    extra_fields  = models.JSONField('Campos personalizados', default=dict, blank=True, db_default={})
     notes         = models.TextField('Notas', blank=True)
     # ONDE A FRENTE TERMINA, quando o arquivo traz os dois lados empilhados.
     # É o que permite endireitar UM LADO só: a foto da frente sai deitada e a de
@@ -186,6 +209,36 @@ class PassengerDocument(models.Model):
     # Nulo = um lado só (ou documento guardado antes desta marca existir).
     divisao_y     = models.PositiveIntegerField('Fim da frente (px)', null=True, blank=True)
     uploaded_at   = models.DateTimeField('Enviado em', auto_now_add=True)
+
+    # ── A MARCA DA TENTATIVA, para repetir sem duplicar ──────────────────────
+    # Quando a resposta não volta, quem enviou não sabe se o documento foi
+    # guardado: a conexão caiu depois de os bytes subirem, o proxy desistiu de
+    # esperar, a aba foi fechada. Mandar de novo criava a SEGUNDA cópia; não
+    # mandar arriscava ficar sem nenhuma. Por isso quem envia carimba a
+    # tentativa com um número sorteado: chegando o mesmo carimbo de novo, o
+    # servidor devolve o documento que já gravou em vez de criar outro — e
+    # repetir passa a ser seguro, que é o que torna a subida confiável numa
+    # rede ruim.
+    #
+    # Nulo nos documentos guardados antes disto (e em quem não manda carimbo):
+    # vários nulos convivem com `unique`, um mesmo carimbo não.
+    upload_uid    = models.CharField('Carimbo do envio', max_length=64,
+                                     null=True, blank=True, default=None, unique=True)
+
+    #: O que a view `preview` sabe servir inline (ela confere os BYTES; aqui é
+    #: só quem vale a pena tentar).
+    PREVIA_SERVIVEL = ('image/', 'application/pdf')
+
+    @property
+    def preview_url(self):
+        """O endereço da prévia — foto e PDF. `None` no que o navegador não
+        desenha: prometer prévia de um .docx daria uma caixa quebrada na tela.
+
+        Vive aqui porque quem mostra o documento é mais de um lugar (a ficha do
+        passageiro e a lista de passageiros), e a regra tem de ser a mesma."""
+        if (self.mime_type or '').startswith(self.PREVIA_SERVIVEL):
+            return f'/api/passengers/documents/{self.id}/preview/'
+        return None
 
     # ── De onde veio, e se já foi conferido ──────────────────────────────────
     # O documento pode chegar por duas portas: a agência anexa (como sempre) ou

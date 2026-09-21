@@ -127,7 +127,8 @@ SCOPE_MODELS = {
     'agencies':    ['Agency', 'AgencyMember'],
     'users':       ['User', 'UserPermissions'],
     'contracts':   CONTRACT_MODELS,
-    'itineraries': ['Itinerary', 'ItineraryDocument', 'ItineraryImage', 'ItineraryDeparture',
+    'itineraries': ['Itinerary', 'ItineraryDocument', 'ItineraryImage', 'ItineraryPromotion',
+                    'ItineraryDeparture',
                     'ItineraryFlight', 'ItineraryHotel', 'ItineraryBoat',
                     'ItineraryTerrestreDeparture', 'ItineraryTerrestreLeg',
                     'ItineraryCostItem', 'ItineraryCostPayment', 'ItineraryInventoryBlock', 'ItineraryCurrencyRate',
@@ -144,6 +145,11 @@ SCOPE_MODELS = {
     'contacts':   ['ContactDepartment', 'ContactPerson'],
     # Treinamentos.
     'trainings':  ['Training'],
+    # Leads: o atendimento (situação, responsável, anotações). A chegada do
+    # lead em si é anônima — quem grava é o visitante, não um usuário.
+    'leads':      ['Lead'],
+    # Currículos: a triagem (situação, responsável, anotações).
+    'curriculos': ['Curriculo'],
 }
 
 

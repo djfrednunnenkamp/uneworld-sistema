@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from agencies.models import Agency
 from config_api.models import ConfigAccommodation, ConfigExchangeRate, ContractClause
+from itineraries.publicado import campo
 from passengers.models import Passenger
 from trips.models import PassengerList
 
@@ -27,9 +28,13 @@ def _default_exchange_rate(from_currency='USD', to_currency='BRL', payment_type=
 def avista_discount_source(itinerary=None):
     """Fonte efetiva do desconto à vista: o OVERRIDE do roteiro (se configurado —
     a_vista_discount_value não nulo) tem prioridade; senão o padrão do sistema
-    (Configurações → Opções de pagamento à vista, em SystemSettings). Retorna (mode, value)."""
-    if itinerary is not None and getattr(itinerary, 'a_vista_discount_value', None) is not None:
-        return (itinerary.a_vista_discount_mode or 'percent', Decimal(itinerary.a_vista_discount_value or 0))
+    (Configurações → Opções de pagamento à vista, em SystemSettings). Retorna (mode, value).
+
+    O override do roteiro é o PUBLICADO: desconto é dinheiro, e mexer no número
+    sem publicar mudaria o valor de um contrato em fechamento."""
+    valor_do_roteiro = campo(itinerary, 'a_vista_discount_value') if itinerary is not None else None
+    if valor_do_roteiro is not None:
+        return (campo(itinerary, 'a_vista_discount_mode') or 'percent', Decimal(valor_do_roteiro or 0))
     from config_api.models import SystemSettings
     ss = SystemSettings.get()
     return (ss.a_vista_discount_mode or 'percent', Decimal(ss.a_vista_discount_value or 0))
@@ -454,11 +459,19 @@ class ContractSerializer(serializers.ModelSerializer):
         return None
 
     def get_itinerary_data(self, obj):
+        """O roteiro COMO ELE FOI PUBLICADO — é o que o contrato vende.
+
+        O contrato já tirava os preços e as cláusulas da foto; nome, datas e
+        moeda vinham do roteiro vivo, então a mesma linha da tela misturava as
+        duas versões e um roteiro renomeado (ou com as datas ainda em estudo)
+        aparecia num contrato que fora assinado com as datas antigas.
+        """
         if not obj.itinerary_id:
             return None
         it = obj.itinerary
-        return {'id': it.id, 'name': it.name, 'start_date': it.start_date, 'end_date': it.end_date,
-                'base_currency': it.base_currency}
+        return {'id': it.id, 'name': campo(it, 'name'),
+                'start_date': campo(it, 'start_date'), 'end_date': campo(it, 'end_date'),
+                'base_currency': campo(it, 'base_currency')}
 
     def get_itinerary_departure_data(self, obj):
         """Rótulo da partida escolhida (aeroporto ou cidade) para exibir no contrato."""

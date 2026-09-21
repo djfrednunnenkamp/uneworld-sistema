@@ -9,13 +9,13 @@ from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from rest_framework.response import Response
 
 from core.pagination import StandardResultsPagination
-from core.search import AccentInsensitiveSearchFilter
+from core.search import SeletorSearchFilter
 from core.soft_delete import SoftDeleteViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
 from audit.tracking import log_event
 
 from .models import Fornecedor
-from .serializers import FornecedorSerializer, FornecedorListSerializer
+from .serializers import FornecedorSerializer, FornecedorListSerializer, FornecedorPickerSerializer
 from .importer import (
     parse_csv_bytes, analyze_rows, apply_rows, ImportError_,
     CANON_COLUMNS, CANON_LABELS,
@@ -32,12 +32,21 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     acento-insensível e ordenação por coluna."""
     queryset = Fornecedor.objects.all()
     pagination_class = StandardResultsPagination
-    filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
+    # SeletorSearchFilter: o mesmo filtro, aceitando `?q=` além de `?search=` —
+    # é assim que o seletor de fornecedor busca no SERVIDOR.
+    filter_backends = [SeletorSearchFilter, filters.OrderingFilter]
     search_fields = ['name', 'company_name', 'cpf', 'cnpj', 'airline_abbr', 'city']
     ordering_fields = ['name', 'status', 'category', 'city', 'country', 'created_at']
     ordering = ['name']
 
+    def _para_seletor(self):
+        """`?para=seletor`: quem só vai desenhar o nome do fornecedor numa lista."""
+        return (self.action == 'list'
+                and self.request.query_params.get('para') == 'seletor')
+
     def get_serializer_class(self):
+        if self._para_seletor():
+            return FornecedorPickerSerializer
         return FornecedorListSerializer if self.action == 'list' else FornecedorSerializer
 
     def get_permissions(self):

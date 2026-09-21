@@ -150,6 +150,10 @@ TRACKED_MODELS = {
     'ListTask':             'Tarefa da lista',
     'Itinerary':                'Roteiro',
     'ItineraryImage':           'Imagem do roteiro',
+    # Cadastro de negócio como os irmãos acima: tem nome, datas de início e fim
+    # e decide o que some da vitrine enquanto está no ar. Quem tirou a lâmina do
+    # ar — e quando — é exatamente o tipo de pergunta que o log responde.
+    'ItineraryPromotion':       'Promoção do roteiro',
     'ItineraryDeparture':       'Aeroporto de partida',
     'ItineraryFlight':          'Voo',
     'ItineraryHotel':           'Hotel do roteiro',
@@ -172,7 +176,8 @@ TRACKED_MODELS = {
     'VoucherTemplate':          'Template de voucher',
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
-    'ConfigItineraryFee':       'Taxa padrão do roteiro',
+    'ConfigPricingSkeleton':    'Esqueleto de valores',
+    'ConfigPricingSkeletonItem': 'Linha do esqueleto de valores',
     'ConfigFlightSegment':      'Segmento de voo (custo)',
     # Configurações que ficaram de fora quando a tela delas foi criada. Toda
     # linha de Configurações é auditada — cadastrar, editar e apagar aparecem no
@@ -190,7 +195,6 @@ TRACKED_MODELS = {
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
     'PaymentSettings':          'Arredondamento padrão dos pagamentos',
-    'PricingSettings':          'Padrões dos valores (cálculo do roteiro)',
     # ── Faltavam: linhas do negócio que ninguém via mudar ──────────────────
     'ContactDepartment':        'Departamento (contatos)',
     'ContactPerson':            'Contato',
@@ -210,6 +214,8 @@ TRACKED_MODELS = {
     'HomeDestinationCard':      'Card de destino (site)',
     'Training':                 'Treinamento',
     'VoucherList':              'Voucher da lista',
+    'Lead':                     'Lead do site',
+    'Curriculo':                'Currículo do site',
 }
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"

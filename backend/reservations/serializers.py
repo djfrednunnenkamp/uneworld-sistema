@@ -16,7 +16,8 @@ class ReservationRoomSerializer(serializers.ModelSerializer):
 
 
 class ReservationSerializer(serializers.ModelSerializer):
-    itinerary_name = serializers.CharField(source='itinerary.name', read_only=True, default=None)
+    # O nome que a reserva mostra é o PUBLICADO — é o roteiro que foi vendido.
+    itinerary_name = serializers.SerializerMethodField()
     agency_name    = serializers.CharField(source='agency.name', read_only=True, default=None)
     agency_logo_url = serializers.SerializerMethodField()
     type_display   = serializers.CharField(source='get_reservation_type_display', read_only=True)
@@ -69,6 +70,10 @@ class ReservationSerializer(serializers.ModelSerializer):
             return None
         request = self.context.get('request')
         return request.build_absolute_uri(cover.image.url) if request else cover.image.url
+
+    def get_itinerary_name(self, obj):
+        from itineraries.publicado import campo
+        return campo(obj.itinerary, 'name') if obj.itinerary_id else None
 
     def get_agency_logo_url(self, obj):
         # Absoluto (build_absolute_uri) — carregado no front pelo MediaImg/CoverThumb.

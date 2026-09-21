@@ -130,6 +130,16 @@ PERMISSION_FIELDS = [
     # Conteúdo da home (textos e imagens da página inicial do site)
     'home_content_view',
     'home_content_edit',
+    # Leads (contatos deixados nos formulários do site público)
+    'leads_view',
+    'leads_edit',
+    'leads_delete',
+    'leads_export',
+    # Currículos (o "Trabalhe conosco" do site)
+    'curriculos_view',
+    'curriculos_edit',
+    'curriculos_delete',
+    'curriculos_export',
     # Lâminas
     'laminas_view',
     'laminas_agency_logo',
@@ -165,7 +175,6 @@ PERMISSION_FIELDS = [
     'lists_delete',
     'lists_view_logs',
     'lists_download',
-    'lists_csv_upload',
     # Vouchers
     'voucher_view',
     'voucher_edit',

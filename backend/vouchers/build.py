@@ -89,13 +89,162 @@ def _points_map_url(itin):
     return 'https://www.google.com/maps/dir/' + '/'.join(coords)
 
 
+def _texto_da_data(v, com_hora=False):
+    """Data vinda do ORM (`date`/`datetime`) ou da foto (texto ISO) → dd/mm/aaaa."""
+    if not v:
+        return ''
+    if hasattr(v, 'strftime'):
+        return _dt(v) if com_hora else _d(v)
+    from datetime import datetime
+    try:
+        d = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+    except ValueError:
+        return ''
+    return d.strftime('%d/%m/%Y %H:%M') if com_hora else d.strftime('%d/%m/%Y')
+
+
+def _aeroporto_da_foto(dados, ident=None):
+    """Mesmo rótulo do `_airport`: QUEM é o aeroporto vem da foto (o id), COMO
+    ele se chama vem do catálogo de hoje.
+
+    Nome de lugar não é conteúdo publicado — é a mesma cidade escrita como se
+    escreve agora. A foto do roteiro da China guardava "GRU · Souto Soares",
+    de quando o catálogo ainda estava errado; imprimir isso no voucher do
+    passageiro seria congelar um erro que a casa já corrigiu. É a mesma regra
+    que `atualizar_fotos_publicadas` aplica aos nomes de cidade e país.
+    """
+    atual = None
+    if ident:
+        from config_api.models import Airport
+        atual = Airport.objects.filter(pk=ident).values('iata_code', 'name').first()
+    fonte = atual or (dados if isinstance(dados, dict) else {})
+    code = fonte.get('iata_code') or ''
+    nome = fonte.get('name') or ''
+    return f'{code} · {nome}'.strip(' ·') if nome else code
+
+
+def _imagem_do_ponto(itin, ponto, request):
+    """Foto do ponto do mapa: a PUBLICADA, servida pelo arquivo de hoje.
+
+    O endereço guardado na foto tem o host do dia em que se publicou; o arquivo
+    é o mesmo objeto no banco. Da foto vem o id, do banco vem o endereço."""
+    alvo = next((p for p in itin.map_points.all() if p.id == ponto.get('id')), None)
+    if alvo is not None and getattr(alvo, 'image', None):
+        try:
+            return request.build_absolute_uri(alvo.image.url) if request else alvo.image.url
+        except Exception:
+            pass
+    return ponto.get('image')
+
+
+def _roteiro_data_da_foto(itin, foto, request):
+    """O voucher montado da FOTO PUBLICADA do roteiro.
+
+    O voucher é o papel que o passageiro leva na viagem. Ele lia o roteiro ao
+    vivo: um hotel trocado "para ver como fica", um dia reescrito pela metade ou
+    um voo ainda em negociação saíam impressos no mesmo instante, sem ninguém
+    ter publicado nada. Cada bloco aqui tem o mesmo formato do caminho vivo — é
+    o mesmo voucher, lido da versão que vale.
+    """
+    valores = foto.get('pricing_snapshot') if isinstance(foto.get('pricing_snapshot'), dict) else {}
+
+    def lista(fonte, chave):
+        v = (fonte or {}).get(chave)
+        return v if isinstance(v, list) else []
+
+    days = [{'day_number': d.get('day_number'), 'title': d.get('title'), 'description': d.get('description')}
+            for d in lista(foto, 'days')]
+    incl = [i.get('name') for i in lista(foto, 'inclusions_data') if i.get('name')]
+
+    flights = [{'airline': (f.get('airline_data') or {}).get('name') or '',
+                'number': f.get('flight_number') or '',
+                'origin': _aeroporto_da_foto(f.get('origin_data'), f.get('origin')),
+                'destination': _aeroporto_da_foto(f.get('destination_data'), f.get('destination')),
+                'departs': _texto_da_data(f.get('departs_at'), True),
+                'arrives': _texto_da_data(f.get('arrives_at'), True)}
+               for f in lista(valores, 'flights')]
+
+    terrestre = [{'company': (l.get('company_data') or {}).get('name') or l.get('company_name') or '',
+                  'number': l.get('service_number') or '',
+                  'origin': (l.get('origin_data') or {}).get('name') or '',
+                  'destination': (l.get('destination_data') or {}).get('name') or '',
+                  'departs': _texto_da_data(l.get('departs_at'), True),
+                  'arrives': _texto_da_data(l.get('arrives_at'), True)}
+                 for l in lista(valores, 'terrestre_legs')]
+
+    hotels = [{'name': h.get('name') or (h.get('config_hotel_data') or {}).get('name') or h.get('config_hotel_name') or '',
+               'city': h.get('city') or '',
+               'check_in': _texto_da_data(h.get('check_in')), 'check_out': _texto_da_data(h.get('check_out')),
+               'notes': h.get('notes') or ''}
+              for h in lista(valores, 'hotels')]
+    boats = [{'name': b.get('name') or (b.get('config_boat_data') or {}).get('name') or b.get('config_boat_name') or '',
+              'check_in': _texto_da_data(b.get('check_in')), 'check_out': _texto_da_data(b.get('check_out'))}
+             for b in lista(valores, 'boats')]
+
+    cities = [{'name': c.get('name') or '', 'state': c.get('state_name') or '',
+               'country': c.get('country_name') or '', 'continent': c.get('continent_name') or ''}
+              for c in lista(foto, 'cities_data')]
+
+    pontos = [p for p in lista(foto, 'map_points')
+              if p.get('latitude') is not None and p.get('longitude') is not None]
+    coords = [f"{p['latitude']},{p['longitude']}" for p in pontos[:25]]
+    map_url = ('' if not coords else
+               f'https://www.google.com/maps?q={coords[0]}' if len(coords) == 1 else
+               'https://www.google.com/maps/dir/' + '/'.join(coords))
+
+    # As imagens são escolhidas pela foto e servidas pelo arquivo de HOJE (o
+    # endereço guardado tem o host do dia da publicação — ver `_itinerary_cover_url`).
+    por_id = {im.id: im for im in itin.images.all()}
+    images = []
+    for meta in sorted(lista(foto, 'images'), key=lambda m: (m.get('order') or 0, m.get('id') or 0)):
+        if meta.get('day') or meta.get('is_video'):
+            continue
+        im = por_id.get(meta.get('id'))
+        if im and im.image:
+            try:
+                url = request.build_absolute_uri(im.image.url) if request else im.image.url
+            except Exception:
+                url = None
+            if url:
+                images.append({'url': url, 'caption': meta.get('caption') or ''})
+
+    return {
+        'name': foto.get('name') or '',
+        'days': days,
+        'inclusions': incl,
+        'info_included': foto.get('info_included') or '',
+        'info_not_included': foto.get('info_not_included') or '',
+        'flights': flights,
+        'terrestre': terrestre,
+        'hotels': hotels,
+        'boats': boats,
+        'cities': cities,
+        'info': {k: (foto.get(k) or '') for k, _ in INFO_FIELDS},
+        'map_url': map_url or _map_url(foto.get('map_embed_url') or ''),
+        'map_points': [{'title': p.get('title') or '', 'description': p.get('description') or '',
+                        'lat': p.get('latitude'), 'lng': p.get('longitude'),
+                        'image': _imagem_do_ponto(itin, p, request)}
+                       for p in pontos],
+        'images': images,
+    }
+
+
 def roteiro_data(passenger_list, request=None):
     """Dados do PRIMEIRO roteiro da lista para alimentar os blocos do voucher:
     dia a dia, voos, terrestre, hotéis, barco, destinos, campos de informações,
-    mapa e imagens. Tudo se alimenta do roteiro."""
+    mapa e imagens.
+
+    Do roteiro PUBLICADO: o voucher é o papel que o passageiro leva na viagem, e
+    o rascunho do roteiro não vale fora do roteiro. Sem publicação (roteiro
+    exclusivo, ou ainda em criação) vale o vivo — não há versão a respeitar."""
     itin = passenger_list.roteiros.first()
     if not itin:
         return None
+
+    from itineraries.publicado import foto as foto_publicada
+    foto = foto_publicada(itin)
+    if foto:
+        return _roteiro_data_da_foto(itin, foto, request)
 
     def abs_url(f):
         try:

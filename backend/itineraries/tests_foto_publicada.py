@@ -50,6 +50,7 @@ FORA_DA_FOTO = {
     'ItineraryDraft':          'rascunho por usuário, o oposto do publicado',
     'ItineraryDocument':       'arquivos de trabalho, não vão para o site',
     'ItineraryDocumentFolder': 'pastas dos arquivos de trabalho',
+    'Lead':                    'contato deixado no site sobre o roteiro, não conteúdo dele',
 }
 
 

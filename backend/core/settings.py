@@ -96,6 +96,8 @@ INSTALLED_APPS = [
     'contacts',
     'trainings',
     'sitecontent',
+    'leads',
+    'curriculos',
     'laminas',
     'drive',
     'vouchers',
@@ -119,6 +121,10 @@ MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    # Recusa pelo Content-Length o envio grande demais nas portas públicas que
+    # recebem arquivo, antes de o corpo ser lido. DEPOIS do CORS: o 413 precisa
+    # sair com o cabeçalho do site, senão o formulário não vê o motivo.
+    'core.middleware.TetoDoCorpoNasPortasPublicasMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     # Renova a expiração deslizante da sessão no máximo 1×/5min (ver
     # SESSION_SAVE_EVERY_REQUEST abaixo) — precisa vir DEPOIS do SessionMiddleware.
@@ -446,6 +452,11 @@ REST_FRAMEWORK = {
         'twofa_verify': '20/min',
         'twofa_manage': '10/min',
         'password_reset': '5/hour',
+        # Conferir o token de um link (redefinir senha, convite) tem escopo
+        # PRÓPRIO: essa checagem roda ao abrir a página, sem ninguém pedir, e
+        # dividir a cota com "pedir redefinição" travava quem só recarregou a
+        # tela. Ver core/throttling.py::TokenValidationRateThrottle.
+        'token_validate': '60/hour',
         'invite': '10/hour',
         'webhook': '60/min',
         # Porta pública do cliente (envio de documento). Ver DocumentRequest:
@@ -453,6 +464,14 @@ REST_FRAMEWORK = {
         'doc_request': '20/min',
         'doc_request_submit': '10/hour',
         'doc_request_foto': '40/hour',
+        # Formulário de contato do site público. Generoso o bastante para uma
+        # agência inteira atrás do mesmo IP mandar alguns contatos no dia, e
+        # baixo o bastante para não virar caixa de spam.
+        'lead_submit': '20/hour',
+        # "Trabalhe conosco". Mais apertado que o lead porque aqui sobe ARQUIVO:
+        # ninguém se candidata cinco vezes por hora, e o custo de cada envio no
+        # disco é bem maior que o de uma linha de contato.
+        'curriculo_submit': '5/hour',
     },
 }
 
@@ -504,10 +523,24 @@ CORS_ALLOW_CREDENTIALS = True
 from corsheaders.defaults import default_headers   # noqa: E402
 CORS_ALLOW_HEADERS = (*default_headers, 'x-audit-source')
 
+# O SITE PÚBLICO (uneworld-lp) posta leads e currículos direto do navegador do
+# visitante. Ele NÃO entra em CORS_ALLOWED_ORIGINS: com CORS_ALLOW_CREDENTIALS e o
+# cookie de sessão em `.uneworld.com.br`, qualquer script rodando no site leria a
+# API inteira com a sessão de um funcionário logado. A origem do site só é aceita
+# nas portas públicas — ver `core/cors_do_site.py`.
+SITE_PUBLIC_ORIGINS = [o.strip() for o in config(
+    'SITE_PUBLIC_ORIGINS',
+    default='https://uneworld.com.br,https://www.uneworld.com.br,https://d1c8czizd18mlr.cloudfront.net',
+).split(',') if o.strip()]
+
 RESEND_API_KEY  = config('RESEND_API_KEY', default='')
 RESEND_WEBHOOK_SECRET = config('RESEND_WEBHOOK_SECRET', default='')
 RESEND_FROM     = config('RESEND_FROM_EMAIL', default='UneWorld Turismo <noreply@uneworld.com.br>')
-FRONTEND_URL    = config('FRONTEND_URL', default='http://localhost:5173')
+# A BASE DOS LINKS QUE SAEM POR E-MAIL (redefinir senha, convite). A barra do
+# fim é tirada aqui, uma vez: os links são montados com f'{FRONTEND_URL}/rota' e
+# um "https://site.com/" no .env produzia "https://site.com//redefinir-senha" —
+# que alguns servidores e clientes de e-mail tratam como outro endereço.
+FRONTEND_URL    = config('FRONTEND_URL', default='http://localhost:5173').rstrip('/')
 BACKEND_URL          = config('BACKEND_URL',          default='')
 EMAIL_PREVIEW_ENABLED = config('EMAIL_PREVIEW_ENABLED', default='True') == 'True'
 
@@ -537,7 +570,7 @@ IMAGE_MAX_INPUT_SIDE   = config('IMAGE_MAX_INPUT_SIDE',   default=20_000, cast=i
 # Qualidade do WebP: 88 preserva bem fotografia de destino (o material da
 # operadora) sem inflar o arquivo. Sobe para 92+ se quiser ainda mais fidelidade.
 IMAGE_WEBP_QUALITY     = config('IMAGE_WEBP_QUALITY',     default=88, cast=int)
-IMAGE_WEBP_METHOD      = config('IMAGE_WEBP_METHOD',      default=6, cast=int)
+IMAGE_WEBP_METHOD      = config('IMAGE_WEBP_METHOD',      default=5, cast=int)
 # Lado maior da imagem final no preset 'photo' (galeria/roteiro/destino).
 IMAGE_MAX_DIMENSION    = config('IMAGE_MAX_DIMENSION',    default=4000, cast=int)
 

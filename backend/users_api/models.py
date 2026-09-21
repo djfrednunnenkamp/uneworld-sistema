@@ -124,7 +124,6 @@ class UserPermissions(models.Model):
     lists_delete     = models.BooleanField(default=False)
     lists_view_logs  = models.BooleanField(default=False)
     lists_download   = models.BooleanField(default=False)
-    lists_csv_upload = models.BooleanField(default=False)
 
     # Vouchers (documento por passageiro/casal de uma lista) — "ver" é a base.
     voucher_view     = models.BooleanField(default=False)   # ver a aba e baixar os PDFs
@@ -266,6 +265,20 @@ class UserPermissions(models.Model):
     trainings_edit    = models.BooleanField(default=False)   # editar treinamentos
     trainings_delete  = models.BooleanField(default=False)
     trainings_publish = models.BooleanField(default=False)   # publicar/despublicar no site
+
+    # Leads (contatos deixados nos formulários do site público).
+    leads_view   = models.BooleanField(default=False)   # ver a lista e os números
+    leads_edit   = models.BooleanField(default=False)   # atender: mudar situação, assumir, anotar
+    leads_delete = models.BooleanField(default=False)
+    leads_export = models.BooleanField(default=False)   # exportar a lista
+
+    # Currículos (o "Trabalhe conosco" do site). Separado dos leads de
+    # propósito: quem tria candidato não é quem atende cliente, e o currículo
+    # carrega dado pessoal que não precisa estar à vista do comercial.
+    curriculos_view   = models.BooleanField(default=False)   # ver a lista e baixar o arquivo
+    curriculos_edit   = models.BooleanField(default=False)   # triar: situação, responsável, anotações
+    curriculos_delete = models.BooleanField(default=False)
+    curriculos_export = models.BooleanField(default=False)
 
     # Conteúdo da home (textos e imagens da página inicial do site).
     home_content_view = models.BooleanField(default=False)

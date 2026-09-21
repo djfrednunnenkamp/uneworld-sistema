@@ -1215,62 +1215,6 @@ class PaymentSettings(models.Model):
         return obj
 
 
-class PricingSettings(models.Model):
-    """Singleton dos PADRÕES DO CÁLCULO dos roteiros (aba Valores).
-
-    Quantidade-base, gratuidades, markup e taxa final vinham escritos no código
-    (15 pagantes, markup 80, taxa 0) — a casa que trabalha com outro número
-    corrigia isso em TODO roteiro novo, na mão, e bastava esquecer uma vez para o
-    preço sair errado.
-
-    Aqui fica o padrão da casa. Roteiro novo NASCE com ele; mudar o padrão depois
-    não mexe em roteiro que já existe — a mesma regra do arredondamento
-    (`PaymentSettings`) e dos percentuais de reserva (`ReservationSettings`).
-    Mexer no cálculo de um roteiro já montado é decisão de quem o montou, não
-    efeito colateral de uma configuração.
-    """
-    FREE_MODE_CHOICES = [
-        ('absorbed', 'Pagantes financiam os gratuitos'),
-        ('excluded', 'Cortesia do fornecedor (não gera custo)'),
-    ]
-    MARGIN_MODE_CHOICES = [('percent', 'Percentual'), ('decimal', 'Fator decimal')]
-
-    base_pax   = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
-    free_pax   = models.PositiveIntegerField('Passageiros gratuitos', default=0)
-    free_mode  = models.CharField('Tratamento dos gratuitos', max_length=12,
-                                  choices=FREE_MODE_CHOICES, default='absorbed')
-    # Markup por DIVISÃO: venda = net / fator (80 = fator 0,80).
-    margin_mode    = models.CharField('Tipo do markup', max_length=8, choices=MARGIN_MODE_CHOICES, default='percent')
-    margin_percent = models.DecimalField('Markup (valor)', max_digits=9, decimal_places=4, default=Decimal('80'))
-    # Taxa aplicada DEPOIS do markup, na aba Preços finais.
-    final_fee_percent = models.DecimalField('Taxa final (%)', max_digits=9, decimal_places=4, default=Decimal('0'))
-    # Limites de grupo e piso de margem: em branco = o roteiro nasce sem eles.
-    min_pax    = models.PositiveIntegerField('Quantidade mínima', null=True, blank=True)
-    max_pax    = models.PositiveIntegerField('Quantidade máxima estimada', null=True, blank=True)
-    min_margin_percent = models.DecimalField('Margem mínima (%)', max_digits=9, decimal_places=4, null=True, blank=True)
-
-    class Meta:
-        verbose_name = 'Padrões dos valores'
-        verbose_name_plural = 'Padrões dos valores'
-
-    def __str__(self):
-        return 'Padrões dos valores'
-
-    @classmethod
-    def get(cls):
-        obj, _ = cls.objects.get_or_create(pk=1)
-        return obj
-
-    # Os campos que um roteiro NOVO herda daqui. `notes`, os percentuais de
-    # reserva e o resto não entram: ou são do roteiro, ou têm padrão próprio.
-    CAMPOS_HERDADOS = ('base_pax', 'free_pax', 'free_mode', 'margin_mode',
-                       'margin_percent', 'final_fee_percent',
-                       'min_pax', 'max_pax', 'min_margin_percent')
-
-    def valores_para_roteiro_novo(self):
-        "Dicionário pronto para criar o `ItineraryPricingConfig` de um roteiro."
-        return {c: getattr(self, c) for c in self.CAMPOS_HERDADOS}
-
 
 class ReservationSettings(models.Model):
     """Singleton de configurações de reserva.
@@ -1362,66 +1306,6 @@ class ConfigCostCategory(models.Model):
     def __str__(self):
         return self.name
 
-
-class ConfigItineraryFee(models.Model):
-    """TAXA PADRÃO DO ROTEIRO — o custo que TODO roteiro tem.
-
-    Taxa de serviço, taxa de emissão, seguro obrigatório: são custos que se
-    repetem em todo roteiro e eram digitados de novo, um por um, na aba Valores
-    de cada um. Quem esquecia, vendia sem eles.
-
-    Aqui eles são cadastrados UMA vez e o roteiro NOVO já nasce com os que
-    servem a ele — cada um vira um item de custo comum (entra no preço de venda,
-    aparece na aba Valores), editável ou removível só naquele roteiro. Mudar a
-    taxa aqui depois NÃO mexe nos roteiros já criados: o custo do roteiro é o
-    que foi cotado para aquela viagem, e mudar preço de roteiro vendido por um
-    acerto de cadastro seria o contrário do que se espera.
-
-    A QUEM CADA TAXA SERVE é a mesma regra dos modelos de pagamento
-    (`core/modelosDePagamento.py::plano_serve`, reaproveitada): a taxa vale para
-    as modalidades e origens marcadas, e LISTA VAZIA quer dizer "qualquer uma".
-    Um bloqueio de parceiro não carrega as mesmas taxas de um produto próprio.
-    """
-    COST_TYPE_CHOICES = [('per_person', 'Por pessoa'), ('group', 'Do grupo')]
-    # 'base' divide pelo nº de passageiros do roteiro; 'none' é valor por pessoa
-    # que não se divide. São os mesmos nomes do item de custo, para a cópia ser
-    # direta e não haver tradução no meio.
-    RATEIO_CHOICES = [('base', 'Quantidade-base'), ('none', 'Sem divisão')]
-
-    name         = models.CharField('Nome da taxa', max_length=200)
-    # ONDE ELA ENTRA NO ROTEIRO. Taxa é cobrada À PARTE: vai para a aba Taxas da
-    # aba Valores (`ItineraryCostItem.is_fee`), fica fora do preço net e vira
-    # valor separado na coluna Taxas da acomodação — é assim que a operadora
-    # vende (preço + taxas) e é o padrão daqui. Desligado, a mesma linha vira um
-    # custo comum, dentro do preço, na aba do custo.
-    is_fee       = models.BooleanField('Cobrada à parte (aba Taxas)', default=True)
-    category     = models.CharField('Categoria', max_length=60, blank=True, default='Taxas')
-    supplier     = models.CharField('Fornecedor', max_length=160, blank=True, default='')
-    cost_type    = models.CharField('Tipo de custo', max_length=12, choices=COST_TYPE_CHOICES, default='per_person')
-    rateio_rule  = models.CharField('Regra de rateio', max_length=14, choices=RATEIO_CHOICES, default='base')
-    # Moeda vazia = moeda base do roteiro. Guardar a moeda aqui evita que uma
-    # taxa em dólar vire reais ao entrar num roteiro com outra base.
-    currency     = models.CharField('Moeda', max_length=3, blank=True, default='')
-    unit_value   = models.DecimalField('Valor', max_digits=18, decimal_places=6, default=0)
-    notes        = models.TextField('Observações', blank=True, default='')
-    # Desligada continua cadastrada, mas para de entrar em roteiro novo — é o
-    # que permite suspender uma taxa sem perder o cadastro dela.
-    is_active    = models.BooleanField('Ativa', default=True, db_index=True)
-    order        = models.PositiveIntegerField('Ordem', default=0)
-    # Mesmos valores de `Itinerary.PRODUCT_KIND_CHOICES` / `PRODUCT_ORIGIN_CHOICES`
-    # — é o que permite casar a taxa com o roteiro. Vazio = serve a qualquer um.
-    product_kinds   = models.JSONField('Modalidades atendidas', default=list, blank=True)
-    product_origins = models.JSONField('Origens atendidas', default=list, blank=True)
-    created_at   = models.DateTimeField('Criada em', auto_now_add=True)
-    updated_at   = models.DateTimeField('Atualizada em', auto_now=True)
-
-    class Meta:
-        ordering = ['order', 'name']
-        verbose_name = 'Taxa padrão do roteiro'
-        verbose_name_plural = 'Taxas padrão do roteiro'
-
-    def __str__(self):
-        return self.name
 
 
 class ConfigFlightSegment(models.Model):
@@ -1817,3 +1701,162 @@ class GatewayFee(models.Model):
 
     def __str__(self):
         return f'{self.gateway} · {self.brand} · {self.installments}x = {self.percent}%'
+
+
+class ConfigPricingSkeleton(models.Model):
+    """O ESQUELETO DE VALORES — a aba Valores já montada, antes de existir preço.
+
+    Precificar um roteiro começava sempre da mesma folha em branco: alguém tinha
+    de lembrar quais custos existem (dois hotéis, o guia local, o transfer), em
+    que moeda se cota, qual a quantidade-base, quanto é o markup — e digitar as
+    mesmas taxas de sempre, com os mesmos valores de sempre. Quem esquecia um
+    custo, vendia sem ele; quem esquecia a taxa, vendia sem a taxa.
+
+    O esqueleto é essa folha PREENCHIDA pela metade. Ele traz os custos já
+    DESCRITOS (o "Hotel 1" está lá, esperando o nome do hotel e o valor) e o que
+    já se sabe de cor com valor e tudo (a taxa de serviço é sempre a mesma). A
+    pessoa que vai cotar não pergunta mais "o que eu preciso preencher?": está
+    escrito na tela, linha por linha.
+
+    PARA QUE TIPO DE ROTEIRO ELE SERVE é o que os quatro eixos dizem — categoria,
+    tipo (aéreo/rodoviário/marítimo/ferroviário), modalidade e origem. Lista vazia quer dizer "qualquer um". Um roteiro pode
+    ter mais de um esqueleto que lhe sirva (dois jeitos de montar um europeu
+    aéreo próprio), e é por isso que quem cria escolhe num dropdown: os que
+    servem vêm primeiro, mas dá para pegar qualquer outro.
+
+    ELE É COPIADO, NUNCA LIGADO. É a regra da casa em todo cadastro que alimenta
+    roteiro (modelos de pagamento, taxas padrão antes dele): mexer no esqueleto
+    vale para os roteiros criados daí em diante, e nunca reescreve o que já foi
+    cotado ou vendido.
+    """
+    FREE_MODE_CHOICES = [('absorbed', 'Absorvidos no rateio'), ('excluded', 'Fora do rateio')]
+    MARGIN_MODE_CHOICES = [('percent', 'Percentual (%)'), ('decimal', 'Fator (0,x)')]
+
+    name = models.CharField('Nome do esqueleto', max_length=120)
+
+    # ── Para que roteiro ele serve (vazio = qualquer um) ──
+    categories = models.JSONField('Categorias atendidas', default=list, blank=True)
+    #: O TIPO do roteiro (aéreo, rodoviário, marítimo, ferroviário). Entrou
+    #: junto dos outros três porque é o eixo que mais muda o que se cota: um
+    #: rodoviário não tem bloqueio aéreo nem taxa de emissão, e um marítimo tem
+    #: cabine onde o aéreo tem quarto.
+    trip_types = models.JSONField('Tipos atendidos', default=list, blank=True)
+    product_kinds = models.JSONField('Modalidades atendidas', default=list, blank=True)
+    product_origins = models.JSONField('Origens atendidas', default=list, blank=True)
+
+    # ── O que ele define no roteiro novo ──
+    #: Vazio = não mexe na moeda do roteiro (que nasce com a moeda do sistema).
+    base_currency = models.CharField('Moeda base', max_length=8, blank=True, default='')
+
+    base_pax = models.PositiveIntegerField('Quantidade-base de passageiros', default=15)
+    free_pax = models.PositiveIntegerField('Passageiros gratuitos', default=0)
+    free_mode = models.CharField('Tratamento dos gratuitos', max_length=12,
+                                 choices=FREE_MODE_CHOICES, default='absorbed')
+    margin_mode = models.CharField('Tipo do markup', max_length=10,
+                                   choices=MARGIN_MODE_CHOICES, default='percent')
+    margin_percent = models.DecimalField('Markup (valor)', max_digits=10, decimal_places=4, default=80)
+    final_fee_percent = models.DecimalField('Taxa final (%)', max_digits=6, decimal_places=3, default=0)
+
+    #: Percentuais de reserva — `null` mantém a herança de Configurações › Reservas,
+    #: que é o que um esqueleto que não quer opinar sobre isso deve fazer.
+    reserva_online_percent = models.DecimalField('Reserva online (%)', max_digits=6, decimal_places=3,
+                                                 null=True, blank=True)
+    pagamento_imediato_percent = models.DecimalField('Pagamento imediato (%)', max_digits=6, decimal_places=3,
+                                                     null=True, blank=True)
+    reserva_operadora_percent = models.DecimalField('Exclusiva da operadora (%)', max_digits=6, decimal_places=3,
+                                                    null=True, blank=True)
+    reservation_deadline_hours = models.PositiveIntegerField('Prazo da reserva (horas)', null=True, blank=True)
+
+    notes = models.TextField('Observações', blank=True, default='')
+    is_active = models.BooleanField('Ativo', default=True)
+    order = models.PositiveIntegerField('Ordem', default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Esqueleto de valores'
+        verbose_name_plural = 'Esqueletos de valores'
+
+    def __str__(self):
+        return self.name
+
+    #: Os campos que viram a configuração do cálculo do roteiro
+    #: (`ItineraryPricingConfig`). O nome é o mesmo dos dois lados de propósito:
+    #: renomear um sem o outro é como o padrão some do roteiro sem aviso.
+    CAMPOS_DO_CALCULO = (
+        'base_pax', 'free_pax', 'free_mode',
+        'margin_mode', 'margin_percent', 'final_fee_percent',
+        'reserva_online_percent', 'pagamento_imediato_percent',
+        'reserva_operadora_percent', 'reservation_deadline_hours',
+    )
+
+    def valores_do_calculo(self):
+        """O que gravar no `ItineraryPricingConfig` do roteiro novo."""
+        return {campo: getattr(self, campo) for campo in self.CAMPOS_DO_CALCULO}
+
+
+class ConfigPricingSkeletonItem(models.Model):
+    """UMA LINHA DO ESQUELETO — o custo já descrito, com ou sem valor.
+
+    É o espelho do `ItineraryCostItem` reduzido ao que faz sentido ANTES de o
+    roteiro existir. O que fica de fora é tudo o que só nasce dentro dele —
+    saída, acomodação, cabine, trecho aéreo, prazos de pagamento: um roteiro
+    recém-criado ainda não tem nada disso, e chutar aqui faria o custo nascer
+    preso a um escopo que ninguém escolheu.
+
+    O VALOR É OPCIONAL, e é esse o ponto: "Hotel 1" entra sem valor nenhum,
+    esperando a cotação; a taxa de serviço entra com o valor que ela sempre tem.
+    """
+    COST_TYPE_CHOICES = [('per_person', 'Por pessoa'), ('group', 'Do grupo')]
+    RATEIO_CHOICES = [('base', 'Pela quantidade-base'), ('none', 'Sem rateio')]
+    BASIS_CHOICES = [
+        ('per_person', 'Por pessoa'), ('per_person_night', 'Por pessoa / noite'),
+        ('per_room', 'Por quarto'), ('per_room_night', 'Por quarto / noite'),
+        ('block_total', 'Total do bloco'),
+    ]
+
+    skeleton = models.ForeignKey(ConfigPricingSkeleton, on_delete=models.CASCADE, related_name='items')
+    # Nem a descrição é obrigatória: quem escreve o esqueleto às vezes ainda
+    # não sabe o nome do que vai cotar. Quem dá nome à linha em branco no
+    # roteiro é `core/esqueletoDeValores.custo_da_linha`.
+    description = models.CharField('Descrição', max_length=200, blank=True, default='')
+    category = models.CharField('Categoria', max_length=80, blank=True, default='Outros')
+    supplier = models.CharField('Fornecedor', max_length=160, blank=True, default='')
+    cost_type = models.CharField('Tipo de custo', max_length=12, choices=COST_TYPE_CHOICES, default='per_person')
+    currency = models.CharField('Moeda', max_length=8, blank=True, default='')
+    #: Zero é um valor legítimo aqui: quer dizer "ainda não sei".
+    unit_value = models.DecimalField('Valor unitário', max_digits=18, decimal_places=6, default=0)
+    quantity = models.DecimalField('Quantidade', max_digits=12, decimal_places=3, default=1)
+    basis = models.CharField('Base do cálculo', max_length=20, choices=BASIS_CHOICES, default='per_person')
+    occupancy = models.PositiveIntegerField('Ocupação', default=1)
+    nights = models.PositiveIntegerField('Noites', default=1)
+    rateio_rule = models.CharField('Regra de rateio', max_length=12, choices=RATEIO_CHOICES, default='base')
+    is_fee = models.BooleanField('É taxa (cobrada à parte)', default=False)
+    included_in_price = models.BooleanField('Entra no preço', default=True)
+
+    # Os campos de ESCOPO que vêm de catálogo, e por isso existem antes do
+    # roteiro: o tipo de acomodação (Duplo, Single), a categoria de cabine e a
+    # classe aérea. O que NÃO entra aqui é o que só nasce dentro do roteiro —
+    # saída, trecho, prazos de pagamento —, porque um roteiro recém-criado não
+    # tem nada disso e o custo nasceria preso a um escopo que ninguém escolheu.
+    accommodation_type = models.PositiveIntegerField('Tipo de acomodação', null=True, blank=True)
+    accommodation_capacity = models.PositiveIntegerField('Capacidade da acomodação', null=True, blank=True)
+    ship_cabin = models.PositiveIntegerField('Cabine', null=True, blank=True)
+    flight_class = models.PositiveIntegerField('Classe aérea', null=True, blank=True)
+    optional_label = models.CharField('Opcional', max_length=160, blank=True, default='')
+    tax_kind = models.CharField('Tipo da taxa', max_length=10, blank=True, default='')
+    tax_value = models.DecimalField('Valor da taxa', max_digits=12, decimal_places=4, null=True, blank=True)
+    tax_name = models.CharField('Nome da taxa', max_length=120, blank=True, default='')
+    fee_capacities = models.JSONField('Capacidades da taxa', default=list, blank=True)
+    notes = models.TextField('Observações', blank=True, default='')
+    is_active = models.BooleanField('Ativo', default=True)
+    order = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Linha do esqueleto'
+        verbose_name_plural = 'Linhas do esqueleto'
+
+    def __str__(self):
+        return self.description
