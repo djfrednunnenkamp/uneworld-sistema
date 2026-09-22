@@ -61,6 +61,12 @@ def _sniff_safe_content_type(file_path):
     return None
 
 
+# Teto do `?ids=`: é um atalho para ler ALGUMAS fichas de uma vez, não uma porta
+# para baixar o cadastro inteiro numa requisição. Uma lista de passageiros grande
+# do Fred tem ~200 pessoas; o dobro disso é folga suficiente.
+LIMITE_DE_IDS = 400
+
+
 class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelViewSet):
     # A tela de Passageiros escuta o scope 'stats' (o mesmo do painel), e não
     # 'passengers' — ver dashboard/signals.py.
@@ -94,6 +100,14 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             if self.request.query_params.get('para') == 'seletor':
                 from .serializers import PassengerPickerSerializer
                 return PassengerPickerSerializer
+            # `?para=completo`: a FICHA inteira, a mesma que o detalhe devolve —
+            # para quem precisa de campos que a listagem não carrega (endereço,
+            # documentos, preferências). Anda junto com `?ids=`: é para ler
+            # algumas fichas de uma vez, não para varrer o cadastro.
+            # Não expõe nada a mais: é o mesmo serializer do GET de cada uma
+            # (com o `SensitiveFieldsMixin`) sobre o mesmo queryset recortado.
+            if self.request.query_params.get('para') == 'completo':
+                return PassengerSerializer
             return PassengerListSerializer
         return PassengerSerializer
 
@@ -116,6 +130,14 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
                                                         'doc_number', 'issued_by')
                                                   .order_by('uploaded_at'),
                 to_attr='docs_pendentes'))
+        # `?ids=3,9,14`: estas fichas, nesta ordem de chegada. Quem tem uma lista
+        # de passageiros na mão (as linhas de uma lista de viagem, por exemplo) e
+        # precisa da ficha de cada um faria uma requisição por pessoa; numa lista
+        # de trinta isso é trinta idas ao servidor para montar uma tela só.
+        ids = self.request.query_params.get('ids')
+        if self.action == 'list' and ids:
+            pedidos = [int(x) for x in ids.split(',') if x.strip().isdigit()][:LIMITE_DE_IDS]
+            qs = qs.filter(pk__in=pedidos)
         # Usuário de agência só vê passageiros ligados à(s) própria(s) agência(s).
         scope = agency_scope_ids(self.request.user)
         if scope is not None:
