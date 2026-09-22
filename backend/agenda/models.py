@@ -118,6 +118,12 @@ class CalendarPreference(models.Model):
     # do USUÁRIO — as fotos marcadas e a oferta ficam de fora, porque pertencem a
     # UM roteiro e não fariam sentido no próximo.
     slides_prompt        = models.JSONField('Configurações do prompt de slides', default=dict, blank=True)
+    # Presets do "Copiar dados" da lista de passageiros: cada um é um conjunto
+    # salvo de campos + totais + formato, com um nome dado por quem o criou
+    # ([{'nome': 'Aérea', 'campos': [...], 'totais': [...], 'formato': 'tabela'}]).
+    # São do USUÁRIO e não da lista: quem monta a planilha da companhia aérea
+    # monta a mesma em toda viagem, e a escolha não pertence a nenhuma delas.
+    copy_presets         = models.JSONField('Presets de cópia da lista', default=list, blank=True)
     digest_send_hour     = models.IntegerField('Horário de envio do resumo do calendário', default=8)
     send_hour            = models.IntegerField('Horário de envio das notificações diárias', default=8)
     last_digest_sent     = models.DateField('Último resumo enviado em', null=True, blank=True)
