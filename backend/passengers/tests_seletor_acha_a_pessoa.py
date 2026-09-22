@@ -96,6 +96,29 @@ class SeletorAchaAPessoaTest(APITestCase):
         self.assertEqual(p.full_name, 'NOVO SOBRENOME')
         self.assertIn('NOVO SOBRENOME', self._buscar('NOVO'))
 
+    # ── 4. O recorte por agência ────────────────────────────────────────────
+    def test_o_recorte_por_agencia_esconde_quem_nao_tem_agencia(self):
+        """A quarta causa, a que sobrou depois das três acima (relato repetido em
+        22/09/2026): o seletor da RESERVA mandava `?agency=` e o servidor
+        devolvia só quem está vinculado àquela agência. A ficha do passageiro
+        não pede agência, então quase ninguém tem — e a pessoa recém-cadastrada
+        na página de Passageiros "não existia" na reserva.
+
+        O servidor continua honrando `?agency=` (é um recorte legítimo para
+        quem o pede); o que muda é que o SELETOR não o pede mais — ele recebe
+        `agency_ids` e ordena/etiqueta no navegador. Este teste trava os dois
+        lados do contrato."""
+        sem = Passenger.objects.create(first_name='SEM', last_name='AGENCIA')
+        com = Passenger.objects.create(first_name='COM', last_name='AGENCIA')
+        com.agencies.add(self.ag)
+        # Com o recorte, quem não tem agência SOME — é o que o seletor fazia.
+        self.assertEqual(self._buscar('AGENCIA', agency=self.ag.id), ['COM AGENCIA'])
+        # Sem o recorte, os dois aparecem, e a resposta diz de quem cada um é.
+        r = self.client.get('/api/passengers/', {'search': 'AGENCIA', 'page_size': 50})
+        por_nome = {x['full_name']: x['agency_ids'] for x in r.data['results']}
+        self.assertEqual(por_nome, {'SEM AGENCIA': [], 'COM AGENCIA': [self.ag.id]})
+        self.assertIn(sem.full_name, por_nome)
+
 
 class EntrarNaViagemPromoveTest(APITestCase):
     """Quem entra numa lista de passageiros não é mais um cadastro pela metade."""
