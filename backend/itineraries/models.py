@@ -376,6 +376,18 @@ class Itinerary(models.Model):
         return self._compose_slug(self.name, self.start_date, self.end_date)
 
     def save(self, *args, **kwargs):
+        # O NOME DO ROTEIRO É MAIÚSCULO (Fred, 23/09/2026). É assim que ele
+        # aparece em tudo o que sai da casa — lista, contrato, PDF, voucher,
+        # etiqueta —, e uniformizar na TELA deixaria de fora quem grava por
+        # outro caminho: a importação, o "montar com IA", a duplicação, a API.
+        # Aqui é o único lugar por onde todos passam.
+        #
+        # O SLUG NÃO MUDA com isto: `slugify` já minúscula tudo, então
+        # "China Imperial" e "CHINA IMPERIAL" dão o mesmo endereço — nenhuma URL
+        # pública quebra ao normalizar os nomes antigos.
+        if self.name:
+            self.name = self.name.strip().upper()
+
         # O slug segue o título + as datas AUTOMATICAMENTE — mas só enquanto não
         # for personalizado. Regenera quando: (a) não há slug; ou (b) o nome/datas
         # mudaram, o usuário NÃO enviou um slug diferente, e o slug antigo ainda

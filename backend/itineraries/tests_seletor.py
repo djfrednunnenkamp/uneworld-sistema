@@ -32,7 +32,8 @@ class SeletorDeRoteiroTests(APITestCase):
     def test_a_linha_do_seletor_e_so_id_nome_e_slug(self):
         linha = next(i for i in self._linhas() if i['id'] == self.mexico.id)
         self.assertEqual(set(linha), {'id', 'name', 'slug'})
-        self.assertEqual(linha['name'], 'México Colonial')
+        # O nome do roteiro é gravado em MAIÚSCULO (ver `tests_nome_em_maiusculo`).
+        self.assertEqual(linha['name'], 'MÉXICO COLONIAL')
         self.assertTrue(linha['slug'])
 
     def test_o_seletor_nao_carrega_o_peso_da_listagem(self):
