@@ -1010,7 +1010,15 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=['patch', 'delete'], url_path=r'rooms/(?P<room_id>\d+)')
     def manage_room(self, request, pk=None, room_id=None):
-        """PATCH: renomeia acomodação e/ou confirma aviso de mesmo sexo (e sincroniza inscrições). DELETE: remove acomodação vazia."""
+        """PATCH: confirma o aviso de mesmo sexo. DELETE: remove a acomodação.
+
+        RENOMEAR SAIU (23/09/2026, junto com o pop-up "Gerenciar acomodações"
+        que era o único a chamá-lo). Trocar o nome de um quarto hoje se faz na
+        própria faixa dele, e por outro caminho: os ocupantes são MOVIDOS para o
+        quarto novo (`accommodation` de cada inscrição), que é o que a tela já
+        mostra acontecendo. O rename daqui fazia a mesma coisa por baixo — dois
+        caminhos para o mesmo efeito, e o daqui sem tela que o usasse.
+        """
         pl = self.get_object()
         try:
             room = Room.objects.get(passenger_list=pl, id=room_id)
@@ -1039,27 +1047,15 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             room.delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
 
-        # PATCH — confirmar aviso de mesmo sexo (não exige nome)
-        if 'same_sex_ack' in request.data and 'name' not in request.data:
-            room.same_sex_ack = bool(request.data.get('same_sex_ack'))
-            room.save(update_fields=['same_sex_ack'])
-            return Response(RoomSerializer(room).data)
-
-        # PATCH — renomear
-        new_name = (request.data.get('name') or '').strip()
-        if not new_name:
-            return Response({'error': 'Nome da acomodação é obrigatório.'}, status=400)
-        if new_name != room.name and Room.objects.filter(passenger_list=pl, name=new_name).exists():
-            return Response({'error': 'Já existe uma acomodação com esse nome.'}, status=400)
-        old_name = room.name
-        room.name = new_name
-        room.save()
-        if old_name != new_name:
-            moved = pl.list_enrollments.filter(accommodation=old_name).update(accommodation=new_name)
-            if moved:
-                log_event('update', model_name='PassengerList', model_label='Lista de Passageiros',
-                          object_id=pl.id, object_repr=str(pl),
-                          changes={'Acomodação renomeada': {'antes': old_name, 'depois': f'{new_name} ({moved} passageiro(s))'}})
+        # PATCH — confirmar o aviso de mesmo sexo. É o único campo que se muda
+        # por aqui; qualquer outro é recusado com o motivo, e não em silêncio.
+        if 'same_sex_ack' not in request.data:
+            return Response(
+                {'error': 'Só a confirmação de mesmo sexo se altera por aqui. '
+                          'Para trocar o quarto de alguém, mude a acomodação da inscrição.'},
+                status=400)
+        room.same_sex_ack = bool(request.data.get('same_sex_ack'))
+        room.save(update_fields=['same_sex_ack'])
         return Response(RoomSerializer(room).data)
 
     # ── Log de download (PDF/HTML gerados no frontend) ───────────────────────
