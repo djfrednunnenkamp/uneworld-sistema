@@ -59,9 +59,22 @@ class SincronizarTest(BaseReservaLista):
         self.assertEqual({e.accommodation for e in criadas}, {'Duplo Twin'})
         self.assertTrue(self.pl.rooms.filter(name='Duplo Twin').exists())
         self.assertEqual({e.enrollment_status for e in criadas}, {'reservado'})
-        # O responsável é quem reservou — é ele que recebe o comprovante.
-        self.assertEqual({e.responsible_user_id for e in criadas}, {self.user.id})
+        # O responsável da linha é o DITO na reserva — e aqui não foi dito
+        # nenhum (23/09/2026). Herdar "quem digitou" fazia a operadora virar
+        # responsável de assentos que ela só estava segurando, e o aviso de
+        # assentos da lista escrevia para ela por um grupo que era só rascunho.
+        self.assertEqual({e.responsible_user_id for e in criadas}, {None})
         self.assertEqual({e.agency_id for e in criadas}, {self.ag.id})
+
+    def test_dito_o_responsavel_a_linha_guarda_quem_e(self):
+        """O outro lado da regra: nomeado alguém, a linha da lista sabe de quem
+        é o assento — e é para essa pessoa que o aviso de assentos escreve."""
+        res = self.reserva()
+        res.responsible_user = self.user
+        res.save(update_fields=['responsible_user'])
+        self.quarto(res, [{'name': 'Ana Lima', 'passenger': self.ana.id}])
+        _pl, criadas = sincronizar_lista(res)
+        self.assertEqual({e.responsible_user_id for e in criadas}, {self.user.id})
 
     def test_lugar_sem_nome_vira_bloqueio_da_agencia(self):
         res = self.reserva()

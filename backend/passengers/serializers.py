@@ -77,6 +77,11 @@ def nome_do_documento(doc, rotulo_do_tipo_do_doc):
 
 class PassengerListSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
     agency_names    = serializers.SerializerMethodField()
+    # Os IDs, além dos nomes: o seletor da reserva compara com a agência da
+    # reserva para pôr os dela primeiro e etiquetar quem é de outra — por nome
+    # não dá, porque `agency_names` formata (pessoa física vira "Nome Sobrenome")
+    # e o seletor de agências formata de outro jeito. Sai do mesmo prefetch.
+    agency_ids      = serializers.PrimaryKeyRelatedField(source='agencies', many=True, read_only=True)
     docs_a_conferir = serializers.SerializerMethodField()
 
     class Meta:
@@ -84,7 +89,7 @@ class PassengerListSerializer(SensitiveFieldsMixin, serializers.ModelSerializer)
         fields = ['id', 'first_name', 'last_name', 'full_name', 'email',
                   'mobile', 'phone1', 'cpf', 'birth_date', 'diet_type',
                   'is_foreign', 'nationality', 'gender', 'is_verified',
-                  'city', 'state', 'status', 'agency_names', 'docs_a_conferir',
+                  'city', 'state', 'status', 'agency_names', 'agency_ids', 'docs_a_conferir',
                   'is_deleted', 'deleted_at']
 
     def get_docs_a_conferir(self, obj):

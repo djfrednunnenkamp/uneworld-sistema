@@ -16,6 +16,7 @@ from rest_framework.response import Response
 from rest_framework import serializers
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, ConfigCountry, ConfigState,
+                     ConfigCopyPreset,
                      ConfigCity, ConfigVaccine, ConfigGender, ConfigProfCard,
                      CustomDocType, CustomDocField, CustomDocFieldOption,
                      ConfigAccommodation, ConfigShipCabin, Airport, Airline,
@@ -772,6 +773,53 @@ class SpecialNeedViewSet(viewsets.ModelViewSet):
     serializer_class = SpecialNeedSerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_special_needs')
+
+
+class CopyPresetSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigCopyPreset
+        fields = ['id', 'name', 'fields', 'totals', 'format', 'order']
+
+    # As chaves vêm do catálogo do FRONT e mudam com a tela. O servidor limpa
+    # (tipo, tamanho, repetidas) mas não confere contra lista nenhuma: recusar
+    # uma chave que sumiu faria um deploy do front esvaziar os presets — o
+    # pop-up ignora o que não conhece, que é o comportamento certo.
+    MAX_CHAVES = 120
+
+    def _chaves(self, valor):
+        if not isinstance(valor, list):
+            raise serializers.ValidationError('Formato inválido.')
+        limpas = []
+        for x in valor:
+            if isinstance(x, str) and 0 < len(x) <= 60 and x not in limpas:
+                limpas.append(x)
+        return limpas[:self.MAX_CHAVES]
+
+    def validate_fields(self, value):
+        return self._chaves(value)
+
+    def validate_totals(self, value):
+        return self._chaves(value)
+
+    def validate(self, attrs):
+        """Preset que não copia nada não é preferência, é lixo — e na barra do
+        pop-up ele seria um botão que não faz nada."""
+        campos = attrs.get('fields', getattr(self.instance, 'fields', None) or [])
+        totais = attrs.get('totals', getattr(self.instance, 'totals', None) or [])
+        if not campos and not totais:
+            raise serializers.ValidationError(
+                {'fields': 'Escolha ao menos um campo ou um total para o preset copiar.'})
+        return attrs
+
+
+class CopyPresetViewSet(viewsets.ModelViewSet):
+    """Os presets de cópia da OPERADORA (ver o model). Leitura para qualquer
+    usuário autenticado: quem copia a lista precisa vê-los, e eles não contêm
+    dado de ninguém — são só nomes de campo."""
+    queryset = ConfigCopyPreset.objects.all()
+    serializer_class = CopyPresetSerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_copy_presets')
 
 
 class ItineraryCategorySerializer(serializers.ModelSerializer):

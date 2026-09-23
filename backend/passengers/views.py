@@ -61,6 +61,12 @@ def _sniff_safe_content_type(file_path):
     return None
 
 
+# Teto do `?ids=`: é um atalho para ler ALGUMAS fichas de uma vez, não uma porta
+# para baixar o cadastro inteiro numa requisição. Uma lista de passageiros grande
+# do Fred tem ~200 pessoas; o dobro disso é folga suficiente.
+LIMITE_DE_IDS = 400
+
+
 class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelViewSet):
     # A tela de Passageiros escuta o scope 'stats' (o mesmo do painel), e não
     # 'passengers' — ver dashboard/signals.py.
@@ -94,6 +100,14 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             if self.request.query_params.get('para') == 'seletor':
                 from .serializers import PassengerPickerSerializer
                 return PassengerPickerSerializer
+            # `?para=completo`: a FICHA inteira, a mesma que o detalhe devolve —
+            # para quem precisa de campos que a listagem não carrega (endereço,
+            # documentos, preferências). Anda junto com `?ids=`: é para ler
+            # algumas fichas de uma vez, não para varrer o cadastro.
+            # Não expõe nada a mais: é o mesmo serializer do GET de cada uma
+            # (com o `SensitiveFieldsMixin`) sobre o mesmo queryset recortado.
+            if self.request.query_params.get('para') == 'completo':
+                return PassengerSerializer
             return PassengerListSerializer
         return PassengerSerializer
 
@@ -116,6 +130,14 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
                                                         'doc_number', 'issued_by')
                                                   .order_by('uploaded_at'),
                 to_attr='docs_pendentes'))
+        # `?ids=3,9,14`: estas fichas, nesta ordem de chegada. Quem tem uma lista
+        # de passageiros na mão (as linhas de uma lista de viagem, por exemplo) e
+        # precisa da ficha de cada um faria uma requisição por pessoa; numa lista
+        # de trinta isso é trinta idas ao servidor para montar uma tela só.
+        ids = self.request.query_params.get('ids')
+        if self.action == 'list' and ids:
+            pedidos = [int(x) for x in ids.split(',') if x.strip().isdigit()][:LIMITE_DE_IDS]
+            qs = qs.filter(pk__in=pedidos)
         # Usuário de agência só vê passageiros ligados à(s) própria(s) agência(s).
         scope = agency_scope_ids(self.request.user)
         if scope is not None:
@@ -645,6 +667,78 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         } for a in passenger.agencies.all()]
         return Response(data)
 
+    @action(detail=True, methods=['post'], url_path='documents/staging',
+            parser_classes=[MultiPartParser, FormParser])
+    def documents_staging(self, request, pk=None):
+        """A FOTO COMEÇA A SUBIR ASSIM QUE É ESCOLHIDA, enquanto se preenche.
+
+        É a mesma área de espera do link público (`doc_request_foto`), pela
+        porta de dentro: quem está na agência também fotografa o documento com
+        o celular e também ficava olhando um botão travado no fim, com a foto
+        inteira para subir de uma vez.
+
+        Aqui a foto sobe sozinha durante o preenchimento e fica presa ao
+        PASSAGEIRO + CARIMBO daquele envio, sem virar documento de ninguém — o
+        documento só nasce quando o formulário chega. Mandar de novo o mesmo
+        lado substitui: endireitar a foto não deixa a torta para trás.
+
+        O arquivo passa pela MESMA validação do envio final (a assinatura do
+        conteúdo manda, não a extensão) e imagem volta re-encodada em WebP, sem
+        EXIF e sem GPS — que numa foto de documento é a casa da pessoa.
+        """
+        if not has_any_perm(request.user, 'passengers_upload_docs'):
+            return Response({'error': 'Sem permissão.'}, status=403)
+        passenger = self.get_object()
+        _limpar_fotos_velhas()
+
+        # A ESPERA TEM IDENTIDADE PRÓPRIA, separada do carimbo de repetição do
+        # envio final. Os dois parecem a mesma coisa e não são: o carimbo é
+        # trocado sempre que o arquivo muda (senão uma resposta perdida faria o
+        # servidor devolver o documento ANTIGO e ignorar a foto nova), enquanto
+        # a espera tem de sobreviver a essa troca — trocar a frente não pode
+        # obrigar a subir o verso de novo.
+        carimbo = (request.data.get('staging_uid') or request.data.get('upload_uid') or '').strip()[:64]
+        lado = (request.data.get('lado') or 'frente').strip()
+        tipo = (request.data.get('doc_type') or '').strip()[:30]
+        if not carimbo or lado not in ('frente', 'verso'):
+            return Response({'error': 'Envio sem identificação.'}, status=400)
+        enviado = request.FILES.get('file')
+        if not enviado:
+            return Response({'error': 'Nenhum arquivo.'}, status=400)
+
+        try:
+            arquivo = validate_document_file(enviado)
+        except DjangoValidationError as e:
+            return Response({'error': e.messages[0] if e.messages else 'Arquivo rejeitado.'}, status=400)
+
+        anterior = DocumentUploadStaging.objects.filter(
+            passenger=passenger, carimbo=carimbo, doc_type=tipo, lado=lado).first()
+        if anterior:
+            anterior.apagar_com_arquivo()
+        espera = DocumentUploadStaging.objects.create(
+            passenger=passenger, carimbo=carimbo, doc_type=tipo, lado=lado, file=arquivo,
+            original_name=(enviado.name or '')[:255], file_size=getattr(arquivo, 'size', 0) or 0,
+            mime_type=getattr(arquivo, 'content_type', '') or '')
+        return Response({'ok': True, 'lado': lado, 'bytes': espera.file_size}, status=201)
+
+    @action(detail=True, methods=['post'], url_path='documents/staging/descartar')
+    def documents_staging_descartar(self, request, pk=None):
+        """Desistiu no meio — a foto que estava esperando some AGORA.
+
+        Sem isto ela só morreria na varredura por idade, e um documento que a
+        pessoa decidiu não mandar ficaria horas guardado no servidor."""
+        if not has_any_perm(request.user, 'passengers_upload_docs'):
+            return Response({'error': 'Sem permissão.'}, status=403)
+        passenger = self.get_object()
+        carimbo = (request.data.get('staging_uid') or request.data.get('upload_uid') or '').strip()[:64]
+        if not carimbo:
+            return Response({'ok': True, 'apagadas': 0})
+        apagadas = 0
+        for espera in list(DocumentUploadStaging.objects.filter(passenger=passenger, carimbo=carimbo)):
+            espera.apagar_com_arquivo()
+            apagadas += 1
+        return Response({'ok': True, 'apagadas': apagadas})
+
     @action(detail=True, methods=['get', 'post'], url_path='documents',
             parser_classes=[MultiPartParser, FormParser])
     def documents(self, request, pk=None):
@@ -678,10 +772,57 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
                 return Response(PassengerDocumentSerializer(ja, context={'request': request}).data,
                                 status=status.HTTP_200_OK)
 
-        serializer = PassengerDocumentSerializer(data=request.data, context={'request': request})
+        # A FOTO PODE JÁ TER SUBIDO (`documents/staging`): o caminho normal é ela
+        # estar esperando aqui, presa a este carimbo. O envio com o arquivo
+        # junto continua valendo — é o que mantém esta porta funcionando mesmo
+        # quando a área de espera falha no meio, e é o que os envios antigos
+        # fazem.
+        esperando = {}
+        espera_uid = (request.data.get('staging_uid') or carimbo or '').strip()[:64]
+        if espera_uid and not request.FILES.get('file'):
+            esperando = {e.lado: e for e in DocumentUploadStaging.objects.filter(
+                passenger=passenger, carimbo=espera_uid)}
+
+        def _da_espera(espera, padrao):
+            """O arquivo guardado vira um enviado — aberto de propósito.
+
+            `FieldFile` não está aberto até alguém pedir, e ler sem abrir
+            devolve vazio: o documento nascia com 0 byte e sem a marca da
+            emenda, que é o que revelou isto no teste."""
+            espera.file.open('rb')
+            try:
+                return SimpleUploadedFile(
+                    espera.original_name or padrao, espera.file.read(),
+                    espera.mime_type or 'application/octet-stream')
+            finally:
+                espera.file.close()
+
+        dados = request.data
+        if esperando.get('frente'):
+            # O ARQUIVO PRECISA APARECER NOS DOIS LUGARES, e não é capricho: o
+            # campo `file` do serializer lê de `data`, mas quem empilha as duas
+            # faces, converte para WebP e mede o tamanho lê de `request.FILES`
+            # (é o mesmo caminho do envio com os arquivos junto). Faltando de
+            # um lado, o documento nascia com zero byte e sem a marca da
+            # emenda — foi assim que o teste pegou.
+            #
+            # E `data` tem de ser uma CÓPIA: mexer em `request.FILES` depois de
+            # `request.data` já ter sido lido não muda mais nada.
+            dados = request.data.copy()
+            frente = _da_espera(esperando['frente'], 'documento')
+            dados['file'] = frente
+            request.FILES['file'] = frente
+            if esperando.get('verso'):
+                request.FILES['file_back'] = _da_espera(esperando['verso'], 'verso')
+
+        serializer = PassengerDocumentSerializer(data=dados, context={'request': request})
         if serializer.is_valid():
             try:
                 serializer.save(passenger=passenger, upload_uid=carimbo or None)
+                # Virou documento: a espera não tem mais razão de existir, e o
+                # arquivo dela é uma cópia a mais ocupando espaço.
+                for espera in esperando.values():
+                    espera.apagar_com_arquivo()
             except IntegrityError:
                 # Duas tentativas do mesmo envio chegaram juntas (a repetição
                 # partiu antes de a primeira terminar). Quem perdeu a corrida

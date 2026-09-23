@@ -106,6 +106,48 @@ class ConfigSpecialNeed(models.Model):
         return self.name
 
 
+class ConfigCopyPreset(models.Model):
+    """PRESET DE CÓPIA DA LISTA — o da OPERADORA, não o de uma pessoa.
+
+    O pop-up "Copiar dados" da lista de passageiros já tinha presets, mas eles
+    eram de cada usuário (`CalendarPreference.copy_presets`): quem montasse a
+    planilha da companhia aérea montava só para si, e o colega do lado remontava
+    a mesma coisa do zero — e com uma coluna a menos, que é como duas planilhas
+    do mesmo grupo chegam diferentes na aérea.
+
+    Aqui ficam os presets que a operadora define UMA vez e todo mundo usa. Os
+    pessoais continuam existindo ao lado: a casa dita o que é padrão, e cada um
+    guarda o seu jeito para o que é dele.
+
+    `campos` e `totais` são as CHAVES do catálogo do front
+    (`utils/camposParaCopiar.js` e `utils/resumoDaLista.js`). O servidor não as
+    confere de propósito: o catálogo é da tela e muda com ela, e recusar aqui
+    uma chave que sumiu faria um deploy do front esvaziar os presets de todo
+    mundo em silêncio — o pop-up simplesmente ignora o que não conhece.
+    """
+    FORMATOS = [
+        ('linhas',  'Em linhas (WhatsApp, e-mail)'),
+        ('tabela',  'Em tabela (planilha)'),
+        ('valores', 'Só os valores'),
+    ]
+
+    name   = models.CharField('Nome', max_length=60, unique=True)
+    fields = models.JSONField('Campos de cada passageiro', default=list, blank=True)
+    totals = models.JSONField('Totais da lista', default=list, blank=True)
+    format = models.CharField('Formato', max_length=10, choices=FORMATOS, default='linhas')
+    # A ordem em que aparecem na barra do pop-up: o preset mais usado da casa
+    # deve ser o primeiro, e ordem alfabética não sabe disso.
+    order  = models.IntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = 'Preset de cópia'
+        verbose_name_plural = 'Presets de cópia'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigLanguage(models.Model):
     name = models.CharField('Nome', max_length=100, unique=True)
 
