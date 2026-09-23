@@ -133,6 +133,16 @@ class Itinerary(models.Model):
     # Moeda base: código ISO-4217 (3 letras). Sem `choices` fixo — as opções vêm
     # das moedas cadastradas no Câmbio (Configurações › Câmbio).
     base_currency             = models.CharField('Moeda base', max_length=3, default='EUR')
+    # QUANTO SE DESCONTA de quem não quer a passagem ("sem o aéreo"). É UM VALOR
+    # DO ROTEIRO, e não de cada saída: a decisão é comercial, não do bilhete —
+    # quem compra sem o aéreo recebe o mesmo desconto saindo de onde sair (Fred,
+    # 23/09/2026). Antes vivia em `ItineraryDeparture`, com o argumento de que o
+    # bilhete de cada cidade custa o que custa; na prática a operadora anuncia um
+    # desconto só, e ter um por saída obrigava a repetir o mesmo número em todas.
+    # Vazio = este roteiro não se vende sem o aéreo. Vale para o contrato adiante.
+    without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
+    without_air_currency = models.CharField('Moeda do desconto sem o aéreo', max_length=3, blank=True, default='')
+    without_air_note     = models.CharField('Observação do sem o aéreo', max_length=200, blank=True, default='')
 
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
@@ -974,13 +984,10 @@ class ItineraryDeparture(models.Model):
     itinerary = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='departures')
     airport   = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Aeroporto de saída')
     expected_pax = models.PositiveIntegerField('Passageiros previstos', null=True, blank=True)  # p/ o cálculo de Valores
-    # QUANTO SE DESCONTA quando o passageiro não quer a passagem ("sem aéreo").
-    # É por SAÍDA porque o bilhete de cada cidade custa o que custa — descontar
-    # o mesmo de quem sai de Curitiba e de quem sai do Rio seria inventar. Vazio
-    # = não se vende sem o aéreo por aqui. Vale para o contrato mais adiante.
-    without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
-    without_air_currency = models.CharField('Moeda do desconto', max_length=3, blank=True, default='')
-    without_air_note     = models.CharField('Observação', max_length=200, blank=True, default='')
+    # O DESCONTO "SEM O AÉREO" SAIU DAQUI (23/09/2026): virou um valor do
+    # ROTEIRO (`Itinerary.without_air_value`). Ele era por saída, e a operadora
+    # anuncia um desconto só — repetir o mesmo número em cada aeroporto era
+    # trabalho que só criava divergência entre eles.
     order     = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:
