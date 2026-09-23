@@ -109,7 +109,11 @@ def sincronizar_lista(reservation):
                     is_block=not pid,
                     block_agency=('' if pid else (nome_agencia or pessoa.get('name') or 'Reserva')),
                     agency=agencia,
-                    responsible_user=reservation.responsavel,
+                    # O responsável DITO, e não `reservation.responsavel` (que
+                    # cai para quem digitou): sem ninguém declarado, a linha
+                    # fica sem responsável — é o que o aviso de assentos da
+                    # lista usa para não escrever a quem não pediu.
+                    responsible_user=reservation.responsible_user,
                     accommodation=nome,
                     enrollment_status=STATUS_RESERVADO,
                     departure_airport=pl.default_airport,
@@ -140,7 +144,7 @@ def sincronizar_lista(reservation):
                 is_block=not pid,
                 block_agency=('' if pid else (nome_agencia or (g.get('name') or '').strip() or 'Reserva')),
                 is_provisional=bool(not pid and (g.get('name') or '').strip()),
-                agency=agencia, responsible_user=reservation.responsavel,
+                agency=agencia, responsible_user=reservation.responsible_user,
                 accommodation=nome, enrollment_status=STATUS_RESERVADO,
                 departure_airport=pl.default_airport, order_in_list=ordem,
             )
@@ -373,10 +377,23 @@ def enviar_comprovante(reservation, passenger_list=None):
     # operador que digitou. Sem responsável dito, é quem fez (ver `responsavel`).
     user = reservation.responsavel
     email = (getattr(user, 'email', '') or '').strip()
-    # Sem responsável com e-mail a carta ainda sai — para a agência, que é quem
-    # vendeu. Só não há o que enviar quando não sobra nenhum destinatário.
-    destinos_agencia = [e for e in emails_da_agencia(reservation.agency)
-                        if e.lower() != email.lower()]
+
+    # ── A AGÊNCIA SÓ É AVISADA QUANDO HÁ UM RESPONSÁVEL DITO ────────────────
+    # Esta é a regra, e ela vale mais do que a comodidade de avisar: a operadora
+    # monta reserva em nome de agência o tempo todo enquanto ainda está fechando
+    # a viagem — segurando lugar, testando combinação de quarto, remontando o
+    # grupo. Cada uma dessas passagens disparava e-mail para TODOS os usuários
+    # da agência, que então ligavam perguntando de uma reserva que ainda não
+    # existia para eles. Dizer o responsável é o gesto que significa "isto já é
+    # da agência"; sem ele, a reserva é trabalho interno e ninguém de fora
+    # precisa saber. (Quando é a própria agência que reserva, o responsável é
+    # ela mesma — ver o `perform_create` do ReservationViewSet —, e por isso
+    # este caminho continua avisando quem vendeu.)
+    if reservation.responsible_user_id:
+        destinos_agencia = [e for e in emails_da_agencia(reservation.agency)
+                            if e.lower() != email.lower()]
+    else:
+        destinos_agencia = []
     if not email and not destinos_agencia:
         return False
 

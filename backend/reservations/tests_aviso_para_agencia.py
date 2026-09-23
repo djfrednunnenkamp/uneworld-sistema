@@ -1,8 +1,19 @@
-"""O comprovante da reserva vai para a agência, não só para o responsável.
+"""QUEM RECEBE O COMPROVANTE DA RESERVA — e, sobretudo, quem NÃO recebe.
 
-Quem vendeu precisa do papel na mão. Quando a operadora reserva em nome de uma
-agência, o responsável pode ser o operador que digitou — e a agência ficaria sem
-notícia da própria venda.
+A regra é uma só, e vale mais do que a comodidade de avisar (23/09/2026):
+
+    a AGÊNCIA só é avisada quando há um RESPONSÁVEL dito.
+
+Ela nasceu do trabalho de verdade: a operadora monta reserva em nome de agência
+o tempo todo enquanto ainda está fechando a viagem — segurando lugar, testando
+combinação de quarto, remontando o grupo. Cada uma dessas passagens disparava
+e-mail para TODOS os usuários da agência, que então ligavam perguntando de uma
+reserva que, para eles, ainda não existia.
+
+Dizer o responsável passou a ser o GESTO que significa "isto já é da agência".
+Sem ele, a reserva é trabalho interno: o comprovante vai só para quem a fez.
+Quando é a própria agência que reserva, o responsável é ela mesma (é o que a
+view grava), e por isso quem vendeu continua recebendo.
 """
 from unittest.mock import patch
 
@@ -24,6 +35,11 @@ class AvisoDaReservaParaAgenciaTest(TestCase):
         self.vendedora = User.objects.create_user(username='vend', email='vend@agencia.com',
                                                   password='pw12345678', first_name='Vera')
         AgencyMember.objects.create(agency=self.ag, user=self.vendedora)
+        # Uma segunda pessoa na agência: é ela que mostra a diferença entre
+        # "avisar o responsável" e "avisar a agência".
+        self.gerente = User.objects.create_user(username='ger', email='ger@agencia.com',
+                                                password='pw12345678', first_name='Gil')
+        AgencyMember.objects.create(agency=self.ag, user=self.gerente)
         self.reserva = Reservation.objects.create(itinerary=self.it, agency=self.ag,
                                                   created_by=self.operador, pax=2)
         ReservationRoom.objects.create(reservation=self.reserva, kind='terrestre', label='Duplo',
@@ -32,35 +48,56 @@ class AvisoDaReservaParaAgenciaTest(TestCase):
     def _destinos(self, mock):
         return sorted(c.args[0] for c in mock.call_args_list)
 
-    def test_a_agencia_recebe_junto_com_o_responsavel(self):
+    def test_SEM_responsavel_a_agencia_NAO_recebe_nada(self):
+        """A regra. A operadora segurou lugar sem dizer de quem é: ninguém na
+        agência pode ser incomodado por isso."""
+        self.assertIsNone(self.reserva.responsible_user)
         with patch('agenda.email_service.send_reservation_notice', return_value=True) as m:
             enviar_comprovante(self.reserva)
-        self.assertEqual(self._destinos(m), ['op@uneworld.com', 'vend@agencia.com'])
-        # Para a agência, o texto não trata o destinatário por responsável.
-        para_agencia = [c for c in m.call_args_list if c.args[0] == 'vend@agencia.com'][0]
+        # Só quem fez a reserva, para ter o registro do que segurou.
+        self.assertEqual(self._destinos(m), ['op@uneworld.com'])
+
+    def test_com_responsavel_dito_a_agencia_inteira_recebe(self):
+        """Dito o responsável, a reserva é da agência — e quem vendeu precisa do
+        papel na mão, não só quem foi nomeado."""
+        self.reserva.responsible_user = self.vendedora
+        self.reserva.save(update_fields=['responsible_user'])
+        with patch('agenda.email_service.send_reservation_notice', return_value=True) as m:
+            enviar_comprovante(self.reserva)
+        self.assertEqual(self._destinos(m), ['ger@agencia.com', 'vend@agencia.com'])
+        # Para quem não é o responsável, o texto não o trata por responsável.
+        para_agencia = [c for c in m.call_args_list if c.args[0] == 'ger@agencia.com'][0]
         self.assertTrue(para_agencia.kwargs.get('para_agencia'))
+        # E o operador que digitou sai da conta: ele não é o responsável.
+        self.assertNotIn('op@uneworld.com', self._destinos(m))
 
     def test_nao_manda_duas_vezes_para_o_mesmo_endereco(self):
-        """Agência reservando sozinha: o responsável JÁ é o usuário da agência."""
+        """Agência reservando sozinha: o responsável JÁ é o usuário da agência
+        (é o que a view grava), e ele não pode receber a mesma carta duas vezes."""
         self.reserva.created_by = self.vendedora
-        self.reserva.save(update_fields=['created_by'])
+        self.reserva.responsible_user = self.vendedora
+        self.reserva.save(update_fields=['created_by', 'responsible_user'])
         with patch('agenda.email_service.send_reservation_notice', return_value=True) as m:
             enviar_comprovante(self.reserva)
-        self.assertEqual(self._destinos(m), ['vend@agencia.com'])
+        self.assertEqual(self._destinos(m), ['ger@agencia.com', 'vend@agencia.com'])
 
     def test_conta_desativada_nao_recebe(self):
         self.vendedora.is_active = False
         self.vendedora.save(update_fields=['is_active'])
-        self.assertEqual(emails_da_agencia(self.ag), [])
+        self.assertEqual(emails_da_agencia(self.ag), ['ger@agencia.com'])
 
-    def test_sem_responsavel_com_email_a_agencia_ainda_recebe(self):
+    def test_sem_responsavel_e_sem_email_de_quem_fez_nao_sai_carta_nenhuma(self):
+        """Antes, ficar sem destinatário fazia a carta cair na agência. Hoje não
+        há a quem escrever — e não escrever é a resposta certa."""
         self.operador.email = ''
         self.operador.save(update_fields=['email'])
         with patch('agenda.email_service.send_reservation_notice', return_value=True) as m:
-            enviar_comprovante(self.reserva)
-        self.assertEqual(self._destinos(m), ['vend@agencia.com'])
+            self.assertFalse(enviar_comprovante(self.reserva))
+        self.assertEqual(self._destinos(m), [])
 
     def test_um_email_que_falha_nao_impede_o_outro(self):
+        self.reserva.responsible_user = self.vendedora
+        self.reserva.save(update_fields=['responsible_user'])
         outra = User.objects.create_user(username='v2', email='outro@agencia.com', password='pw12345678')
         AgencyMember.objects.create(agency=self.ag, user=outra)
         with patch('agenda.email_service.send_reservation_notice',
@@ -75,13 +112,15 @@ class AvisoDaReservaParaAgenciaTest(TestCase):
         (`EmailLog`) — que é justamente o que prova que a carta foi montada e
         endereçada certo."""
         from agenda.models import EmailLog
+        self.reserva.responsible_user = self.vendedora
+        self.reserva.save(update_fields=['responsible_user'])
         with self.settings(RESEND_API_KEY='', EMAIL_HOST=''):
             self.assertTrue(enviar_comprovante(self.reserva))
         destinos = sorted(EmailLog.objects.values_list('to', flat=True))
-        self.assertEqual(destinos, ['op@uneworld.com', 'vend@agencia.com'])
+        self.assertEqual(destinos, ['ger@agencia.com', 'vend@agencia.com'])
         self.assertTrue(all('Cancún' in s for s in EmailLog.objects.values_list('subject', flat=True)))
-        # O corpo endereçado à agência não trata o vendedor por responsável.
-        da_agencia = EmailLog.objects.get(to='vend@agencia.com')
+        # O corpo endereçado à agência não trata o destinatário por responsável.
+        da_agencia = EmailLog.objects.get(to='ger@agencia.com')
         self.assertIn('Agência X', da_agencia.html_body)
         self.assertNotIn('com você como', da_agencia.html_body)
 

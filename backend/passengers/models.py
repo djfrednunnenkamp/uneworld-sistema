@@ -384,7 +384,32 @@ class DocumentUploadStaging(models.Model):
     """
     LADOS = [('frente', 'Frente'), ('verso', 'Verso')]
 
-    request   = models.ForeignKey(DocumentRequest, on_delete=models.CASCADE, related_name='stagings')
+    """DUAS PORTAS, UMA ÁREA DE ESPERA.
+
+    A espera nasceu para o LINK (o passageiro manda a própria foto, sem estar
+    logado) e é presa ao pedido. O cadastro feito DE DENTRO do sistema tem o
+    mesmo problema — quem está na agência também fotografa o documento e também
+    esperava o "Enviar" para a foto começar a subir —, mas não tem pedido
+    nenhum: tem um passageiro e alguém logado.
+
+    Então quem identifica a espera muda conforme a porta:
+      · pelo link  → o PEDIDO (`request`), que já limita o que pode ser mandado
+                     e quando;
+      · por dentro → o PASSAGEIRO mais o CARIMBO daquele envio
+                     (`utils/carimboDoEnvio`), que é o que separa dois
+                     cadastros abertos ao mesmo tempo, por duas pessoas, para o
+                     mesmo passageiro.
+
+    Uma área só, e não duas parecidas: a validação do arquivo, a substituição ao
+    mandar de novo, a limpeza por idade e o apagar ao desistir valem para as
+    duas portas sem ninguém precisar lembrar de copiar.
+    """
+
+    request   = models.ForeignKey(DocumentRequest, on_delete=models.CASCADE, related_name='stagings',
+                                  null=True, blank=True)
+    passenger = models.ForeignKey('Passenger', on_delete=models.CASCADE, related_name='stagings',
+                                  null=True, blank=True)
+    carimbo   = models.CharField('Carimbo do envio', max_length=64, blank=True, default='')
     doc_type  = models.CharField('Tipo do documento', max_length=30)
     lado      = models.CharField('Lado', max_length=6, choices=LADOS, default='frente')
     file      = models.FileField('Arquivo', upload_to=staging_upload_path)
@@ -394,12 +419,30 @@ class DocumentUploadStaging(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        unique_together = [('request', 'doc_type', 'lado')]
+        constraints = [
+            # Uma foto por lado de cada tipo, em cada porta: mandar de novo
+            # (endireitou, tirou outra) SUBSTITUI, em vez de acumular arquivo
+            # no servidor a cada tentativa.
+            models.UniqueConstraint(fields=['request', 'doc_type', 'lado'],
+                                    condition=models.Q(request__isnull=False),
+                                    name='espera_unica_por_pedido'),
+            models.UniqueConstraint(fields=['passenger', 'carimbo', 'doc_type', 'lado'],
+                                    condition=models.Q(passenger__isnull=False),
+                                    name='espera_unica_por_carimbo'),
+            # Ou é de um pedido, ou é de um passageiro — nunca as duas coisas,
+            # nunca nenhuma. Uma linha órfã aqui seria um arquivo que ninguém
+            # apaga e ninguém usa.
+            models.CheckConstraint(
+                condition=(models.Q(request__isnull=False, passenger__isnull=True)
+                           | models.Q(request__isnull=True, passenger__isnull=False)),
+                name='espera_de_uma_porta_so'),
+        ]
         verbose_name = 'Foto em espera'
         verbose_name_plural = 'Fotos em espera'
 
     def __str__(self):
-        return f'{self.doc_type}/{self.lado} do pedido {self.request_id}'
+        onde = f'pedido {self.request_id}' if self.request_id else f'passageiro {self.passenger_id}'
+        return f'{self.doc_type}/{self.lado} do {onde}'
 
     def apagar_com_arquivo(self):
         """Some com o registro — e o arquivo vai junto.

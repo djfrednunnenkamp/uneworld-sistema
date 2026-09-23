@@ -17,7 +17,7 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
                   'itinerary_tab_order', 'contract_tab_order', 'drive_columns',
                   'nav_order', 'nav_hidden', 'nav_groups', 'nav_mode', 'table_columns', 'gallery_columns',
                   'map_style',
-                  'voucher_tab_colors', 'lamina_prompt', 'slides_prompt']
+                  'voucher_tab_colors', 'lamina_prompt', 'slides_prompt', 'copy_presets']
 
     def validate_gallery_columns(self, value):
         # Nº de colunas fixas da grade da Galeria. 0 = legado (o front cai no
@@ -27,6 +27,48 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
         except (TypeError, ValueError):
             return 0
         return max(0, min(60, n))
+
+    # ── Presets do "Copiar dados" da lista de passageiros ───────────────────
+    # O que o servidor NÃO faz aqui: conferir se cada chave de campo existe. O
+    # catálogo é do front e muda com a tela; guardar uma chave que sumiu é
+    # inofensivo (o pop-up ignora o que não conhece), enquanto recusá-la aqui
+    # faria um deploy do front apagar os presets de todo mundo em silêncio. O
+    # que ele faz é o que protege o banco: tipo, tamanho e quantidade.
+    MAX_PRESETS = 30
+    MAX_CAMPOS = 120
+    FORMATOS_DE_COPIA = ('linhas', 'tabela', 'valores')
+
+    def _lista_de_chaves(self, valor):
+        if not isinstance(valor, list):
+            return []
+        limpas = []
+        for x in valor:
+            if isinstance(x, str) and 0 < len(x) <= 60 and x not in limpas:
+                limpas.append(x)
+        return limpas[:self.MAX_CAMPOS]
+
+    def validate_copy_presets(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Formato inválido.')
+        saida = []
+        for item in value[:self.MAX_PRESETS]:
+            if not isinstance(item, dict):
+                continue
+            nome = (item.get('nome') or '').strip() if isinstance(item.get('nome'), str) else ''
+            campos = self._lista_de_chaves(item.get('campos'))
+            totais = self._lista_de_chaves(item.get('totais'))
+            # Preset sem nome não tem como ser clicado, e sem nada dentro não
+            # copiaria coisa alguma: nos dois casos é lixo, não preferência.
+            if not nome or not (campos or totais):
+                continue
+            formato = item.get('formato')
+            saida.append({
+                'nome': nome[:40],
+                'campos': campos,
+                'totais': totais,
+                'formato': formato if formato in self.FORMATOS_DE_COPIA else 'linhas',
+            })
+        return saida
 
     def validate_voucher_tab_colors(self, value):
         # Dict {status: '#RRGGBB'} para as abas dos vouchers. Só chaves conhecidas
