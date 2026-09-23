@@ -54,17 +54,68 @@ if [ ! -d "$FRONTEND_DIR" ]; then
   exit 1
 fi
 
+# ── A PORTA TEM DE ESTAR LIVRE ───────────────────────────────────────────────
+# Um runserver esquecido de uma sessão anterior continua segurando a 8000. O
+# novo sobe, não consegue o bind e fica de pé sem atender: a tela responde,
+# mas com o CÓDIGO VELHO — rota nova dá 404 e ninguém desconfia do servidor.
+# Foi o que custou uma manhã em 23/09/2026.
+#
+# A porta é o único critério: matar por NOME ("pkill -f runserver") derruba
+# qualquer outro projeto Django aberto na máquina.
+liberar_porta() {
+  local porta="$1" nome="$2"
+  local pids
+  pids=$(fuser "$porta/tcp" 2>/dev/null | tr -s ' ')
+  [ -z "$pids" ] && return 0
+  echo "[$nome] A porta $porta já estava ocupada — encerrando o que estava lá:"
+  for pid in $pids; do
+    echo "           PID $pid: $(ps -p "$pid" -o args= 2>/dev/null | cut -c1-90)"
+  done
+  fuser -k "$porta/tcp" >/dev/null 2>&1
+  sleep 1
+  if fuser "$porta/tcp" >/dev/null 2>&1; then
+    echo "ERRO: não consegui liberar a porta $porta. Veja quem está lá com: ss -ltnp | grep :$porta"
+    exit 1
+  fi
+}
+
+liberar_porta 8000 Backend
+liberar_porta 5173 Frontend
+
+# ── O BANCO ACOMPANHA O CÓDIGO ───────────────────────────────────────────────
+# Depois de um `git pull`, campo ou tabela nova só existe depois do migrate —
+# e o sintoma de esquecer é um erro de coluna inexistente no meio de uma tela.
+# Em desenvolvimento não há motivo para isso ser manual.
+PENDENTES=$("$PROJECT_DIR/venv/bin/python" "$BACKEND_DIR/manage.py" showmigrations --plan 2>/dev/null | grep -c '^\[ \]')
+if [ "${PENDENTES:-0}" -gt 0 ]; then
+  echo "[Backend]  $PENDENTES migração(ões) pendente(s) — aplicando..."
+  (cd "$BACKEND_DIR" && "$PROJECT_DIR/venv/bin/python" manage.py migrate --noinput) || {
+    echo "ERRO: o migrate falhou. O sistema não sobe com o banco atrás do código."
+    exit 1
+  }
+fi
+
 # Inicia o backend Django.
 # Usa o python do venv diretamente (não depende de 'source activate', que pode
 # quebrar se o venv foi criado em outro caminho — ex.: após renomear a pasta).
+# SEM `--noreload`: em desenvolvimento, salvar um .py tem de recarregar sozinho.
 echo "[Backend]  Iniciando Django na porta 8000..."
 echo "           $BACKEND_DIR"
 cd "$BACKEND_DIR"
 "$PROJECT_DIR/venv/bin/python" manage.py runserver 0.0.0.0:8000 &
 BACKEND_PID=$!
 
-# Aguarda o backend subir
-sleep 2
+# Aguarda o backend subir — e CONFERE. Um runserver que morreu no bind deixa o
+# script imprimindo "Sistema rodando" para um servidor que não existe.
+for _ in $(seq 1 20); do
+  fuser 8000/tcp >/dev/null 2>&1 && break
+  sleep 0.5
+done
+if ! fuser 8000/tcp >/dev/null 2>&1; then
+  echo "ERRO: o backend não subiu na porta 8000. Role a tela acima para ver o motivo."
+  kill $BACKEND_PID 2>/dev/null
+  exit 1
+fi
 
 # Inicia o frontend React (Vite)
 echo "[Frontend] Iniciando React na porta 5173..."
