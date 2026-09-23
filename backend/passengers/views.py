@@ -40,25 +40,7 @@ VIEW_PERMS = ('passengers_view_basic', 'passengers_view_full')
 # mime_type enviado pelo cliente no upload (A-10). Os uploads já são validados por
 # passengers.validators (só JPEG/PNG/PDF passam), então esta allowlist cobre todos
 # os arquivos legítimos; qualquer outra coisa cai em octet-stream + attachment.
-_SAFE_CONTENT_TYPES = {
-    b'\xff\xd8\xff':        'image/jpeg',   # JPEG
-    b'\x89PNG\r\n\x1a\n':  'image/png',    # PNG
-    b'%PDF':                'application/pdf',
-}
-
-
-def _sniff_safe_content_type(file_path):
-    """Lê os primeiros bytes e devolve um Content-Type seguro da allowlist, ou
-    None se o conteúdo não for um dos tipos previsíveis (nunca renderizar inline)."""
-    try:
-        with open(file_path, 'rb') as fh:
-            header = fh.read(16)
-    except OSError:
-        return None
-    for sig, ctype in _SAFE_CONTENT_TYPES.items():
-        if header.startswith(sig):
-            return ctype
-    return None
+from core.tipo_de_arquivo import tipo_seguro_de_arquivo as _sniff_safe_content_type
 
 
 # Teto do `?ids=`: é um atalho para ler ALGUMAS fichas de uma vez, não uma porta
@@ -1034,6 +1016,31 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
                   object_id=doc.id, object_repr=str(doc),
                   changes={'Visualização': {'antes': '—', 'depois': 'documento aberto/preview'}})
         ctype = _sniff_safe_content_type(file_path)
+
+        # MINIATURA (`?w=320`): a grade de documentos mostra o RG num quadrado de
+        # poucos centímetros, e o arquivo guardado tem até 4000 px de lado —
+        # baixá-lo inteiro para isso é o que fazia a tela demorar. A versão
+        # pequena é gerada na primeira vez e fica no MESMO storage privado,
+        # saindo por ESTA view, com a mesma permissão: a miniatura de um
+        # documento é tão sensível quanto ele.
+        #
+        # Só imagem. PDF continua inteiro — quem desenha a primeira página dele
+        # é o pdf.js, no navegador.
+        largura = request.GET.get('w')
+        if largura and ctype and ctype.startswith('image/'):
+            from django.core.files.storage import default_storage
+            from core import thumbs
+            menor = thumbs.miniatura_em_storage(default_storage, doc.file.name,
+                                                thumbs.largura_valida(largura))
+            if menor:
+                resp = FileResponse(default_storage.open(menor, 'rb'), content_type='image/webp')
+                resp['Content-Disposition'] = 'inline'
+                resp['X-Content-Type-Options'] = 'nosniff'
+                # `private`: pode ficar no navegador de quem tem acesso, nunca
+                # num cache compartilhado no caminho.
+                resp['Cache-Control'] = 'private, max-age=3600'
+                return resp
+
         if ctype is None:
             response = FileResponse(open(file_path, 'rb'), as_attachment=True,
                                     filename=os.path.basename(file_path))

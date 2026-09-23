@@ -123,14 +123,20 @@ def caminho_da_miniatura(origem: str, largura: int) -> str:
     return f'_thumbs/{largura}/{marca}.webp'
 
 
-def gerar_miniatura(origem: str, largura: int) -> str | None:
-    """Gera (se ainda não existe) e devolve o caminho da miniatura no storage.
+def miniatura_em_storage(storage, origem: str, largura: int) -> str | None:
+    """Gera (se ainda não existe) a miniatura de `origem` DENTRO de `storage`, e
+    devolve o caminho dela.
+
+    O storage é parâmetro porque o sistema tem dois, e a miniatura tem de ficar
+    no MESMO que o original: imagem pública vai para o bucket público, e
+    documento de passageiro fica no storage privado, saindo só pela view
+    autenticada que já serve o documento. Uma miniatura de RG no bucket público
+    seria um vazamento com aparência de otimização.
 
     Falha de geração devolve None em vez de estourar: a tela cai na imagem
     original, que é grande mas correta — uma foto que não aparece é pior do que
     uma foto pesada.
     """
-    storage = public_media_storage()
     destino = caminho_da_miniatura(origem, largura)
     try:
         if storage.exists(destino):
@@ -162,6 +168,12 @@ def gerar_miniatura(origem: str, largura: int) -> str | None:
         if not storage.exists(destino):
             return None
     return destino
+
+
+def gerar_miniatura(origem: str, largura: int) -> str | None:
+    """A miniatura de uma imagem PÚBLICA (o caminho já validado por
+    `caminho_de_origem`)."""
+    return miniatura_em_storage(public_media_storage(), origem, largura)
 
 
 @api_view(['GET'])
