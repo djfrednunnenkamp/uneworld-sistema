@@ -1630,6 +1630,11 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         from trips.services import sync_passenger_list_for_itinerary
         sync_passenger_list_for_itinerary(obj)
         _audit(request, 'publish', obj)
+        # O SITE SE ATUALIZA SOZINHO (24/09): antes a foto nova ficava só no
+        # banco até alguém clicar em "Publicar no site". Em segundo plano e
+        # depois do commit — ver sitecontent/publicacao.py.
+        from sitecontent.publicacao import disparar_em_segundo_plano
+        disparar_em_segundo_plano(f'roteiro {obj.pk} publicado')
         return Response(ItinerarySerializer(obj, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'])
@@ -1645,6 +1650,10 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         from trips.services import sync_passenger_list_for_itinerary
         sync_passenger_list_for_itinerary(obj)
         _audit(request, 'unpublish', obj)
+        # Sair do site também é publicação: sem o build, o roteiro seguiria no
+        # ar até o próximo deploy (ver sitecontent/publicacao.py).
+        from sitecontent.publicacao import disparar_em_segundo_plano
+        disparar_em_segundo_plano(f'roteiro {obj.pk} despublicado')
         return Response(ItinerarySerializer(obj, context=self.get_serializer_context()).data)
 
     # ── Foto PUBLICADA (o que o público / contrato deve ver). Se o roteiro está
@@ -2248,6 +2257,14 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     a.save(update_fields=['is_fixed', 'live_from', 'live_until'])
         _audit(request, 'update', itinerary, changes={'Agenda dos anexos': {
             'antes': f'{len(atuais)} promoção(ões)', 'depois': f'{len(novas)} promoção(ões); {len(mudancas_anexos)} anexo(s) conferidos'}})
+        # A AGENDA VAI PARA O SITE (24/09): o site aplica esta mesma regra
+        # (`uneworld-lp/lib/anexos-no-ar.ts`) lendo a agenda do roteiro vivo —
+        # sem republicar. Salvar aqui atualiza o site na hora; a virada das
+        # datas depois fica com o build diário de madrugada. Roteiro fora do
+        # site não tem o que atualizar.
+        if itinerary.is_published:
+            from sitecontent.publicacao import disparar_em_segundo_plano
+            disparar_em_segundo_plano(f'agenda do roteiro {itinerary.pk}')
         promos = itinerary.promotions.prefetch_related('images', 'hides_images')
         return Response({
             'promotions': ItineraryPromotionSerializer(promos, many=True).data,

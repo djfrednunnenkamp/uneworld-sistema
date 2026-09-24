@@ -1,7 +1,5 @@
 import logging
 
-import requests
-from django.conf import settings
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -10,6 +8,7 @@ from rest_framework.response import Response
 from users_api.permissions import has_any_perm
 
 from .models import HomeContent, HomeDestinationCard, SiteContent
+from .publicacao import FalhaNaPublicacao, PublicacaoNaoConfigurada, disparar_build_do_site
 from .serializers import HomeContentSerializer, HomeDestinationCardSerializer, SiteContentSerializer
 
 logger = logging.getLogger(__name__)
@@ -90,33 +89,14 @@ def publish_site(request):
     if not has_any_perm(request.user, 'home_content_edit', 'roteiros_publish'):
         return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
 
-    token = getattr(settings, 'GITHUB_TOKEN', '')
-    repo = getattr(settings, 'GITHUB_LP_REPO', '')
-    workflow = getattr(settings, 'GITHUB_LP_WORKFLOW', 'frontend-build-deploy.yml')
-    branch = getattr(settings, 'GITHUB_LP_BRANCH', 'master')
-    if not token or not repo:
+    try:
+        disparar_build_do_site(f'manual, usuário {request.user.pk}')
+    except PublicacaoNaoConfigurada:
         return Response(
             {'detail': 'Publicação automática não configurada (GITHUB_TOKEN/GITHUB_LP_REPO ausentes no servidor).'},
             status=status.HTTP_501_NOT_IMPLEMENTED,
         )
-
-    url = f'https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches'
-    try:
-        resp = requests.post(
-            url,
-            json={'ref': branch},
-            headers={
-                'Authorization': f'Bearer {token}',
-                'Accept': 'application/vnd.github+json',
-            },
-            timeout=15,
-        )
-    except requests.RequestException as e:
-        logger.exception('[SITECONTENT PUBLISH] falha ao chamar o GitHub: %s', e)
-        return Response({'detail': 'Falha ao contatar o GitHub.'}, status=status.HTTP_502_BAD_GATEWAY)
-
-    if resp.status_code not in (200, 201, 204):
-        logger.error('[SITECONTENT PUBLISH] GitHub respondeu %s: %s', resp.status_code, resp.text[:500])
-        return Response({'detail': f'GitHub respondeu {resp.status_code}.'}, status=status.HTTP_502_BAD_GATEWAY)
+    except FalhaNaPublicacao as e:
+        return Response({'detail': str(e)}, status=status.HTTP_502_BAD_GATEWAY)
 
     return Response({'detail': 'Publicação disparada. Pode levar alguns minutos até aparecer no site.'})
