@@ -283,7 +283,7 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             'issued_date', 'expiry_date', 'issued_by', 'extra_fields',
             'file',
             'original_name', 'file_size', 'mime_type', 'notes',
-            'uploaded_at', 'download_url', 'preview_url', 'divisao_y', 'dois_lados',
+            'uploaded_at', 'download_url', 'preview_url', 'divisao_y', 'dois_lados', 'recorte',
             # De onde veio e em que pé está a conferência (o que o cliente manda
             # entra como 'pending' e não vale até alguém olhar).
             'origin', 'review_status', 'review_note', 'reviewed_at', 'reviewed_by_name',
@@ -346,6 +346,15 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
 
     def get_display_name(self, obj):
         return nome_do_documento(obj, self.get_doc_type_label(obj))
+
+    def validate_recorte(self, valor):
+        """O RETÂNGULO CHEGA LIMPO OU NÃO CHEGA. Um recorte de largura negativa,
+        com texto no lugar do número ou apontando para fora da imagem viraria um
+        `crop` que estoura no meio de servir a prévia — e o documento sumiria da
+        tela de quem só queria olhá-lo. `normalizar` devolve `{}` (imagem
+        inteira) para tudo o que não faz sentido, que é a resposta segura."""
+        from core.recorte import normalizar
+        return normalizar(valor)
 
     def validate(self, attrs):
         request = self.context.get('request')

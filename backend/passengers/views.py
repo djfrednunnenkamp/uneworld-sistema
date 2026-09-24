@@ -956,6 +956,19 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         except RotacaoInvalida as e:
             return Response({'error': str(e)}, status=400)
 
+        # O RECORTE ACOMPANHA O GIRO. O retângulo aponta para pedaços da imagem
+        # em frações dela; girando os pixels sem girar o retângulo, o corte
+        # passaria a pegar outro lugar da foto — e ninguém ligaria uma coisa à
+        # outra. Girando UM LADO só, a geometria deixa de ser a da imagem
+        # inteira (a metade gira dentro dela), e não há retângulo equivalente:
+        # aí o enquadramento é desfeito, com isso dito no log.
+        from core.recorte import girar_recorte
+        recorte_antes = doc.recorte or {}
+        if lado:
+            doc.recorte = {}
+        else:
+            doc.recorte = girar_recorte(recorte_antes, graus=graus, espelho=espelho)
+
         from django.core.files.base import ContentFile
         nome_antigo = doc.file.name
         # Nome NOVO: o arquivo é servido por uma URL fixa (…/preview/), então
@@ -965,7 +978,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         doc.file.save(base, ContentFile(novo), save=False)
         doc.file_size = len(novo)
         doc.divisao_y = nova_divisao
-        doc.save(update_fields=['file', 'file_size', 'divisao_y'])
+        doc.save(update_fields=['file', 'file_size', 'divisao_y', 'recorte'])
         # O arquivo torto sai de cena (o `file` do modelo é ignorado no diff do
         # log, então o evento é registrado à mão, com o que foi feito).
         try:
@@ -978,6 +991,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             f'girado {graus}°' if graus else '',
             f'espelhado na {espelho}' if espelho else '',
             f'({lado})' if lado else '',
+            'o recorte foi desfeito' if (recorte_antes and not doc.recorte) else '',
         ]))
         log_event('update', model_name='PassengerDocument', model_label='Documento',
                   object_id=doc.id, object_repr=str(doc),
@@ -1017,6 +1031,33 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
                   changes={'Visualização': {'antes': '—', 'depois': 'documento aberto/preview'}})
         ctype = _sniff_safe_content_type(file_path)
 
+        # O RECORTE ENTRA AQUI, e não no arquivo (Fred, 24/09/2026: "cortar não
+        # pode ser destrutivo"). O documento guarda um retângulo; quem expõe
+        # serve a imagem já cortada, gerada UMA vez e guardada no mesmo storage
+        # privado (`core/recorte.py`). Desfazer o corte é apagar o retângulo —
+        # a foto inteira nunca saiu do disco.
+        #
+        # A partir daqui, `file_path`/`servir` é o arquivo CORTADO quando há
+        # corte, e o original quando não há; a miniatura sai dele também, senão
+        # a grade mostraria um enquadramento e o pop-up, outro.
+        #
+        # `?inteira=1` PULA O CORTE, e é o que o editor de recorte pede: a
+        # moldura é desenhada sobre a foto COMPLETA. Sem esta porta, reabrir o
+        # corte mostraria a imagem já cortada, e cada ajuste comeria um pedaço
+        # novo — o contrário de não-destrutivo.
+        servir, nome_no_storage = file_path, doc.file.name
+        inteira = request.GET.get('inteira') in ('1', 'true', 'sim')
+        if doc.recorte and not inteira and ctype and ctype.startswith('image/'):
+            from django.core.files.storage import default_storage
+            from core import recorte as recortes
+            cortado = recortes.recorte_em_storage(default_storage, doc.file.name, doc.recorte)
+            if cortado:
+                nome_no_storage = cortado
+                try:
+                    servir = default_storage.path(cortado)
+                except (NotImplementedError, ValueError):   # storage remoto
+                    servir = None
+
         # MINIATURA (`?w=320`): a grade de documentos mostra o RG num quadrado de
         # poucos centímetros, e o arquivo guardado tem até 4000 px de lado —
         # baixá-lo inteiro para isso é o que fazia a tela demorar. A versão
@@ -1030,7 +1071,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         if largura and ctype and ctype.startswith('image/'):
             from django.core.files.storage import default_storage
             from core import thumbs
-            menor = thumbs.miniatura_em_storage(default_storage, doc.file.name,
+            menor = thumbs.miniatura_em_storage(default_storage, nome_no_storage,
                                                 thumbs.largura_valida(largura))
             if menor:
                 resp = FileResponse(default_storage.open(menor, 'rb'), content_type='image/webp')
@@ -1046,7 +1087,9 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
                                     filename=os.path.basename(file_path))
             response['Content-Type'] = 'application/octet-stream'
         else:
-            response = FileResponse(open(file_path, 'rb'))
+            from django.core.files.storage import default_storage
+            corpo = open(servir, 'rb') if servir else default_storage.open(nome_no_storage, 'rb')
+            response = FileResponse(corpo)
             response['Content-Type'] = ctype
             response['Content-Disposition'] = 'inline'
         response['X-Content-Type-Options'] = 'nosniff'
@@ -1105,8 +1148,21 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
 
         filename = f"{slug(passenger_name)}_{slug(doc_type_label)}_{date_part}{ext}"
 
+        # O QUE SE BAIXA É O QUE SE VÊ. O recorte é uma decisão de quem cuida do
+        # documento (tirar a mesa, a mão, metade do teclado), e o arquivo baixado
+        # costuma ir direto para a companhia aérea ou para o hotel. Entregar aqui
+        # a foto com a bagunça em volta faria o corte parecer que não pegou — e
+        # nada se perde: o original continua no disco, a um "desfazer corte" de
+        # distância.
+        corpo = open(file_path, 'rb')
+        if doc.recorte:
+            from django.core.files.storage import default_storage
+            from core import recorte as recortes
+            cortado = recortes.recorte_em_storage(default_storage, doc.file.name, doc.recorte)
+            if cortado:
+                corpo = default_storage.open(cortado, 'rb')
         response = FileResponse(
-            open(file_path, 'rb'),
+            corpo,
             as_attachment=True,
             filename=filename,
         )
