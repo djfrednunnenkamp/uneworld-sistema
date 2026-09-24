@@ -915,6 +915,14 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     e.passenger    = p
                     e.is_block     = False
                     e.is_provisional = False
+                    # O RÓTULO DO BLOQUEIO MORRE AQUI. `block_agency` é o que
+                    # se escreve na linha enquanto ela não tem gente — o nome
+                    # da agência que segurou a vaga ou, num nome digitado à
+                    # mão, a própria pessoa ("bb"). Virando passageiro de
+                    # verdade, ele não é mais nem uma coisa nem outra: ficando,
+                    # aparecia na coluna AGÊNCIA como se a pessoa fosse de uma
+                    # agência chamada "bb" (relato do Fred, 24/09/2026).
+                    e.block_agency = ''
                     # Ao virar passageiro real, se ainda não tem embarque, herda o
                     # aeroporto padrão da lista.
                     if e.departure_airport_id is None:

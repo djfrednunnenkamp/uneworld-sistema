@@ -538,6 +538,8 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
 
     agency_name              = serializers.SerializerMethodField()
     agency_edit_id           = serializers.SerializerMethodField()
+    passenger_agency_ids     = serializers.SerializerMethodField()
+    passenger_agency_names   = serializers.SerializerMethodField()
     responsible_user_name    = serializers.SerializerMethodField()
     departure_airport_data   = serializers.SerializerMethodField()
     selected_passport_data   = serializers.SerializerMethodField()
@@ -553,7 +555,11 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             return a.name or a.company_name or str(a)
         if obj.agency:
             return _name(obj.agency)
-        if obj.block_agency:
+        # `block_agency` SÓ É AGÊNCIA QUANDO NÃO É NOME DE GENTE. No bloqueio
+        # provisório ele guarda o nome digitado à mão (não há outro campo para
+        # ele), e devolvê-lo aqui fazia a coluna AGÊNCIA dizer que a pessoa era
+        # de uma agência chamada "bb" — que é o nome dela.
+        if obj.block_agency and not obj.is_provisional:
             return obj.block_agency
         # Sem agência específica nesta inscrição — usa as agências vinculadas
         # ao cadastro do passageiro (Passenger.agencies). Se tiver mais de
@@ -562,6 +568,24 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             names = [_name(a) for a in obj.passenger.agencies.all()]
             return ', '.join(filter(None, names))
         return ''
+
+    def get_passenger_agency_ids(self, obj):
+        """As agências do CADASTRO do passageiro — as que a tela pode oferecer
+        ao vincular uma agência a esta linha, e contra as quais ela confere se
+        a agência escrita aqui é mesmo dele. Usa o prefetch de
+        `passenger__agencies` que a view já faz (não é uma consulta por linha)."""
+        if not obj.passenger_id:
+            return []
+        return [a.id for a in obj.passenger.agencies.all()]
+
+    def get_passenger_agency_names(self, obj):
+        """As mesmas agências, escritas — é o que o balão mostra quando a
+        agência da linha não é nenhuma delas."""
+        if not obj.passenger_id:
+            return ''
+        nomes = [(a.company_name if a.person_type == 'fisica' else a.name) or a.name or a.company_name or str(a)
+                 for a in obj.passenger.agencies.all()]
+        return ', '.join(filter(None, nomes))
 
     def get_agency_edit_id(self, obj):
         # Agência editável a partir desta inscrição (para abrir o cadastro numa
@@ -690,6 +714,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
         model  = ListEnrollment
         fields = [
             'id', 'passenger', 'agency', 'agency_name', 'agency_edit_id',
+            'passenger_agency_ids', 'passenger_agency_names',
             'responsible_user', 'responsible_user_name',
             'is_block', 'block_agency', 'is_provisional', 'origin', 'reserva_de_agencia',
             'passenger_name', 'passenger_cpf', 'passenger_email', 'passenger_phone',
