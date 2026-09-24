@@ -2366,14 +2366,19 @@ def _id_do_pais_da_casa():
     Vive aqui, com um nome que se procura, porque o dia em que houver operadora
     fora do Brasil é aqui que se troca por uma configuração — e não em cada
     tela que busca cidade.
+
+    SEM CACHE, de propósito. Ele foi guardado por uma hora e isso criou um
+    defeito de gente grande: o id ficava preso na memória do processo, e quando
+    o catálogo era recriado (a importação de lugares apaga e regrava) a busca
+    passava a preferir OUTRO país — o que tivesse herdado aquele id. A suíte
+    inteira pegou o mesmo problema de um jeito mais barato: com o cache vivo
+    entre testes, "cancun" abria em Changchun, porque o id guardado apontava
+    para a China no banco daquele teste.
+
+    O que se poupava era uma consulta por chave primária indexada, uma vez por
+    busca sem contexto — nada perto de servir a cidade errada.
     """
-    from django.core.cache import cache
-    guardado = cache.get('pais_da_casa_id')
-    if guardado is not None:
-        return guardado or None
-    pais = ConfigCountry.objects.filter(code__iexact='BR').values_list('id', flat=True).first()
-    cache.set('pais_da_casa_id', pais or 0, 60 * 60)
-    return pais
+    return ConfigCountry.objects.filter(code__iexact='BR').values_list('id', flat=True).first()
 
 
 class CityViewSet(viewsets.ModelViewSet):
