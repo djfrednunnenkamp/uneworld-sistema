@@ -2257,6 +2257,14 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     a.save(update_fields=['is_fixed', 'live_from', 'live_until'])
         _audit(request, 'update', itinerary, changes={'Agenda dos anexos': {
             'antes': f'{len(atuais)} promoção(ões)', 'depois': f'{len(novas)} promoção(ões); {len(mudancas_anexos)} anexo(s) conferidos'}})
+        # A AGENDA VAI PARA O SITE (24/09): o site aplica esta mesma regra
+        # (`uneworld-lp/lib/anexos-no-ar.ts`) lendo a agenda do roteiro vivo —
+        # sem republicar. Salvar aqui atualiza o site na hora; a virada das
+        # datas depois fica com o build diário de madrugada. Roteiro fora do
+        # site não tem o que atualizar.
+        if itinerary.is_published:
+            from sitecontent.publicacao import disparar_em_segundo_plano
+            disparar_em_segundo_plano(f'agenda do roteiro {itinerary.pk}')
         promos = itinerary.promotions.prefetch_related('images', 'hides_images')
         return Response({
             'promotions': ItineraryPromotionSerializer(promos, many=True).data,

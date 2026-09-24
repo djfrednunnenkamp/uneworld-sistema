@@ -117,3 +117,35 @@ class BotaoManualContinuaFuncionandoTest(TestCase):
         with mock.patch('sitecontent.publicacao.requests.post', return_value=resposta(401)):
             r = self.client.post('/api/sitecontent/publish/')
         self.assertEqual(r.status_code, 502)
+
+
+@mock.patch('sitecontent.publicacao.Thread', ThreadNaHora)
+class AgendaDosAnexosDisparaOSiteTest(TestCase):
+    """Salvar a agenda de lâminas/vídeos atualiza o site (24/09): o site lê a
+    agenda do roteiro vivo, sem republicar — mas só se o roteiro está no site."""
+
+    def setUp(self):
+        u = User.objects.create_user('op', 'op@x.com', 'pw12345678')
+        u.is_superuser = True; u.is_staff = True; u.save()
+        UserPermissions.objects.get_or_create(user=u)
+        self.client = APIClient(); self.client.force_authenticate(u)
+        self.rot = Itinerary.objects.create(name='Roteiro')
+
+    def salvar_agenda(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.put(f'/api/itineraries/{self.rot.id}/promotions/agenda/',
+                                {'promotions': [], 'anexos': {}}, format='json')
+        self.assertEqual(r.status_code, 200, getattr(r, 'data', r))
+
+    @override_settings(**CONFIGURADO)
+    def test_roteiro_publicado_dispara(self):
+        self.rot.is_published = True; self.rot.save(update_fields=['is_published'])
+        with mock.patch('sitecontent.publicacao.requests.post', return_value=resposta(204)) as post:
+            self.salvar_agenda()
+        post.assert_called_once()
+
+    @override_settings(**CONFIGURADO)
+    def test_roteiro_fora_do_site_nao_dispara(self):
+        with mock.patch('sitecontent.publicacao.requests.post') as post:
+            self.salvar_agenda()
+        post.assert_not_called()
