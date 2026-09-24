@@ -259,7 +259,7 @@ class ItineraryDepartureSerializer(serializers.ModelSerializer):
     class Meta:
         model  = ItineraryDeparture
         fields = ['id', 'itinerary', 'airport', 'airport_data', 'expected_pax', 'order',
-                  'without_air_value', 'without_air_currency', 'without_air_note', 'flights_count']
+                  'flights_count']
 
     def get_flights_count(self, obj):
         n = getattr(obj, 'n_voos', None)
@@ -914,6 +914,9 @@ class ItinerarySerializer(DatasVaziasSaoNulas, serializers.ModelSerializer):
                   'transport_clauses', 'transport_clauses_data',
                   'category', 'category_name', 'continent', 'continent_name', 'continents', 'continents_data',
                   'base_currency',
+                  # O desconto de quem não quer a passagem — do ROTEIRO, não de
+                  # cada saída (ver o model).
+                  'without_air_value', 'without_air_currency', 'without_air_note',
                   'accommodation_lines',
                   'payment_plan', 'payment_plans', 'down_payment_rounding', 'installment_rounding',
                   'a_vista_discount_mode', 'a_vista_discount_value', 'a_vista_payment_method',

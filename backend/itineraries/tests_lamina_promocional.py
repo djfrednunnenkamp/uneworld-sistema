@@ -334,7 +334,8 @@ class ApiDaAgendaTests(TestCase):
         self._put([{'name': 'BF', 'ends_on': '2026-11-30', 'image_ids': [self.lamina2.id, self.video.id]}])
         r = self.client.post(f'/api/itineraries/{self.it.id}/duplicate/', data={'name': 'ZZ Cópia'}, content_type='application/json')
         self.assertIn(r.status_code, (200, 201), r.content[:300])
-        copia = Itinerary.objects.exclude(pk=self.it.pk).get(name='ZZ Cópia')
+        # O nome sai maiúsculo do `save()` (ver `tests_nome_em_maiusculo`).
+        copia = Itinerary.objects.exclude(pk=self.it.pk).get(name='ZZ CÓPIA')
         p = copia.promotions.get()
         self.assertEqual(p.name, 'BF')
         self.assertEqual(p.images.count(), 2)

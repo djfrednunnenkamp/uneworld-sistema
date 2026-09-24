@@ -64,9 +64,15 @@ class BuscaDeLugarTest(TestCase):
         achados = buscar_lugares('porto', niveis=niveis, pais_fixo=pais)
         self.assertEqual(self.nomes(achados), ['Porto Alegre'], 'cidade brasileira não oferece o Porto de Portugal')
 
-    def test_sem_texto_nao_devolve_o_mundo(self):
-        self.assertEqual(buscar_lugares(''), [])
-        self.assertEqual(buscar_lugares('   '), [])
+    def test_sem_texto_vem_sugestao_curta_e_nao_o_mundo(self):
+        """Antes devolvia lista vazia; desde 24/09/2026 o campo ABRE com
+        sugestões do país da casa (ver `tests_lugar_abre_no_brasil`). O que
+        continua valendo é o limite: uma lista curta, e não o catálogo — são 3,4
+        milhões de lugares do outro lado."""
+        sugeridos = buscar_lugares('', limite=8)
+        self.assertTrue(sugeridos, 'a lista aberta mostra alguma coisa')
+        self.assertLessEqual(len(sugeridos), 8 * 3, 'no máximo o limite por nível')
+        self.assertEqual(buscar_lugares('   ', limite=8), sugeridos, 'espaço é o mesmo que vazio')
 
 
 class PortaDaBuscaTest(TestCase):

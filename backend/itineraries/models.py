@@ -8,6 +8,7 @@ from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
 from django.utils.text import slugify
 
+from core.listasDoRoteiro import CAMPOS_DE_LISTA, garantir_ids
 from core.storages import public_media_storage
 
 
@@ -133,6 +134,16 @@ class Itinerary(models.Model):
     # Moeda base: código ISO-4217 (3 letras). Sem `choices` fixo — as opções vêm
     # das moedas cadastradas no Câmbio (Configurações › Câmbio).
     base_currency             = models.CharField('Moeda base', max_length=3, default='EUR')
+    # QUANTO SE DESCONTA de quem não quer a passagem ("sem o aéreo"). É UM VALOR
+    # DO ROTEIRO, e não de cada saída: a decisão é comercial, não do bilhete —
+    # quem compra sem o aéreo recebe o mesmo desconto saindo de onde sair (Fred,
+    # 23/09/2026). Antes vivia em `ItineraryDeparture`, com o argumento de que o
+    # bilhete de cada cidade custa o que custa; na prática a operadora anuncia um
+    # desconto só, e ter um por saída obrigava a repetir o mesmo número em todas.
+    # Vazio = este roteiro não se vende sem o aéreo. Vale para o contrato adiante.
+    without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
+    without_air_currency = models.CharField('Moeda do desconto sem o aéreo', max_length=3, blank=True, default='')
+    without_air_note     = models.CharField('Observação do sem o aéreo', max_length=200, blank=True, default='')
 
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')
@@ -366,6 +377,33 @@ class Itinerary(models.Model):
         return self._compose_slug(self.name, self.start_date, self.end_date)
 
     def save(self, *args, **kwargs):
+        # O NOME DO ROTEIRO É MAIÚSCULO (Fred, 23/09/2026). É assim que ele
+        # aparece em tudo o que sai da casa — lista, contrato, PDF, voucher,
+        # etiqueta —, e uniformizar na TELA deixaria de fora quem grava por
+        # outro caminho: a importação, o "montar com IA", a duplicação, a API.
+        # Aqui é o único lugar por onde todos passam.
+        #
+        # O SLUG NÃO MUDA com isto: `slugify` já minúscula tudo, então
+        # "China Imperial" e "CHINA IMPERIAL" dão o mesmo endereço — nenhuma URL
+        # pública quebra ao normalizar os nomes antigos.
+        if self.name:
+            self.name = self.name.strip().upper()
+
+        # TODO ITEM DE LISTA TEM id (Fred, 24/09/2026). O id liga o item do
+        # "Opcionais" ao custo que o precifica (Valores › Opcionais) e ao trecho
+        # anexado no Dia a Dia. Quem escreve pela tela sempre teve; quem escreve
+        # de fora — a importação com IA, um template antigo, a duplicação — não,
+        # e aí a aba Opcionais dos Valores nem aparecia: não havia opcional que
+        # um custo pudesse apontar. Aqui, como no nome acima, é o único lugar por
+        # onde todos passam. Item que já tem id mantém o dele (trocá-lo a cada
+        # gravação faria o custo ligado perder o alvo).
+        for campo in CAMPOS_DE_LISTA:
+            atual = getattr(self, campo, '') or ''
+            if atual:
+                com_id = garantir_ids(atual)
+                if com_id != atual:
+                    setattr(self, campo, com_id)
+
         # O slug segue o título + as datas AUTOMATICAMENTE — mas só enquanto não
         # for personalizado. Regenera quando: (a) não há slug; ou (b) o nome/datas
         # mudaram, o usuário NÃO enviou um slug diferente, e o slug antigo ainda
@@ -974,13 +1012,10 @@ class ItineraryDeparture(models.Model):
     itinerary = models.ForeignKey(Itinerary, on_delete=models.CASCADE, related_name='departures')
     airport   = models.ForeignKey('config_api.Airport', null=True, blank=True, on_delete=models.SET_NULL, related_name='+', verbose_name='Aeroporto de saída')
     expected_pax = models.PositiveIntegerField('Passageiros previstos', null=True, blank=True)  # p/ o cálculo de Valores
-    # QUANTO SE DESCONTA quando o passageiro não quer a passagem ("sem aéreo").
-    # É por SAÍDA porque o bilhete de cada cidade custa o que custa — descontar
-    # o mesmo de quem sai de Curitiba e de quem sai do Rio seria inventar. Vazio
-    # = não se vende sem o aéreo por aqui. Vale para o contrato mais adiante.
-    without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
-    without_air_currency = models.CharField('Moeda do desconto', max_length=3, blank=True, default='')
-    without_air_note     = models.CharField('Observação', max_length=200, blank=True, default='')
+    # O DESCONTO "SEM O AÉREO" SAIU DAQUI (23/09/2026): virou um valor do
+    # ROTEIRO (`Itinerary.without_air_value`). Ele era por saída, e a operadora
+    # anuncia um desconto só — repetir o mesmo número em cada aeroporto era
+    # trabalho que só criava divergência entre eles.
     order     = models.PositiveIntegerField('Ordem', default=0)
 
     class Meta:

@@ -497,9 +497,18 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     used[key] = n + 1
                     fname = f'{base}{ext}' if n == 0 else f'{base} ({n + 1}){ext}'
                     try:
-                        d.file.open('rb')
-                        zf.writestr(f'{folder}/{fname}', d.file.read())
-                        d.file.close()
+                        # O ZIP LEVA O DOCUMENTO COMO ELE É VISTO (Fred,
+                        # 24/09/2026: "quando eu baixar, ele já me manda tudo
+                        # cropadinho, no tamanho que eu defini"). O recorte é um
+                        # retângulo guardado ao lado do arquivo, e quem expõe o
+                        # documento é quem corta — aqui inclusive, senão a
+                        # agência enquadrava o passaporte e recebia de volta a
+                        # foto com a mesa em volta.
+                        from django.core.files.storage import default_storage
+
+                        from core.recorte import abrir_como_visto
+                        with abrir_como_visto(default_storage, d.file.name, d.recorte) as fh:
+                            zf.writestr(f'{folder}/{fname}', fh.read())
                         count += 1
                     except Exception:
                         continue

@@ -139,7 +139,10 @@ def normalize_row(raw):
         avisos.append(f'Validade do passaporte: {erro_val}.')
 
     n['is_foreign'] = fold(raw.get('is_foreign') or '') in SIM
-    n['nationality'] = n['nationality'] or ('' if n['is_foreign'] else 'BRASILEIRA')
+    # A NACIONALIDADE VEM DA PLANILHA, OU NÃO VEM (Fred, 24/09/2026). Quem não
+    # marcou "estrangeiro" ganhava 'BRASILEIRA' de brinde — e era esse palpite
+    # que fazia a ficha importada abrir com a identidade meio preenchida por
+    # ninguém. Coluna em branco entra em branco, e a tela cobra depois.
     return n, avisos
 
 
