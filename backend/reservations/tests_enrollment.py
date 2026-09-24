@@ -428,3 +428,36 @@ class ResponsavelEEstadoDeCadaPessoaTest(BaseReservaLista):
         a cópia existe para o módulo não importar modelo, não para divergir."""
         from reservations.rooms import STATUS_DA_LINHA
         self.assertEqual(list(STATUS_DA_LINHA), list(ListEnrollment.STATUS_CHOICES))
+
+
+class ReservaSemAgenciaTest(BaseReservaLista):
+    """A operadora também vende DIRETO — e o passageiro dessa venda não
+    pertence a agência nenhuma (Fred, 24/09/2026: *"eu posso botar o passageiro
+    sem uma agência"*).
+
+    O contrato já nascia assim (`Contract.agency` é nulo desde sempre); era só
+    a reserva que exigia uma, e quem montava um grupo misto tinha de inventar
+    uma agência para quem não tinha."""
+
+    def test_a_reserva_pode_nascer_sem_agencia(self):
+        res = Reservation.objects.create(itinerary=self.it, agency=None, pax=1,
+                                         original_pax=1, status='pendente', created_by=self.user)
+        self.assertIsNone(res.agency_id)
+
+    def test_sem_agencia_a_lista_recebe_a_pessoa_do_mesmo_jeito(self):
+        res = Reservation.objects.create(itinerary=self.it, agency=None, pax=2,
+                                         original_pax=2, status='pendente', created_by=self.user)
+        self.quarto(res, [{'name': 'Ana Lima', 'passenger': self.ana.id}, {'name': ''}])
+        _, criadas = sincronizar_lista(res)
+        self.assertEqual(len(criadas), 2)
+        for e in criadas:
+            self.assertIsNone(e.agency_id)
+        # O lugar sem nome continua sendo um bloqueio — só que sem nome de
+        # agência para carimbar nele.
+        vaga = [e for e in criadas if e.passenger_id is None][0]
+        self.assertTrue(vaga.is_block)
+        self.assertEqual(vaga.block_agency, 'Reserva')
+
+    def test_o_comprovante_nao_tenta_avisar_agencia_nenhuma(self):
+        from reservations.enrollment import emails_da_agencia
+        self.assertEqual(emails_da_agencia(None), [])

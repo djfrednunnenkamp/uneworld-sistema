@@ -28,6 +28,10 @@ def _sao_da_agencia(ids, agency_id):
     ids = {int(i) for i in ids if i}
     if not ids:
         return True
+    # Reserva SEM agência (venda direta da operadora) não tem de quem escolher
+    # um responsável: não há agência a que ele pertença.
+    if agency_id is None:
+        return False
     achados = set(AgencyMember.objects
                   .filter(agency_id=agency_id, user_id__in=ids)
                   .values_list('user_id', flat=True))
@@ -171,13 +175,15 @@ class ReservationViewSet(viewsets.ModelViewSet):
             else:
                 raise PermissionDenied('Você só pode criar reservas para a sua agência.')
         else:
-            # Usuário interno (operadora) criando em nome de uma agência: exige a
-            # permissão específica de criar reserva para agência.
-            if not (user.is_superuser or has_any_perm(user, 'reservas_create_agency')):
+            # Usuário interno (operadora). EM NOME DE UMA AGÊNCIA exige a
+            # permissão específica; SEM AGÊNCIA é venda direta da operadora e
+            # basta a permissão de criar reserva (já exigida em
+            # `get_permissions`) — o passageiro que não pertence a agência
+            # nenhuma não pode obrigar ninguém a inventar uma para ele, e o
+            # contrato que nasce daí já aceita ficar sem agência.
+            if agency is not None and not (user.is_superuser or has_any_perm(user, 'reservas_create_agency')):
                 raise PermissionDenied('Você não tem permissão para criar reservas em nome de uma agência.')
-            if agency is None:
-                raise ValidationError({'agency': 'Informe a agência da reserva.'})
-            agency_id = agency.id
+            agency_id = agency.id if agency is not None else None
 
         """Prazo e responsável — as duas coisas mudam conforme QUEM reserva.
 
