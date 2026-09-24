@@ -14,9 +14,18 @@ def secure_upload_path(instance, filename):
 def staging_upload_path(instance, filename):
     """A foto que ainda está esperando o formulário. Mesmo storage privado dos
     documentos (não é servida por URL nenhuma) e nome sorteado — quem souber o
-    caminho de um não adivinha o do outro."""
+    caminho de um não adivinha o do outro.
+
+    A PASTA DIZ DE QUEM É A ESPERA. São duas portas: a do LINK (presa a um
+    pedido) e a de DENTRO (presa a um passageiro). Só o pedido entrava no
+    caminho, então tudo o que vinha da agência caía numa pasta chamada
+    literalmente "None" — um monte de foto de documento junta, sem dizer de
+    quem, e impossível de conferir a olho quando alguém pergunta o que está
+    guardado ali (Fred, 24/09/2026).
+    """
     ext = os.path.splitext(filename)[1].lower()
-    return f"doc_staging/{instance.request_id}/{uuid.uuid4().hex}{ext}"
+    dono = f'pedido-{instance.request_id}' if instance.request_id else f'passageiro-{instance.passenger_id}'
+    return f"doc_staging/{dono}/{uuid.uuid4().hex}{ext}"
 
 
 class Passenger(models.Model):
