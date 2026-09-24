@@ -51,7 +51,13 @@ class Passenger(models.Model):
     other_languages   = models.TextField('Outras línguas', blank=True)
     birth_date  = models.DateField('Data de nascimento', null=True, blank=True)
     birth_place = models.CharField('Local de nascimento', max_length=200, blank=True)
-    nationality        = models.CharField('Nacionalidade principal', max_length=100, default='BRASILEIRA', blank=True)
+    # NASCE VAZIA (Fred, 24/09/2026: "o Brasil não pode vir pré-preenchido").
+    # O campo vinha com 'BRASILEIRA' de fábrica, então todo passageiro criado
+    # sem passar por ele — importação, cadastro rápido, link do passageiro —
+    # nascia com uma nacionalidade que ninguém informou. Num campo de
+    # IDENTIDADE isso é pior do que vazio: vazio a tela cobra (é obrigatório e
+    # tem estrela), preenchido sozinho passa por conferido.
+    nationality        = models.CharField('Nacionalidade principal', max_length=100, blank=True)
     other_nationalities= models.TextField('Outras nacionalidades', blank=True)
     gender      = models.CharField('Gênero', max_length=100, blank=True)  # armazena nome completo (ex: "Feminino")
     profession  = models.CharField('Profissão', max_length=200, blank=True)
