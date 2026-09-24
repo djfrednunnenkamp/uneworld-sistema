@@ -120,6 +120,7 @@ TRACKED_MODELS = {
     'ConfigInclusion':      'Item incluso',
     'ConfigSpecialDate':    'Data especial',
     'ConfigContinent':      'Continente',
+    'ConfigCopyPreset':     'Preset de cópia de dados',
     'ConfigPaymentMethod':  'Forma de pagamento',
     'ConfigPaymentPlan':    'Plano de pagamento',
     'ConfigExchangeRate':   'Câmbio',

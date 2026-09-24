@@ -118,7 +118,10 @@ class AvisoDaReservaParaAgenciaTest(TestCase):
             self.assertTrue(enviar_comprovante(self.reserva))
         destinos = sorted(EmailLog.objects.values_list('to', flat=True))
         self.assertEqual(destinos, ['ger@agencia.com', 'vend@agencia.com'])
-        self.assertTrue(all('Cancún' in s for s in EmailLog.objects.values_list('subject', flat=True)))
+        # O NOME DO ROTEIRO É MAIÚSCULO desde 23/09/2026 (`Itinerary.save`): é
+        # assim que ele sai em tudo o que a casa manda, inclusive no assunto
+        # deste e-mail. A comparação segue sendo pelo nome, sem caixa.
+        self.assertTrue(all('CANCÚN' in s.upper() for s in EmailLog.objects.values_list('subject', flat=True)))
         # O corpo endereçado à agência não trata o destinatário por responsável.
         da_agencia = EmailLog.objects.get(to='ger@agencia.com')
         self.assertIn('Agência X', da_agencia.html_body)

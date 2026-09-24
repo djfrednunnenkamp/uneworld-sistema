@@ -5,6 +5,7 @@ import mimetypes
 from django.contrib import admin
 from django.urls import path, include, re_path
 from django.conf import settings
+from core import thumbs
 from django.http import FileResponse, HttpResponse, HttpResponseNotFound
 from django.utils._os import safe_join
 
@@ -83,10 +84,16 @@ def _serve_media_range(request, path):
         resp = FileResponse(open(full, 'rb'), content_type=ctype)
         resp['Content-Length'] = str(size)
     resp['Accept-Ranges'] = 'bytes'
-    # Sem isto, o navegador cacheia a resposta heuristicamente (Last-Modified sem
-    # Cache-Control) e, se cacheou uma versão SEM Range no passado, serve ela do
-    # cache e o vídeo trava preto. no-cache = sempre revalida antes de reusar.
-    resp['Cache-Control'] = 'no-cache'
+    # CACHE: o nome do arquivo é um uuid e o conteúdo nunca muda (todo upload
+    # gera nome novo), então IMAGEM pode ficar guardada para sempre — em
+    # produção o S3 já responde assim, e era só o desenvolvimento que rebaixava
+    # tudo a cada F5 (medido em 23/09/2026: 5 MB de fotos por visita à Galeria).
+    #
+    # VÍDEO continua com `no-cache`: se o navegador guardar uma resposta SEM
+    # Range e servi-la depois do cache, o player trava preto — foi o que
+    # aconteceu quando este trecho nasceu.
+    resp['Cache-Control'] = ('no-cache' if ctype.startswith('video/')
+                             else 'public, max-age=31536000, immutable')
     return resp
 
 
@@ -117,6 +124,10 @@ urlpatterns = [
     path('api/laminas/', include('laminas.urls')),
     path('api/drive/', include('drive.urls')),
     path('api/vouchers/', include('vouchers.urls')),
+    # Miniatura sob demanda de imagem PÚBLICA (ver core/thumbs.py): a grade pede
+    # a foto no tamanho em que ela aparece, em vez de baixar os 4000 px que o
+    # PDF usa.
+    path('api/thumb/', thumbs.thumb, name='thumb'),
 ]
 
 # Servir /media/ pelo Django é APENAS para desenvolvimento local (DEBUG=True). Em

@@ -51,7 +51,13 @@ class Passenger(models.Model):
     other_languages   = models.TextField('Outras línguas', blank=True)
     birth_date  = models.DateField('Data de nascimento', null=True, blank=True)
     birth_place = models.CharField('Local de nascimento', max_length=200, blank=True)
-    nationality        = models.CharField('Nacionalidade principal', max_length=100, default='BRASILEIRA', blank=True)
+    # NASCE VAZIA (Fred, 24/09/2026: "o Brasil não pode vir pré-preenchido").
+    # O campo vinha com 'BRASILEIRA' de fábrica, então todo passageiro criado
+    # sem passar por ele — importação, cadastro rápido, link do passageiro —
+    # nascia com uma nacionalidade que ninguém informou. Num campo de
+    # IDENTIDADE isso é pior do que vazio: vazio a tela cobra (é obrigatório e
+    # tem estrela), preenchido sozinho passa por conferido.
+    nationality        = models.CharField('Nacionalidade principal', max_length=100, blank=True)
     other_nationalities= models.TextField('Outras nacionalidades', blank=True)
     gender      = models.CharField('Gênero', max_length=100, blank=True)  # armazena nome completo (ex: "Feminino")
     profession  = models.CharField('Profissão', max_length=200, blank=True)
@@ -208,6 +214,15 @@ class PassengerDocument(models.Model):
     # trás não, e girar a imagem inteira consertaria uma quebrando a outra.
     # Nulo = um lado só (ou documento guardado antes desta marca existir).
     divisao_y     = models.PositiveIntegerField('Fim da frente (px)', null=True, blank=True)
+    # O ENQUADRAMENTO, e não a imagem cortada (Fred, 24/09/2026: "cortar não
+    # pode ser destrutivo"). Um retângulo em frações da imagem
+    # ({x, y, w, h}, 0 a 1 — o mesmo vocabulário do front); vazio = imagem
+    # inteira. Quem expõe o documento corta na hora de servir (`core/recorte.py`
+    # guarda o resultado, então o corte acontece uma vez só), e o arquivo do
+    # disco continua sendo a foto completa: desfazer é apagar este campo.
+    # `db_default`: servidor com código antigo ainda insere documento sem saber
+    # desta coluna (ver a regra em docs/SYSTEM_DESIGN_GUIDE.md).
+    recorte       = models.JSONField('Recorte da imagem', default=dict, blank=True, db_default={})
     uploaded_at   = models.DateTimeField('Enviado em', auto_now_add=True)
 
     # ── A MARCA DA TENTATIVA, para repetir sem duplicar ──────────────────────
@@ -237,7 +252,14 @@ class PassengerDocument(models.Model):
         Vive aqui porque quem mostra o documento é mais de um lugar (a ficha do
         passageiro e a lista de passageiros), e a regra tem de ser a mesma."""
         if (self.mime_type or '').startswith(self.PREVIA_SERVIVEL):
-            return f'/api/passengers/documents/{self.id}/preview/'
+            # A MARCA DO RECORTE VAI NA URL. O endereço da prévia é fixo, e a
+            # miniatura dela fica uma hora no navegador: sem a marca, cortar a
+            # foto não mudaria endereço nenhum e a tela seguiria mostrando o
+            # enquadramento velho — quem acabou de cortar juraria que o botão
+            # não funcionou.
+            from core.recorte import marca
+            m = marca(self.recorte)
+            return f'/api/passengers/documents/{self.id}/preview/' + (f'?r={m}' if m else '')
         return None
 
     # ── De onde veio, e se já foi conferido ──────────────────────────────────

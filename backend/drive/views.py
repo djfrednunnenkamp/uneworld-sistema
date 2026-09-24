@@ -23,11 +23,7 @@ from users_api.permissions import RequirePermission, has_any_perm
 # Content-Types que é SEGURO servir inline (o navegador renderiza sem executar
 # script). Qualquer outra coisa é baixada como attachment/octet-stream. A decisão
 # vem dos BYTES reais do arquivo, nunca do mime_type declarado no upload.
-_SAFE_INLINE_TYPES = {
-    b'\xff\xd8\xff':        'image/jpeg',
-    b'\x89PNG\r\n\x1a\n':  'image/png',
-    b'%PDF':                'application/pdf',
-}
+from core.tipo_de_arquivo import tipo_seguro
 from .models import DriveNode, DriveNodeVersion
 from .serializers import DriveNodeSerializer, _user_label
 
@@ -966,7 +962,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             fh.seek(0)
         except Exception:
             fh = node.file.open('rb')
-        ctype = next((ct for sig, ct in _SAFE_INLINE_TYPES.items() if head.startswith(sig)), None)
+        ctype = tipo_seguro(head)
         fname = node.original_name or node.name or f'arquivo{os.path.splitext(node.file.name)[1]}'
         from urllib.parse import quote
         if inline and ctype:
@@ -1134,7 +1130,7 @@ def drive_public_file(request, token):
         fh.seek(0)
     except Exception:
         fh = node.file.open('rb')
-    ctype = next((ct for sig, ct in _SAFE_INLINE_TYPES.items() if head.startswith(sig)), None)
+    ctype = tipo_seguro(head)
     fname = node.original_name or node.name or 'arquivo'
     from urllib.parse import quote
     # `?download=1` força baixar mesmo o que abriria na tela — é o "Baixar" da
