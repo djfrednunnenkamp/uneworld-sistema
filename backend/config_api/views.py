@@ -2359,6 +2359,23 @@ TETO_DO_ESTADO = 100
 TETO_PEDIDO_DO_ESTADO = 1000
 
 
+def _id_do_pais_da_casa():
+    """O id do país onde a operadora vive — hoje o Brasil, achado pelo CÓDIGO
+    ISO (que não muda) e não pelo nome (que já foi traduzido uma vez).
+
+    Vive aqui, com um nome que se procura, porque o dia em que houver operadora
+    fora do Brasil é aqui que se troca por uma configuração — e não em cada
+    tela que busca cidade.
+    """
+    from django.core.cache import cache
+    guardado = cache.get('pais_da_casa_id')
+    if guardado is not None:
+        return guardado or None
+    pais = ConfigCountry.objects.filter(code__iexact='BR').values_list('id', flat=True).first()
+    cache.set('pais_da_casa_id', pais or 0, 60 * 60)
+    return pais
+
+
 class CityViewSet(viewsets.ModelViewSet):
     serializer_class = CitySerializer
     pagination_class = None
@@ -2426,6 +2443,19 @@ class CityViewSet(viewsets.ModelViewSet):
         if state_id:
             return self._cidades_do_estado(base, state_id)
         prefer_ids = [int(x) for x in (prefer or '').split(',') if x.strip().isdigit()]
+        # SEM CONTEXTO, O PAÍS DA CASA VEM PRIMEIRO (Fred, 24/09/2026). Quem
+        # digita "local de nascimento" num cadastro daqui quase sempre procura
+        # uma cidade brasileira, e sem isso "Santos" trazia a de Cabo Verde
+        # antes da do litoral paulista. Vale só para o RANKING quando há busca:
+        # nenhuma cidade deixa de ser encontrada, só muda quem aparece antes.
+        #
+        # A tela que TEM contexto (os destinos do roteiro, na aba Terrestre)
+        # manda o `prefer` dela e continua mandando — ali o país da casa não
+        # tem nada a ver com a pergunta.
+        if q and not prefer_ids:
+            do_brasil = _id_do_pais_da_casa()
+            if do_brasil:
+                prefer_ids = [do_brasil]
 
         if q:
             from django.db.models import Q
