@@ -2414,6 +2414,23 @@ class CityViewSet(viewsets.ModelViewSet):
         quantos = numero('limit', TETO_DO_ESTADO, TETO_PEDIDO_DO_ESTADO) or TETO_DO_ESTADO
         return achados[inicio:inicio + quantos]
 
+    def _lista_aberta(self, base, prefer_ids):
+        """O QUE O CAMPO MOSTRA ANTES DE ALGUÉM DIGITAR (Fred, 24/09/2026:
+        "quando eu clicar em cima, já tem que abrir o dropdown").
+
+        Em ordem alfabética o campo abria em "Abadia de Goiás, Abadiânia,
+        Abaeté…" — sessenta linhas que ninguém procura, e a sensação de que ele
+        não respondeu. Pela POPULAÇÃO ele abre em São Paulo, Rio, Brasília: as
+        que de fato se digita. É a mesma escolha de
+        `buscaDeLugar::_sugestoes_iniciais`.
+
+        Quem tem contexto (os destinos do roteiro) vê as maiores DELE; quem não
+        tem, as do país da casa.
+        """
+        if prefer_ids:
+            base = base.filter(state__country_id__in=prefer_ids)
+        return base.order_by('-populacao', 'name')[:TETO_DA_BUSCA]
+
     def get_queryset(self):
         from django.db.models import Case, When, Value, IntegerField
 
@@ -2446,13 +2463,14 @@ class CityViewSet(viewsets.ModelViewSet):
         # SEM CONTEXTO, O PAÍS DA CASA VEM PRIMEIRO (Fred, 24/09/2026). Quem
         # digita "local de nascimento" num cadastro daqui quase sempre procura
         # uma cidade brasileira, e sem isso "Santos" trazia a de Cabo Verde
-        # antes da do litoral paulista. Vale só para o RANKING quando há busca:
-        # nenhuma cidade deixa de ser encontrada, só muda quem aparece antes.
+        # antes da do litoral paulista. Com busca isso vale só para o RANKING:
+        # nenhuma cidade deixa de ser encontrada, só muda quem aparece antes;
+        # SEM busca, é ele que decide o que a lista ABERTA mostra.
         #
         # A tela que TEM contexto (os destinos do roteiro, na aba Terrestre)
         # manda o `prefer` dela e continua mandando — ali o país da casa não
         # tem nada a ver com a pergunta.
-        if q and not prefer_ids:
+        if not prefer_ids:
             do_brasil = _id_do_pais_da_casa()
             if do_brasil:
                 prefer_ids = [do_brasil]
@@ -2470,7 +2488,9 @@ class CityViewSet(viewsets.ModelViewSet):
             # e ele pode ser a cidade, o estado ou o país.
             termos = search_terms(q)
             if not termos:
-                return base.order_by('name')[:TETO_DA_BUSCA]
+                # Texto sem palavra nenhuma ("...", "   -   ") é o mesmo que
+                # campo vazio: vale a lista aberta, e não o alfabeto.
+                return self._lista_aberta(base, prefer_ids)
 
             # QUEM ACHA É `buscaDeCidade`, EM CAMADAS. O filtro que morava aqui
             # era um LIKE '%texto%' sobre 3,4 milhões de cidades, mais o mesmo
@@ -2572,10 +2592,9 @@ class CityViewSet(viewsets.ModelViewSet):
             order += ['_exato', '_cidade', '_alias', '_rank', '-populacao', 'name']
             return qs.order_by(*order)[:TETO_DA_BUSCA]
 
-        # Sem busca: se há países preferidos, mostra as cidades deles; senão amostra.
-        if prefer_ids:
-            return base.filter(state__country_id__in=prefer_ids).order_by('name')[:TETO_DA_BUSCA]
-        return base.order_by('name')[:TETO_DA_BUSCA]
+        # Sem busca: a lista que o campo abre (as maiores do contexto ou, sem
+        # contexto, as do país da casa — `prefer_ids` já foi preenchido acima).
+        return self._lista_aberta(base, prefer_ids)
 
     get_permissions = _settings_perm('settings_countries')
 

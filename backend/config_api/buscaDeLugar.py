@@ -31,7 +31,7 @@ def _por_termos(base, termos, onde):
     return base
 
 
-def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
+def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=(), campo_do_pais=None):
     """Quem escreve "porto" quer o Porto, não Aguçadoura (que fica no distrito do
     Porto). Sem ranking a lista sai em ordem alfabética e o lugar procurado
     aparece na página três. A ordem é: o nome exato, depois quem COMEÇA com o
@@ -75,6 +75,17 @@ def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
         exatos = [When(qualquer, then=Value(0))]
         fora = Value(1)
     ordem = ['_exato', '_comeca']
+    # O PAÍS DA CASA DESEMPATA ANTES DO TAMANHO (Fred, 24/09/2026): digitando
+    # "sa", quem preenche um documento daqui procura Salvador ou São Paulo, e
+    # não Sanaa. Entra DEPOIS do nome exato e de quem começa com o termo — a
+    # precisão do que foi escrito continua mandando, senão "porto portugal"
+    # traria Porto Alegre.
+    anotacoes = {}
+    if campo_do_pais:
+        anotacoes['_casa'] = Case(
+            When(**{f'{campo_do_pais}__iexact': PAIS_DA_CASA}, then=Value(0)),
+            default=Value(1), output_field=IntegerField())
+        ordem.append('_casa')
     # O DESEMPATE É O TAMANHO DO LUGAR, e não o alfabeto.
     #
     # Com o catálogo do mundo (3,4 milhões de lugares), nome igual deixou de ser
@@ -87,6 +98,7 @@ def _ordenado(achados, campo, termos, q, campos_de_sigla=(), ids_exatos=()):
         ordem.append('-populacao')
     ordem.append(campo[:-6] if campo.endswith('_ascii') else campo)
     return achados.annotate(
+        **anotacoes,
         _exato=Case(*exatos, default=fora, output_field=IntegerField()),
         _comeca=Case(*([When(id__in=list(ids_exatos), then=Value(0))] if ids_exatos else []),
                      When(**{f'{campo}__startswith': primeiro}, then=Value(0)),
@@ -137,6 +149,58 @@ def _casa(t, campos_do_nome, campos_de_sigla):
     return cond
 
 
+#: O país onde a operadora vive. Quem preenche um documento aqui está quase
+#: sempre falando do Brasil, e é por isso que ele abre as listas e ganha o
+#: desempate. Pelo CÓDIGO ISO, que não muda — o nome já foi traduzido uma vez.
+PAIS_DA_CASA = 'BR'
+
+
+def _sugestoes_iniciais(niveis, limite, pais_fixo=None):
+    """O que mostrar quando o campo ABRE, antes de alguém digitar.
+
+    Pedido do Fred (24/09/2026): "quando eu clicar no campo, ele já abre o
+    dropdown, e as primeiras opções têm que ser do Brasil". Um campo que só
+    responde depois da primeira letra obriga a adivinhar o que ele aceita — e,
+    num formulário de documento, o país é o Brasil em quase todas as vezes.
+
+    Não é filtro: digitar continua procurando o mundo inteiro.
+    """
+    from .models import ConfigCity, ConfigCountry, ConfigState
+
+    sigla = (pais_fixo or PAIS_DA_CASA).upper()
+    limite = max(1, min(int(limite or 8), 30))
+    saida = []
+
+    if 'pais' in niveis and not pais_fixo:
+        # O país da casa primeiro; depois os demais em ordem, para a lista
+        # aberta já servir a quem procura outro.
+        casa = list(ConfigCountry.objects.filter(code__iexact=sigla))
+        outros = list(ConfigCountry.objects.exclude(code__iexact=sigla).order_by('name')[:limite])
+        saida += [{'nivel': 'pais', 'id': c.id, 'pais': c.name, 'sigla_pais': c.code or ''}
+                  for c in (casa + outros)[:limite]]
+
+    if 'estado' in niveis:
+        estados = (ConfigState.objects.select_related('country')
+                   .filter(country__code__iexact=sigla).order_by('name')[:limite])
+        saida += [{'nivel': 'estado', 'id': s.id, 'estado': s.name, 'uf': s.code or '',
+                   'pais': s.country.name, 'sigla_pais': s.country.code or ''}
+                  for s in estados]
+
+    if 'cidade' in niveis:
+        # As maiores primeiro: numa lista sem busca, "Aba…" não ajuda ninguém.
+        cidades = (ConfigCity.objects.select_related('state__country')
+                   .filter(state__country__code__iexact=sigla)
+                   .order_by('-populacao', 'name')[:limite])
+        saida += [{'nivel': 'cidade', 'id': c.id, 'cidade': c.name,
+                   'estado': c.state.name if c.state_id else '',
+                   'uf': (c.state.code or '') if c.state_id else '',
+                   'pais': c.state.country.name if c.state_id else '',
+                   'sigla_pais': (c.state.country.code or '') if c.state_id else ''}
+                  for c in cidades]
+
+    return saida
+
+
 def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
     """Lugares que casam com `q`, agrupados por nível.
 
@@ -150,7 +214,7 @@ def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
 
     termos = search_terms(q)
     if not termos:
-        return []
+        return _sugestoes_iniciais(niveis, limite, pais_fixo)
     limite = max(1, min(int(limite or 8), 25))
     saida = []
 
@@ -159,7 +223,7 @@ def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
                               lambda t: _casa_com_nomes(t, 'pais', ['name_ascii'], ['code']))
         saida += [{'nivel': 'pais', 'id': c.id, 'pais': c.name, 'sigla_pais': c.code or ''}
                   for c in _ordenado(achados, 'name_ascii', termos, q, ['code'],
-                                     ids_com_nome_exato(q, 'pais'))[:limite]]
+                                     ids_com_nome_exato(q, 'pais'), campo_do_pais='code')[:limite]]
 
     if 'estado' in niveis:
         base = ConfigState.objects.select_related('country')
@@ -170,7 +234,7 @@ def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
         saida += [{'nivel': 'estado', 'id': s.id, 'estado': s.name, 'uf': s.code or '',
                    'pais': s.country.name, 'sigla_pais': s.country.code or ''}
                   for s in _ordenado(achados, 'name_ascii', termos, q, ['code'],
-                                     ids_com_nome_exato(q, 'estado'))[:limite]]
+                                     ids_com_nome_exato(q, 'estado'), campo_do_pais='country__code')[:limite]]
 
     if 'cidade' in niveis:
         from .buscaDeCidade import ids_das_cidades
@@ -191,7 +255,7 @@ def buscar_lugares(q, niveis=NIVEIS, limite=8, pais_fixo=None):
                    'pais': c.state.country.name if c.state_id else '',
                    'sigla_pais': (c.state.country.code or '') if c.state_id else ''}
                   for c in _ordenado(achados, 'name_ascii', termos, q, ['state__code'],
-                                     ids_com_nome_exato(q, 'cidade'))[:limite]]
+                                     ids_com_nome_exato(q, 'cidade'), campo_do_pais='state__country__code')[:limite]]
 
     return saida
 
