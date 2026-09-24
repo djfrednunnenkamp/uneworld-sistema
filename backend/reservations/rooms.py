@@ -12,15 +12,50 @@ de passageiros.
 """
 
 
-def _pessoa(g):
-    """Pessoa da reserva, sempre no mesmo formato (aceita o texto puro antigo)."""
-    if isinstance(g, dict):
-        try:
-            pid = int(g.get('passenger')) if g.get('passenger') else None
-        except (TypeError, ValueError):
-            pid = None
-        return {'name': str(g.get('name') or '').strip(), 'passenger': pid}
-    return {'name': str(g or '').strip(), 'passenger': None}
+# Os estados que uma linha da lista pode ter. Escritos aqui (e conferidos
+# contra `ListEnrollment.STATUS_CHOICES` no teste) para este módulo continuar
+# sem importar nada — ele é lido pela conferência de estoque, que roda cedo.
+STATUS_DA_LINHA = [('confirmado', 'Confirmado'), ('pendente', 'Pendente'),
+                   ('reservado', 'Reservado'), ('cancelado', 'Cancelado')]
+
+
+def pessoa_da_reserva(g):
+    """Uma pessoa da reserva, sempre no mesmo formato.
+
+    {'name', 'passenger', 'responsible', 'status'} — e aceita o texto puro
+    antigo, que era só o nome. Guardar o ID do passageiro quando ele existe é o
+    que permite, na hora do contrato, casar com a pessoa de verdade em vez de
+    comparar nome escrito à mão.
+
+    RESPONSÁVEL E STATUS SÃO DE CADA PESSOA (24/09/2026). Na lista de
+    passageiros eles sempre foram por linha (`ListEnrollment.responsible_user`
+    e `enrollment_status`); era só a RESERVA que os tratava como um valor único
+    para todo mundo, e então quem reservava um grupo tinha de entrar na lista
+    depois e corrigir pessoa por pessoa. Vazios continuam valendo: caem para o
+    responsável da reserva e para "reservado" (ver enrollment.py).
+
+    Esta função é a ÚNICA — `availability` (que grava) e este módulo (que lê)
+    precisam concordar no formato, e duas cópias parecidas já é uma a mais.
+    """
+    if not isinstance(g, dict):
+        return {'name': str(g or '').strip()[:120], 'passenger': None, 'responsible': None, 'status': ''}
+    try:
+        pid = int(g.get('passenger')) if g.get('passenger') else None
+    except (TypeError, ValueError):
+        pid = None
+    try:
+        resp = int(g.get('responsible')) if g.get('responsible') else None
+    except (TypeError, ValueError):
+        resp = None
+    status = str(g.get('status') or '').strip()
+    if status not in dict(STATUS_DA_LINHA):
+        status = ''
+    return {'name': str(g.get('name') or '').strip()[:120], 'passenger': pid,
+            'responsible': resp, 'status': status}
+
+
+# Alias curto, usado dentro deste módulo.
+_pessoa = pessoa_da_reserva
 
 
 def _assinatura(pessoas):
@@ -49,7 +84,7 @@ def unidades_da_reserva(linhas):
                 'label': r.label or '',
                 'cabin_label': '',
                 'capacity': cap,
-                'pessoas': fatia or [{'name': '', 'passenger': None} for _ in range(cap)],
+                'pessoas': fatia or [_pessoa(None) for _ in range(cap)],
             })
     return out
 
