@@ -1154,13 +1154,10 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         # a foto com a bagunça em volta faria o corte parecer que não pegou — e
         # nada se perde: o original continua no disco, a um "desfazer corte" de
         # distância.
-        corpo = open(file_path, 'rb')
-        if doc.recorte:
-            from django.core.files.storage import default_storage
-            from core import recorte as recortes
-            cortado = recortes.recorte_em_storage(default_storage, doc.file.name, doc.recorte)
-            if cortado:
-                corpo = default_storage.open(cortado, 'rb')
+        from django.core.files.storage import default_storage
+
+        from core.recorte import abrir_como_visto
+        corpo = abrir_como_visto(default_storage, doc.file.name, doc.recorte)
         response = FileResponse(
             corpo,
             as_attachment=True,

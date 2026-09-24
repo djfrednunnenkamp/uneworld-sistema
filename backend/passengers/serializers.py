@@ -33,6 +33,40 @@ class SensitiveFieldsMixin:
         return data
 
 
+def _recorte_do_pedido(valor):
+    """O retângulo como ele chega — dicionário (JSON) ou texto (multipart).
+
+    O envio do documento é `multipart` porque leva o arquivo, e ali TODO campo é
+    string: o `{"x":0,...}` chegava como texto e `normalizar` devolvia "sem
+    recorte" em silêncio — o corte feito ao anexar simplesmente sumia.
+    """
+    if isinstance(valor, str):
+        import json
+        try:
+            return json.loads(valor or '{}')
+        except ValueError:
+            return {}
+    return valor
+
+
+def _recortar_enviado(arquivo, retangulo):
+    """O arquivo enviado, já cortado — para o caso em que o corte NÃO pode ser
+    metadado (frente e verso, que viram uma imagem só)."""
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    from core.recorte import recortar_bytes
+
+    arquivo.seek(0)
+    bruto = arquivo.read()
+    try:
+        cortado = recortar_bytes(bruto, retangulo)
+    except Exception:
+        arquivo.seek(0)
+        return arquivo            # não deu para cortar: vale a foto inteira
+    return SimpleUploadedFile(arquivo.name, cortado,
+                              getattr(arquivo, 'content_type', None) or 'image/jpeg')
+
+
 def juntar_faces(frente, verso, guardar_divisao=None):
     """Empilha as duas faces num arquivo só (ver core.images).
 
@@ -265,8 +299,32 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
         return passenger
 
 
+class RecorteField(serializers.Field):
+    """O retângulo do recorte — que NUNCA recusa o que chega.
+
+    Duas razões para não ser o `JSONField` de fábrica:
+
+    · ELE CHEGA DE DUAS FORMAS. A edição manda `application/json` (vem um
+      dicionário); o ENVIO é `multipart`, porque leva o arquivo junto, e ali
+      todo campo é string.
+
+    · UM RETÂNGULO ESTRAGADO NÃO PODE IMPEDIR O ENVIO. O `JSONField` recusava o
+      pedido inteiro com 400 — e a pessoa ficava sem conseguir anexar o
+      passaporte por causa do enquadramento. O documento é o que importa: o que
+      não faz sentido vira "sem recorte" (`normalizar`), que é a foto inteira.
+    """
+
+    def to_representation(self, value):
+        return value or {}
+
+    def to_internal_value(self, data):
+        from core.recorte import normalizar
+        return normalizar(_recorte_do_pedido(data))
+
+
 class PassengerDocumentSerializer(serializers.ModelSerializer):
     reviewed_by_name = serializers.SerializerMethodField()
+    recorte       = RecorteField(required=False)
     download_url  = serializers.SerializerMethodField()
     preview_url   = serializers.SerializerMethodField()
     doc_type_label = serializers.SerializerMethodField()
@@ -347,26 +405,33 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
     def get_display_name(self, obj):
         return nome_do_documento(obj, self.get_doc_type_label(obj))
 
-    def validate_recorte(self, valor):
-        """O RETÂNGULO CHEGA LIMPO OU NÃO CHEGA. Um recorte de largura negativa,
-        com texto no lugar do número ou apontando para fora da imagem viraria um
-        `crop` que estoura no meio de servir a prévia — e o documento sumiria da
-        tela de quem só queria olhá-lo. `normalizar` devolve `{}` (imagem
-        inteira) para tudo o que não faz sentido, que é a resposta segura."""
-        from core.recorte import normalizar
-        return normalizar(valor)
-
     def validate(self, attrs):
+        from core.recorte import normalizar
+
         request = self.context.get('request')
         if request and request.FILES.get('file'):
             f = request.FILES['file']
             original_name = f.name
             verso = request.FILES.get('file_back')
+            recorte = normalizar(_recorte_do_pedido(request.data.get('recorte')))
             if verso is not None:
                 # FRENTE E VERSO viram um arquivo só, aqui — antes de tudo o
                 # mais. Assim o resto do sistema (validação, conferência,
                 # download, PDF) continua lidando com UM documento, que é o que
                 # um RG sempre foi.
+                #
+                # E É AQUI QUE O CORTE DO ENVIO PRECISA ENTRAR NOS PIXELS: um
+                # retângulo guardado aponta para UMA imagem, e estas são duas
+                # que viram uma. Cortar cada face antes de empilhar é o único
+                # jeito de o enquadramento de cada lado sobreviver à emenda —
+                # ao preço de ser irreversível, que é a exceção desta regra
+                # (num documento de um lado só, logo abaixo, nada é cortado).
+                recorte_verso = normalizar(_recorte_do_pedido(request.data.get('recorte_verso')))
+                if recorte:
+                    f = _recortar_enviado(f, recorte)
+                if recorte_verso:
+                    verso = _recortar_enviado(verso, recorte_verso)
+                recorte = {}
                 marca = {}
                 f = juntar_faces(f, verso, guardar_divisao=lambda y: marca.update(y=y))
                 original_name = f.name
@@ -380,6 +445,12 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             attrs['original_name'] = original_name
             attrs['file_size']     = f.size
             attrs['mime_type']     = f.content_type or ''
+            # O CORTE DO ENVIO É METADADO, como o da edição: o arquivo sobe
+            # inteiro e o retângulo fica ao lado dele. Foi a queixa do Fred
+            # (24/09/2026) — ele cortava ao anexar e, ao reabrir o corte, não
+            # conseguia "aumentar de volta o espaço que tinha comido", porque
+            # os pixels já tinham ido embora no envio.
+            attrs['recorte'] = recorte
         # OS CAMPOS PERSONALIZADOS chegam SOLTOS, um por chave
         # (`nome_do_passageiro=MARIA`), tanto da tela da agência quanto do link
         # do cliente — é assim que os campos de coluna já chegavam, e uma

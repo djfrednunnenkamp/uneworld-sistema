@@ -226,3 +226,17 @@ def recorte_em_storage(storage, origem: str, r) -> str | None:
         if not storage.exists(destino):
             return None
     return destino
+
+
+def abrir_como_visto(storage, nome: str, r):
+    """O arquivo COMO ELE APARECE NA TELA: cortado quando há recorte, o original
+    quando não há.
+
+    Existe para que "o que se vê" e "o que se baixa" não possam divergir. São
+    três portas — a prévia, o download de um documento e o ZIP da lista de
+    passageiros — e cada uma que resolvesse isso por conta própria seria uma
+    chance de alguém receber a foto com a mesa em volta depois de a agência ter
+    enquadrado o documento.
+    """
+    caminho = recorte_em_storage(storage, nome, r)
+    return storage.open(caminho or nome, 'rb')
