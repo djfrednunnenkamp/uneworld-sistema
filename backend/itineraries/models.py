@@ -8,6 +8,7 @@ from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
 from django.utils.text import slugify
 
+from core.listasDoRoteiro import CAMPOS_DE_LISTA, garantir_ids
 from core.storages import public_media_storage
 
 
@@ -387,6 +388,21 @@ class Itinerary(models.Model):
         # pública quebra ao normalizar os nomes antigos.
         if self.name:
             self.name = self.name.strip().upper()
+
+        # TODO ITEM DE LISTA TEM id (Fred, 24/09/2026). O id liga o item do
+        # "Opcionais" ao custo que o precifica (Valores › Opcionais) e ao trecho
+        # anexado no Dia a Dia. Quem escreve pela tela sempre teve; quem escreve
+        # de fora — a importação com IA, um template antigo, a duplicação — não,
+        # e aí a aba Opcionais dos Valores nem aparecia: não havia opcional que
+        # um custo pudesse apontar. Aqui, como no nome acima, é o único lugar por
+        # onde todos passam. Item que já tem id mantém o dele (trocá-lo a cada
+        # gravação faria o custo ligado perder o alvo).
+        for campo in CAMPOS_DE_LISTA:
+            atual = getattr(self, campo, '') or ''
+            if atual:
+                com_id = garantir_ids(atual)
+                if com_id != atual:
+                    setattr(self, campo, com_id)
 
         # O slug segue o título + as datas AUTOMATICAMENTE — mas só enquanto não
         # for personalizado. Regenera quando: (a) não há slug; ou (b) o nome/datas
