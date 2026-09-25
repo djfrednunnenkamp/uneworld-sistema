@@ -219,6 +219,14 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
             'created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at',
         ]
         read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at']
+        # QUEM CONFERE O CPF É O `validate_cpf`, e não o validador automático.
+        # Com a `UniqueConstraint` no model, o DRF pendura um `UniqueValidator`
+        # no campo — e ele procura em TODO mundo, ignorando a condição do
+        # índice: recusava o rascunho (que a condição deixa de fora) e a ficha
+        # que se salva sozinha enquanto se digita parava de salvar. A lista
+        # vazia tira só ele; tamanho máximo e caracteres proibidos continuam,
+        # que o próprio `CharField` acrescenta.
+        extra_kwargs = {'cpf': {'validators': []}}
 
     # Identidade que "não muda": uma vez o cadastro VERIFICADO (pela equipe
     # interna), a agência não pode mais alterar estes campos.

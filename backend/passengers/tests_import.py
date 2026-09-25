@@ -6,11 +6,14 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TransactionTestCase
 from rest_framework.test import APIClient, APITestCase
 
+from passengers.cpf_unico import canonico
 from passengers.models import Passenger
 from users_api.models import UserPermissions
 
 BASE = '/api/passengers/'
 CPF_OK = '52998224725'          # CPF válido (dígitos conferem)
+# O banco guarda o CPF numa forma só (`Passenger.save()` canoniza): procurar
+# pelos dígitos crus não acha mais nada — ver `passengers/cpf_unico.py`.
 CPF_OK2 = '11144477735'
 
 
@@ -121,7 +124,7 @@ class AplicacaoTest(TransactionTestCase):
         antigo.refresh_from_db()
         self.assertEqual(antigo.full_name, 'MARIA SOUZA SILVA')
         self.assertEqual(antigo.email, 'maria@x.com')
-        novo = Passenger.objects.get(cpf=CPF_OK2)
+        novo = Passenger.objects.get(cpf=canonico(CPF_OK2))
         self.assertEqual(novo.mobile, '(51) 99999-0000')
 
     def test_coluna_vazia_nao_apaga_o_que_ja_estava(self):
@@ -175,6 +178,6 @@ class AplicacaoTest(TransactionTestCase):
         _esperar(lambda: (next((j for j in jobs_ativos() if j['job_id'] == job_id), {}) or {})
                  .get('status') == 'done')
         self.assertEqual(Passenger.objects.count(), antes, 'reimportar não pode duplicar')
-        p = Passenger.objects.get(cpf=CPF_OK)
+        p = Passenger.objects.get(cpf=canonico(CPF_OK))
         self.assertEqual(p.full_name, 'AÇAÍ SILVA')
         self.assertEqual(p.profession, 'Guia')

@@ -105,16 +105,15 @@ class CpfDoExcluidoTest(TestCase):
                              format='json')
         self.assertEqual(r.status_code, 201, r.content)
 
-    def test_a_ficha_repetida_que_ja_existe_continua_editavel(self):
-        """O banco tem repetições de antes desta regra (e das planilhas, que
-        entram por fora do serializer). Cobrar na edição travaria justamente as
-        fichas que alguém abriu para ARRUMAR — o que a regra impede é criar
-        mais uma."""
-        gemea = Passenger.objects.create(first_name='Ana', last_name='Lima', cpf=self.cpf)
-        r = self.client.patch(f'/api/passengers/{gemea.id}/',
+    def test_salvar_a_ficha_sem_mexer_no_cpf_continua_valendo(self):
+        """A conferência não pode acusar a pessoa contra ela mesma — nem quando
+        o banco ainda tem repetições de antes da regra (a checagem ignora o CPF
+        que NÃO mudou; ver `validate_cpf`)."""
+        r = self.client.patch(f'/api/passengers/{self.p.id}/',
                               {'cpf': self.cpf, 'first_name': 'Ana Maria'}, format='json')
         self.assertEqual(r.status_code, 200, r.content)
-        # Mas TROCAR o CPF para o de outra pessoa continua recusado.
+
+    def test_trocar_o_cpf_para_o_de_outra_pessoa_e_recusado(self):
         outra = Passenger.objects.create(first_name='Bia', last_name='Melo', cpf='111.444.777-35')
-        r2 = self.client.patch(f'/api/passengers/{gemea.id}/', {'cpf': outra.cpf}, format='json')
-        self.assertEqual(r2.status_code, 400, r2.content)
+        r = self.client.patch(f'/api/passengers/{self.p.id}/', {'cpf': outra.cpf}, format='json')
+        self.assertEqual(r.status_code, 400, r.content)

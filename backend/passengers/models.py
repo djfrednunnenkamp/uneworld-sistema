@@ -145,6 +145,19 @@ class Passenger(models.Model):
         verbose_name        = 'Passageiro'
         verbose_name_plural = 'Passageiros'
         ordering            = ['full_name']
+        constraints = [
+            # UM CPF, UM CADASTRO — a trava no banco, que vale para qualquer
+            # caminho (tela, API, importação de planilha). Só o que é cadastro
+            # DE VERDADE entra: o excluído está na lixeira e pode carregar o
+            # CPF de quem ficou, o rascunho é meio cadastro e o vazio é o
+            # estrangeiro, que não tem CPF. O `save()` canoniza a forma, senão
+            # "069.309.480-04" e "06930948004" passariam como dois documentos.
+            models.UniqueConstraint(
+                fields=['cpf'],
+                condition=~models.Q(cpf='') & models.Q(is_deleted=False) & ~models.Q(status='rascunho'),
+                name='uniq_cpf_de_passageiro_ativo',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         """O NOME É GRAVADO EM MAIÚSCULAS, venha de onde vier.
@@ -155,6 +168,13 @@ class Passenger(models.Model):
         entrar por baixo — e são justamente as importações que trazem nome
         digitado por outra pessoa, em outro lugar, com outra convenção."""
         from core.nomeDePassageiro import nome_de_passageiro
+        # O CPF TAMBÉM TEM UMA FORMA SÓ, pelo mesmo motivo: o campo guardava o
+        # que foi digitado, e o mesmo documento entrava como "069.309.480-04"
+        # por uma porta e "06930948004" por outra. Duas formas do mesmo CPF são
+        # duas pessoas para qualquer conferência — inclusive para o índice
+        # único do banco (ver `passengers/cpf_unico.py`).
+        from .cpf_unico import canonico as _cpf_canonico
+        self.cpf = _cpf_canonico(self.cpf)
         self.first_name = nome_de_passageiro(self.first_name)
         self.last_name = nome_de_passageiro(self.last_name)
         if self.first_name or self.last_name:
