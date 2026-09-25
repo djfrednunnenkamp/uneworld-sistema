@@ -229,6 +229,52 @@ def _roteiro_data_da_foto(itin, foto, request):
     }
 
 
+def guias_da_lista(passenger_list):
+    """OS GUIAS QUE ACOMPANHAM O GRUPO, com o telefone do cadastro deles.
+
+    A capa do voucher traz "Guia acompanhante · NOME · telefone" (Fred,
+    25/09/2026): é para quem está lá fora ligar. O telefone sai da ficha do
+    guia — celular primeiro, que é por onde ele atende.
+    """
+    ge = (passenger_list.list_enrollments
+          .filter(passenger__is_guide=True)
+          .exclude(enrollment_status='cancelado')
+          .select_related('passenger'))
+    vistos, saida = set(), []
+    for e in ge:
+        p = e.passenger
+        if not p or p.full_name in vistos:
+            continue
+        vistos.add(p.full_name)
+        saida.append({'name': p.full_name,
+                      'phone': (p.mobile or p.phone1 or '').strip()})
+    return saida
+
+
+def transportes_do_roteiro(passenger_list):
+    """QUAIS ÍCONES A CAPA MOSTRA — só os transportes que o roteiro tem.
+
+    Fred (25/09/2026): *"o iconezinho do trem sai fora; só vão aparecer os
+    ícones que o roteiro tem — se tem aéreo e marítimo, aparece aéreo e
+    marítimo"*. A ordem é a da viagem: primeiro como se chega (avião/ônibus),
+    depois o que acontece nela (navio, trem).
+    """
+    itin = passenger_list.roteiros.first()
+    if not itin:
+        return []
+    saida = []
+    if itin.departures.filter(flights__isnull=False).exists():
+        saida.append('aereo')
+    if itin.terrestre_departures.filter(legs__isnull=False).exists():
+        saida.append('terrestre')
+    kinds = set(itin.boats.values_list('kind', flat=True))
+    if 'navio' in kinds:
+        saida.append('navio')
+    if 'trem' in kinds:
+        saida.append('trem')
+    return saida
+
+
 def roteiro_data(passenger_list, request=None):
     """Dados do PRIMEIRO roteiro da lista para alimentar os blocos do voucher:
     dia a dia, voos, terrestre, hotéis, barco, destinos, campos de informações,
@@ -416,6 +462,14 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
         t = _find_accom_type(types, accom)
         return bool(t and t.is_couple)
 
+    def tipo_do_apto(accom):
+        """O TIPO da acomodação ("Duplo Matrimonial"), e não a etiqueta do
+        quarto ("Duplo Casal 2"): a capa do voucher diz ao passageiro em que
+        tipo de apartamento ele está, e o número do quarto é assunto interno da
+        lista."""
+        t = _find_accom_type(types, accom)
+        return (t.name if t else (accom or '')).strip()
+
     couple_rooms = {}   # accom_name -> [enrollment,...]
     singles = []
     accom_members = {}  # accom_name -> [(passenger_id, full_name),...] p/ "A compartilhar com"
@@ -440,6 +494,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'key': key,
             'is_couple': True,
             'accommodation': accom,
+            'accommodation_type': tipo_do_apto(accom),
             'passengers': [e.passenger.full_name for e in group],
             'passenger_ids': [e.passenger_id for e in group],
             'passenger_genders': [getattr(e.passenger, 'gender', '') or '' for e in group],
@@ -463,6 +518,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'key': key,
             'is_couple': False,
             'accommodation': en.accommodation or '',
+            'accommodation_type': tipo_do_apto(en.accommodation),
             'passengers': [en.passenger.full_name],
             'passenger_ids': [en.passenger_id],
             'passenger_genders': [getattr(en.passenger, 'gender', '') or ''],
