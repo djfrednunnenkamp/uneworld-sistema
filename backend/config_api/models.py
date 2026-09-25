@@ -1118,6 +1118,34 @@ class TermsAndConditions(models.Model):
         return obj
 
 
+class InsuranceSteps(models.Model):
+    """PASSO A PASSO DE ACIONAMENTO DO SEGURO — o texto da casa, escrito uma vez.
+
+    Pedido do Fred (25/09/2026), junto com o combo pré-viagem: a folha que o
+    guia leva impressa tem "o passo a passo de acionamento do seguro", e ele não
+    existia em lugar nenhum — cada viagem reescrevia (ou esquecia) o que fazer
+    quando alguém passa mal lá fora.
+
+    É singleton, como os termos: a operadora contrata UM seguro por vez, e o
+    texto é o mesmo para todas as viagens. Quando a seguradora muda, muda aqui e
+    toda folha nova já sai certa.
+    """
+    content    = models.TextField('Passo a passo', blank=True, default='')  # HTML do editor rico
+    updated_at = models.DateTimeField('Atualizado em', auto_now=True)
+
+    class Meta:
+        verbose_name = 'Acionamento do seguro'
+        verbose_name_plural = 'Acionamento do seguro'
+
+    def __str__(self):
+        return 'Acionamento do seguro'
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
 class SystemSettings(models.Model):
     """Singleton de configurações globais do sistema."""
     deadline_notification_emails = models.JSONField('E-mails de notificação de prazos', default=list, blank=True)

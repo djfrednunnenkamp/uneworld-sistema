@@ -69,6 +69,7 @@ urlpatterns = [
     path('branding-colors/',     views.branding_colors_set, name='branding-colors-set'),
     path('branding/<slug:slot>/', views.branding_logo_set,  name='branding-logo-set'),
     path('terms/',            views.terms_and_conditions, name='terms'),
+    path('insurance-steps/',  views.insurance_steps, name='insurance-steps'),
     path('operating-company/', views.operating_company,  name='operating-company'),
     path('operating-company/ceo-signature/', views.operating_company_ceo_signature, name='operating-company-ceo-signature'),
     # Modelos de documentos (calibração de gabaritos)

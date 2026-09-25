@@ -255,3 +255,43 @@ def send_invite(email: str, first_name: str, invite_url: str, invited_by: str) -
         </td>
       </tr>"""
     return _send(email, 'Convite — UneWorld Turismo', _wrap(body, '#059669'), 'invite')
+
+
+def send_public_link(email: str, titulo: str, url: str, mensagem: str = '',
+                     de_quem: str = '', quantos: int = 0) -> bool:
+    """MANDA UM ENDEREÇO, NÃO OS ARQUIVOS.
+
+    É o que o combo pré-viagem usa: os PDFs da viagem ficam guardados no
+    sistema e o que viaja por e-mail é o link da pasta. Anexo de dez megabytes
+    é recusado por metade dos provedores e não pode ser desligado depois — o
+    link pode, e o dono vê quantas vezes foi aberto.
+
+    O texto de quem envia entra ESCAPADO: ele é digitado numa caixa e vai para
+    dentro de um HTML.
+    """
+    titulo = html.escape(titulo or 'Arquivos da viagem')
+    de_quem = html.escape(de_quem or '')
+    corpo_livre = html.escape(mensagem or '').replace('\n', '<br>')
+    quantos_txt = (f'{quantos} arquivo' + ('s' if quantos != 1 else '')) if quantos else 'Os arquivos'
+    body = f"""
+      <tr>
+        <td style="padding:32px 32px 12px">
+          <p style="margin:0 0 6px;font-size:17px;font-weight:700;color:#0f172a">{titulo}</p>
+          <p style="margin:0 0 8px;font-size:14px;color:#64748b;line-height:1.65">
+            {quantos_txt} estão prontos{f' — enviados por <strong style="color:#0f172a">{de_quem}</strong>' if de_quem else ''}.
+          </p>
+          {f'<p style="margin:0 0 16px;font-size:14px;color:#334155;line-height:1.65">{corpo_livre}</p>' if corpo_livre else ''}
+          <table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px auto 24px">
+            <tr>
+              <td style="border-radius:10px;background:#2e6db4;text-align:center">
+                <a href="{url}"
+                   style="display:inline-block;padding:14px 36px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;letter-spacing:.02em">
+                  Abrir os arquivos
+                </a>
+              </td>
+            </tr>
+          </table>
+          <p style="margin:0;font-size:12px;color:#94a3b8;word-break:break-all;text-align:center">{url}</p>
+        </td>
+      </tr>"""
+    return _send(email, f'{titulo} — UneWorld Turismo', _wrap(body, '#2e6db4'), 'public_link')
