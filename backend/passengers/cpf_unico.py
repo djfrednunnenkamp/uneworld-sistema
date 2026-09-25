@@ -11,6 +11,18 @@ importação de planilha escreve direto no model). A trava de verdade é um
 preciso resolver as repetições primeiro, e resolver SEM apagar cadastro de
 gente por conta própria.
 
+╔══════════════════════════════════════════════════════════════════════════╗
+║  SÓ SE APAGA DE VEZ QUEM JÁ ESTÁ NA LIXEIRA. Sem exceção.                ║
+╚══════════════════════════════════════════════════════════════════════════╝
+
+Esta é a exigência do Fred, em letras maiúsculas porque é a que não pode ser
+afrouxada por conveniência (*"é crucial que essa migração só apague pessoas
+que já estiverem na lixeira; se não estiver na lixeira, ela não vai apagar —
+isso eu preciso que tu garanta 100%"*). Cadastro VIVO nunca some numa
+migração: quem apaga cadastro de gente é gente, pela tela. A garantia não é
+só de intenção — `_apagar_de_vez` confere no banco, linha por linha, e
+ESTOURA se alguém tentar apagar quem não está na lixeira (`apagar_o_vivo`).
+
 A ordem das decisões, da mais óbvia para a mais delicada:
 
 1. **A LIXEIRA PERDE.** Repetido em que um está excluído e o outro não: o
@@ -18,14 +30,17 @@ A ordem das decisões, da mais óbvia para a mais delicada:
    fora do sistema, e o que restar é a ficha que as pessoas usam.
 2. **Só na lixeira: fica o mais recente.** Dois excluídos com o mesmo CPF não
    disputam nada; guardar os dois é guardar o mesmo lixo duas vezes.
-3. **Entre VIVOS, ganha quem tem história.** Quando um dos cadastros não tem
-   NADA apontando para ele (nenhuma viagem, contrato, documento, reserva), ele
-   não é um cadastro — é uma sobra de digitação com o documento de outra
-   pessoa. Some. Sem história em nenhum, fica o mais antigo (o primeiro
-   cadastro é o que os outros repetiram).
+3. **Entre VIVOS, o repetido SEM HISTÓRIA vai PARA A LIXEIRA — não some.**
+   Quando um dos cadastros não tem NADA apontando para ele (nenhuma viagem,
+   contrato, documento, reserva), ele não é um cadastro: é uma sobra de
+   digitação com o documento de outra pessoa. Ele sai da lista pelo mesmo
+   caminho que a tela usa — a lixeira —, e dá para trazer de volta. Como o
+   índice único ignora quem está na lixeira, isso já resolve a repetição.
+   Sem história em nenhum, o mais antigo fica (o primeiro cadastro é o que os
+   outros repetiram) e os demais vão para a lixeira.
 4. **Dois com história, PARA TUDO.** Aí não há resposta automática: as duas
-   fichas têm viagem, contrato ou documento, e escolher por conta própria é
-   apagar trabalho de alguém. A migração para e diz QUAIS são, para serem
+   fichas têm viagem, contrato ou documento, e mandar uma para a lixeira é
+   esconder trabalho de alguém. A migração para e diz QUAIS são, para serem
    mescladas na tela (o sistema já tem o "mesclar duplicados"). É melhor um
    deploy que para com instrução do que um banco com duas fichas da mesma
    pessoa.
@@ -129,12 +144,15 @@ def grupos_repetidos(Passenger):
 
 
 def decidir(grupos):
-    """QUEM FICA E QUEM SOME — a conta, sem banco (ver o cabeçalho).
+    """QUEM FICA, QUEM VAI PARA A LIXEIRA E QUEM SOME — a conta, sem banco.
 
-    Devolve `(apagar, impasses)`: `apagar` é [(cpf, pk, motivo)] e `impasses`
-    é [(cpf, [pks])] — as repetições que só uma pessoa resolve.
+    Devolve `(apagar, arquivar, impasses)`:
+      · `apagar`   [(cpf, pk, motivo)] — **só quem JÁ ESTÁ na lixeira**;
+      · `arquivar` [(cpf, pk, motivo)] — vivos que VÃO para a lixeira (some da
+        lista, mas volta com um clique em "Restaurar");
+      · `impasses` [(cpf, [pks])] — as repetições que só uma pessoa resolve.
     """
-    apagar, impasses = [], []
+    apagar, arquivar, impasses = [], [], []
     for cpf, fichas in grupos.items():
         vivos = [f for f in fichas if not f.is_deleted]
         mortos = [f for f in fichas if f.is_deleted]
@@ -148,7 +166,7 @@ def decidir(grupos):
         if len(vivos) <= 1:
             continue
 
-        # 3 — entre vivos, ganha quem tem história.
+        # 3 — entre vivos, o repetido sem história vai para a LIXEIRA.
         com_historia = [f for f in vivos if f.historia]
         if len(com_historia) > 1:
             impasses.append((cpf, [f.pk for f in com_historia]))
@@ -156,13 +174,36 @@ def decidir(grupos):
         fica = com_historia[0] if com_historia else vivos[0]   # sem história: o mais antigo
         for f in vivos:
             if f.pk != fica.pk:
-                apagar.append((cpf, f.pk, f'cadastro sem histórico, repetido de #{fica.pk}'))
-    return apagar, impasses
+                arquivar.append((cpf, f.pk, f'cadastro sem histórico, repetido de #{fica.pk}'))
+    return apagar, arquivar, impasses
+
+
+class TentouApagarUmVivo(Exception):
+    """A trava desta migração: cadastro vivo não some por conta dela."""
+
+
+def _apagar_de_vez(Passenger, pk):
+    """Apaga — CONFERINDO NO BANCO que a pessoa está mesmo na lixeira.
+
+    A conferência é aqui, e não só em quem decide, de propósito: é o último
+    ponto antes do `DELETE`, e é o único lugar em que a promessa ("só apaga
+    quem já está na lixeira") pode ser quebrada. Se um dia a conta lá em cima
+    errar, isto estoura a migração em vez de apagar o cadastro de alguém.
+    """
+    apagados = Passenger.objects.filter(pk=pk, is_deleted=True).delete()[0]
+    if not apagados:
+        if Passenger.objects.filter(pk=pk).exists():
+            raise TentouApagarUmVivo(
+                f'Passageiro #{pk} NÃO está na lixeira — esta migração não apaga '
+                'cadastro vivo. Nada foi apagado.')
+    return apagados
 
 
 def limpar(Passenger, escrever=print):
-    """Resolve as repetições no banco. Devolve o que foi apagado."""
-    apagar, impasses = decidir(grupos_repetidos(Passenger))
+    """Resolve as repetições no banco. Devolve (apagados, arquivados)."""
+    from django.utils import timezone
+
+    apagar, arquivar, impasses = decidir(grupos_repetidos(Passenger))
     if impasses:
         linhas = '\n'.join(f'  · CPF {c}: fichas #{", #".join(str(i) for i in ids)}' for c, ids in impasses)
         raise CpfsQueSoUmaPessoaResolve(
@@ -172,6 +213,11 @@ def limpar(Passenger, escrever=print):
             'Junte cada par pela tela de Passageiros ("mesclar duplicados") e rode a '
             'migração de novo.')
     for cpf, pk, motivo in apagar:
-        escrever(f'  · CPF {cpf}: apagado o passageiro #{pk} ({motivo})')
-        Passenger.objects.filter(pk=pk).delete()
-    return apagar
+        escrever(f'  · CPF {cpf}: apagado de vez o passageiro #{pk} ({motivo})')
+        _apagar_de_vez(Passenger, pk)
+    for cpf, pk, motivo in arquivar:
+        escrever(f'  · CPF {cpf}: passageiro #{pk} foi para a LIXEIRA ({motivo}) '
+                 '— dá para restaurar pela aba "Excluídos"')
+        Passenger.objects.filter(pk=pk, is_deleted=False).update(
+            is_deleted=True, deleted_at=timezone.now())
+    return apagar, arquivar

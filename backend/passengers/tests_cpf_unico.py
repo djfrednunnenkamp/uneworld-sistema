@@ -11,8 +11,9 @@ como a máquina do Fred.
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from passengers.cpf_unico import (CpfsQueSoUmaPessoaResolve, Ficha, canonico, canonizar,
-                                  decidir, grupos_repetidos, limpar)
+from passengers.cpf_unico import (CpfsQueSoUmaPessoaResolve, Ficha, TentouApagarUmVivo,
+                                  _apagar_de_vez, canonico, canonizar, decidir,
+                                  grupos_repetidos, limpar)
 from passengers.models import Passenger
 from trips.models import ListEnrollment, PassengerList
 
@@ -58,44 +59,52 @@ class QuemFicaTest(TestCase):
 
     def test_a_lixeira_perde_para_o_vivo(self):
         """A regra que o Fred deu: some o excluído, fica o ativo."""
-        apagar, impasses = self._decidir(Ficha(1, False, True), Ficha(2, True, True))
+        apagar, arquivar, impasses = self._decidir(Ficha(1, False, True), Ficha(2, True, True))
         self.assertEqual([(pk, m) for _, pk, m in apagar], [(2, 'estava na lixeira')])
+        self.assertEqual(arquivar, [])
         self.assertEqual(impasses, [])
 
     def test_a_lixeira_perde_mesmo_tendo_historico(self):
         """Ele já estava fora do sistema; o que fica é a ficha que se usa."""
-        apagar, _ = self._decidir(Ficha(1, False, False), Ficha(2, True, True))
+        apagar, _, _ = self._decidir(Ficha(1, False, False), Ficha(2, True, True))
         self.assertEqual([pk for _, pk, _ in apagar], [2])
 
     def test_so_na_lixeira_fica_o_mais_recente(self):
-        apagar, _ = self._decidir(Ficha(1, True, False), Ficha(2, True, False))
+        apagar, _, _ = self._decidir(Ficha(1, True, False), Ficha(2, True, False))
         self.assertEqual([pk for _, pk, _ in apagar], [1])
 
-    def test_entre_vivos_ganha_quem_tem_historia(self):
-        """O cadastro sem NADA apontando para ele não é cadastro: é sobra de
-        digitação com o documento de outra pessoa."""
-        apagar, impasses = self._decidir(Ficha(1, False, True), Ficha(2, False, False))
-        self.assertEqual([pk for _, pk, _ in apagar], [2])
+    def test_o_vivo_repetido_vai_para_a_LIXEIRA_e_nao_some(self):
+        """A exigência do Fred: cadastro vivo NUNCA é apagado por uma migração.
+
+        O repetido sem história sai da lista pelo mesmo caminho que a tela usa
+        — a lixeira —, e volta com um clique em "Restaurar". Como o índice
+        único ignora quem está na lixeira, isso já resolve a repetição."""
+        apagar, arquivar, impasses = self._decidir(Ficha(1, False, True), Ficha(2, False, False))
+        self.assertEqual(apagar, [], 'nada de apagar de vez um cadastro vivo')
+        self.assertEqual([pk for _, pk, _ in arquivar], [2])
         self.assertEqual(impasses, [])
 
-    def test_a_sobra_some_mesmo_sendo_a_mais_antiga(self):
-        apagar, _ = self._decidir(Ficha(1, False, False), Ficha(2, False, True))
-        self.assertEqual([pk for _, pk, _ in apagar], [1])
+    def test_a_sobra_vai_para_a_lixeira_mesmo_sendo_a_mais_antiga(self):
+        apagar, arquivar, _ = self._decidir(Ficha(1, False, False), Ficha(2, False, True))
+        self.assertEqual(apagar, [])
+        self.assertEqual([pk for _, pk, _ in arquivar], [1])
 
     def test_sem_historia_em_nenhum_fica_o_mais_antigo(self):
-        apagar, _ = self._decidir(Ficha(1, False, False), Ficha(2, False, False), Ficha(3, False, False))
-        self.assertEqual([pk for _, pk, _ in apagar], [2, 3])
+        apagar, arquivar, _ = self._decidir(Ficha(1, False, False), Ficha(2, False, False), Ficha(3, False, False))
+        self.assertEqual(apagar, [])
+        self.assertEqual([pk for _, pk, _ in arquivar], [2, 3])
 
     def test_dois_com_historia_sao_um_impasse(self):
-        """Escolher por conta própria seria apagar trabalho de alguém."""
-        apagar, impasses = self._decidir(Ficha(1, False, True), Ficha(2, False, True))
+        """Escolher por conta própria seria esconder trabalho de alguém."""
+        apagar, arquivar, impasses = self._decidir(Ficha(1, False, True), Ficha(2, False, True))
         self.assertEqual(apagar, [])
+        self.assertEqual(arquivar, [])
         self.assertEqual(impasses, [(self.CPF, [1, 2])])
 
     def test_o_impasse_nao_impede_a_lixeira_de_ser_limpa_do_resto(self):
         """Um CPF em impasse não segura a limpeza de OUTRO — mas a migração só
         apaga quando não há impasse nenhum (ver `limpar`)."""
-        apagar, impasses = decidir({
+        apagar, _, impasses = decidir({
             '111.444.777-35': [Ficha(1, False, True), Ficha(2, True, False)],
             self.CPF: [Ficha(3, False, True), Ficha(4, False, True)],
         })
@@ -107,6 +116,22 @@ class LimpezaNoBancoTest(TestCase):
     """A ponta que fala com o banco: o caso que o índice único ainda permite
     criar (um na lixeira, um ativo) — que é justamente o do relato."""
     CPF = '069.309.480-04'
+
+    def test_a_trava_estoura_em_vez_de_apagar_um_vivo(self):
+        """A promessa não é de intenção: é conferida no banco, na última linha
+        antes do DELETE. Se a conta lá em cima errar um dia, a migração para."""
+        vivo = Passenger.objects.create(first_name='Vivo', last_name='Teste', cpf=self.CPF)
+        with self.assertRaises(TentouApagarUmVivo):
+            _apagar_de_vez(Passenger, vivo.pk)
+        self.assertTrue(Passenger.objects.filter(pk=vivo.pk).exists())
+
+    # O CAMINHO "VIVO REPETIDO → LIXEIRA" NÃO SE CONSTRÓI AQUI, e isso é a
+    # prova de que a trava funciona: com o índice único no lugar, nem
+    # `queryset.update()` cria a repetição entre vivos (ver
+    # `test_o_impasse_NAO_SE_CONSTROI_MAIS_no_banco`). Ele só existe em banco
+    # anterior à regra — que é justamente onde a migração roda. A decisão está
+    # coberta em `QuemFicaTest`, e o que este arquivo garante do lado do banco
+    # é o que importa: apagar de vez SÓ quem está na lixeira (o teste acima).
 
     def test_o_excluido_some_e_o_ativo_fica(self):
         morto = Passenger.objects.create(first_name='Morto', last_name='Teste', cpf=self.CPF)
