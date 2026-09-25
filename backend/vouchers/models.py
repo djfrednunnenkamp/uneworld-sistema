@@ -79,7 +79,8 @@ class VoucherFlightConfirmation(models.Model):
     passenger  = models.ForeignKey('passengers.Passenger', null=True, blank=True,
                                    on_delete=models.CASCADE, related_name='+',
                                    verbose_name='De quem é')
-    kind       = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES, default=VOO, db_index=True)
+    # Padrão no BANCO também: o container antigo do deploy insere sem esta coluna.
+    kind       = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES, default=VOO, db_default=VOO, db_index=True)
     image      = models.FileField('Anexo', upload_to='vouchers/flight_confirmations/', storage=public_media_storage)
     title      = models.CharField('Título', max_length=200, blank=True, default='')
     order      = models.PositiveIntegerField('Ordem', default=0, db_index=True)
