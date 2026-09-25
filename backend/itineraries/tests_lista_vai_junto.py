@@ -33,6 +33,24 @@ class ListaVaiJuntoTest(TestCase):
         self.itin.delete()
         self.assertTrue(PassengerList.objects.filter(pk=self.pl.pk).exists())
 
+    def test_mandar_o_roteiro_para_a_lixeira_leva_a_lista(self):
+        """Vale para qualquer caminho — script, admin, comando —, e não só pela
+        tela: regra que só existe numa porta some pela outra."""
+        self.itin.is_deleted = True
+        self.itin.save(update_fields=['is_deleted'])
+        self.pl.refresh_from_db()
+        self.assertTrue(self.pl.is_deleted)
+
+    def test_salvar_roteiro_JA_excluido_nao_mexe_na_lista(self):
+        """Senão restaurar a lista sem restaurar o roteiro seria impossível."""
+        self.itin.is_deleted = True
+        self.itin.save(update_fields=['is_deleted'])
+        self.pl.is_deleted = False
+        self.pl.save(update_fields=['is_deleted'])
+        self.itin.save()
+        self.pl.refresh_from_db()
+        self.assertFalse(self.pl.is_deleted)
+
     def test_lista_sem_roteiro_nao_e_tocada(self):
         solta = PassengerList.objects.create(name='Lista avulsa da casa')
         self.itin.delete()

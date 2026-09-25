@@ -43,6 +43,31 @@ def rename_linked_passenger_lists(sender, instance, created, **kwargs):
         pl.save(update_fields=['name'])
 
 
+@receiver(post_save, sender='itineraries.Itinerary')
+def lista_vai_junto_para_a_lixeira(sender, instance, created, **kwargs):
+    """ROTEIRO MANDADO PARA A LIXEIRA → A LISTA DELE VAI JUNTO.
+
+    A tela já fazia isso (`itineraries/views.py::destroy`, que também apaga os
+    passageiros quando quem exclui pede). Aqui a regra passa a valer para
+    QUALQUER caminho — script, admin, comando de gestão —, pelo mesmo motivo da
+    propagação do nome: regra que só existe numa porta some pela outra.
+
+    Só age na TRANSIÇÃO para a lixeira. Salvar um roteiro que já estava
+    excluído não mexe em lista nenhuma — senão restaurar a lista sem restaurar
+    o roteiro seria impossível.
+    """
+    from django.utils import timezone
+    from trips.models import PassengerList
+
+    if created or not getattr(instance, 'is_deleted', False):
+        return
+    if not getattr(instance, '_foi_para_a_lixeira_agora', False):
+        return
+    ids = list(instance.passenger_lists.filter(is_deleted=False).values_list('pk', flat=True))
+    if ids:
+        PassengerList.objects.filter(pk__in=ids).update(is_deleted=True, deleted_at=timezone.now())
+
+
 @receiver(pre_delete, sender='itineraries.Itinerary')
 def _lembrar_listas_do_roteiro(sender, instance, **kwargs):
     """Guarda quais listas estão ligadas ANTES de o vínculo sumir.
@@ -81,3 +106,17 @@ def lista_vinculada_vai_junto(sender, instance, **kwargs):
         return
     PassengerList.objects.filter(pk__in=ids, is_deleted=False).update(
         is_deleted=True, deleted_at=timezone.now())
+
+
+@receiver(pre_save, sender='itineraries.Itinerary')
+def _viu_ir_para_a_lixeira(sender, instance, **kwargs):
+    """Marca a TRANSIÇÃO para a lixeira, para o post_save saber que foi agora.
+
+    Fica separado do sinal do nome porque aquele sai cedo quando o salvamento
+    declara `update_fields` sem 'name' — e excluir é exatamente um desses
+    salvamentos."""
+    instance._foi_para_a_lixeira_agora = False
+    if not instance.pk or not getattr(instance, 'is_deleted', False):
+        return
+    antes = sender.objects.filter(pk=instance.pk).values_list('is_deleted', flat=True).first()
+    instance._foi_para_a_lixeira_agora = (antes is False)
