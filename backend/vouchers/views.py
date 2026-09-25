@@ -24,22 +24,64 @@ def _itin_cover_url(itin, request):
     return request.build_absolute_uri(cover.image.url) if request else cover.image.url
 
 
+#: Os tipos de bloco que o voucher conhece. `roteiro` (com `source`) e `info`
+#: (com `field`) são a família que PUXA DO ROTEIRO — voos, hotéis, o que não
+#: inclui, observações. Eles faltavam nesta lista: o editor os criava e a
+#: gravação os jogava fora em silêncio, então um bloco de "Voos" montado à mão
+#: simplesmente sumia ao salvar.
+_TIPOS_DE_BLOCO = {'title', 'text', 'image', 'day_by_day', 'inclusions', 'roteiro', 'info'}
+
+#: O que se guarda de cada bloco. Nada além disto entra no banco — o resto do
+#: que a tela manda (rótulos, estado de interface) não é conteúdo do voucher.
+_CAMPOS_DE_BLOCO = ('id', 'type', 'text', 'content', 'heading', 'url', 'source', 'field')
+
+
+def _sanitize_ajustes(valor):
+    """O que ESTA lista muda na lista que vem do roteiro: itens escondidos e
+    itens acrescentados (`utils/ajustesDoVoucher.js`, no front).
+
+    Tetos generosos mas existentes: é um campo livre que vem da tela, e uma
+    lista de dez mil itens num JSON do banco é um jeito silencioso de derrubar
+    a geração do PDF depois.
+    """
+    if not isinstance(valor, dict):
+        return None
+    def _textos(v, teto):
+        if not isinstance(v, list):
+            return []
+        saida = []
+        for item in v[:teto]:
+            if isinstance(item, (str, int)):
+                texto = str(item).strip()[:300]
+                if texto:
+                    saida.append(texto)
+        return saida
+    ocultos = _textos(valor.get('ocultos'), 200)
+    extras = _textos(valor.get('extras'), 100)
+    if not ocultos and not extras:
+        return None
+    return {'ocultos': ocultos, 'extras': extras}
+
+
 def _sanitize_blocks(blocks):
     """Guarda só o essencial de cada bloco (tipo conhecido + campos)."""
     if not isinstance(blocks, list):
         return []
-    allowed = {'title', 'text', 'day_by_day', 'inclusions', 'image'}
     out = []
     for b in blocks[:60]:
-        if not isinstance(b, dict) or b.get('type') not in allowed:
+        if not isinstance(b, dict) or b.get('type') not in _TIPOS_DE_BLOCO:
             continue
-        out.append({k: v for k, v in b.items()
-                    if k in ('id', 'type', 'text', 'content', 'heading', 'url')})
+        limpo = {k: v for k, v in b.items() if k in _CAMPOS_DE_BLOCO}
+        ajustes = _sanitize_ajustes(b.get('ajustes'))
+        if ajustes:
+            limpo['ajustes'] = ajustes
+        out.append(limpo)
     return out
 
 
 _BLOCK_TYPE_LABEL = {'title': 'Título', 'text': 'Texto', 'day_by_day': 'Dia a dia',
-                     'inclusions': 'O que inclui', 'image': 'Imagem'}
+                     'inclusions': 'O que inclui', 'image': 'Imagem',
+                     'roteiro': 'Conteúdo do roteiro', 'info': 'Informações do roteiro'}
 
 
 def _voucher_blocks_summary(blocks):
