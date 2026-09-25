@@ -674,12 +674,13 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_selected_visa_data(self, obj):
         """O VISTO desta pessoa nesta viagem — o mesmo desenho do documento.
 
-        Diferença de propósito: aqui NÃO há sugestão automática. O documento da
-        viagem se escolhe sozinho porque a regra é óbvia (internacional pede
-        passaporte); o visto, não — a pessoa pode ter três vistos de países
-        diferentes no cadastro, e adivinhar qual vale para ESTA viagem seria
-        mandar alguém embarcar com o visto errado. Enquanto ninguém escolhe, a
-        coluna cobra.
+        A escolha também acontece sozinha, desde que a viagem diga DE QUE PAÍS
+        é o visto: aí a pergunta é a mesma do passaporte ("a pessoa tem visto
+        deste país?"). O que não se faz é escolher sem o país — entre três
+        vistos de países diferentes, qualquer palpite é um palpite, e o errado
+        embarcaria alguém com o visto de outra viagem. A regra mora em
+        `trips/documentos.py::escolher_visto`, e o que chega aqui já foi
+        gravado (no `save` da inscrição, ou quando a lista ganhou o país).
         """
         if obj.selected_visa_id:
             return self._doc_to_dict(obj.selected_visa)

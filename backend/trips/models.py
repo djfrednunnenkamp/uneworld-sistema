@@ -348,6 +348,7 @@ class ListEnrollment(models.Model):
         # extra logo depois de o passageiro entrar na lista.
         if entrando:
             self.escolher_documento_da_viagem()
+            self.escolher_visto_da_viagem()
         super().save(*args, **kwargs)
         if entrando:
             self._promover_rascunho()
@@ -371,6 +372,40 @@ class ListEnrollment(models.Model):
             getattr(lista, 'category', ''),
             getattr(lista, 'start_date', None),
         )
+
+    def visto_sugerido(self, documentos=None):
+        """O visto que ESTA viagem usaria para esta pessoa (ou `None`).
+
+        Só existe quando a viagem diz DE QUE PAÍS é o visto — ver
+        `trips/documentos.py::escolher_visto`, que é onde a regra mora.
+        """
+        if self.selected_visa_id or self.passenger_id is None:
+            return None
+        lista = self.passenger_list if self.passenger_list_id else None
+        if lista is None or not (lista.requires_visa or self.requires_visa):
+            return None
+        from .documentos import escolher_visto
+        return escolher_visto(
+            self.passenger.documents.all() if documentos is None else documentos,
+            getattr(lista, 'visa_country', ''),
+            getattr(lista, 'start_date', None),
+        )
+
+    def escolher_visto_da_viagem(self, salvar=False):
+        """O VISTO QUE ESTA PESSOA VAI LEVAR — escolhido sozinho.
+
+        Pedido do Fred (25/09/2026): *"quando eu defino que o visto é uruguaio,
+        ele entra na lista e automaticamente já seleciona esse documento da
+        pessoa, igual que tem com os documentos"*. Quem já tem escolha não é
+        tocado, pelo mesmo motivo do documento da viagem.
+        """
+        escolhido = self.visto_sugerido()
+        if escolhido is None:
+            return False
+        self.selected_visa = escolhido
+        if salvar:
+            self.save(update_fields=['selected_visa'])
+        return True
 
     def escolher_documento_da_viagem(self, salvar=False):
         """O DOCUMENTO QUE ESTA PESSOA VAI LEVAR — escolhido sozinho.

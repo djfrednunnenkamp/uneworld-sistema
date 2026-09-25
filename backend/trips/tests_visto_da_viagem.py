@@ -94,14 +94,81 @@ class VistoDaViagemTest(TestCase):
                                {'selected_visa': cnh.id}, format='json')
         self.assertEqual(r2.status_code, 400, r2.content)
 
-    def test_o_visto_NAO_se_escolhe_sozinho(self):
-        """O documento da viagem se escolhe sozinho porque a regra é óbvia
-        (internacional pede passaporte). O visto, não: a pessoa pode ter três de
-        países diferentes, e adivinhar mandaria alguém embarcar com o errado."""
-        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa', label='Visto EUA')
-        r = self.client.get(f'/api/trips/lists/{self.pl.id}/passageiros/')
-        linha = r.json()[0]
-        self.assertIsNone(linha['selected_visa_data'])
+    def test_o_visto_do_pais_certo_se_escolhe_sozinho(self):
+        """Fred: *"quando eu defino que o visto é uruguaio, ele entra na lista e
+        automaticamente já seleciona esse documento da pessoa"*."""
+        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                         label='Visto Uruguai', issued_by='Uruguai')
+        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                         label='Visto EUA', issued_by='Estados Unidos')
+        # A exigência costuma ser marcada DEPOIS, com a lista já cheia.
+        self.client.patch(f'/api/trips/lists/{self.pl.id}/',
+                          {'requires_visa': True, 'visa_country': 'Uruguai'}, format='json')
+        self.e.refresh_from_db()
+        self.assertEqual(self.e.selected_visa.issued_by, 'Uruguai')
+
+    def test_quem_entra_depois_tambem_ganha_o_visto(self):
+        self.pl.requires_visa = True
+        self.pl.visa_country = 'Uruguai'
+        self.pl.save()
+        bruno = Passenger.objects.create(first_name='Bruno', last_name='Sá')
+        PassengerDocument.objects.create(passenger=bruno, doc_type='visa',
+                                         label='Visto Uruguai', issued_by='uruguai')
+        e2 = ListEnrollment.objects.create(passenger_list=self.pl, passenger=bruno)
+        self.assertIsNotNone(e2.selected_visa_id, 'o visto entra junto com a pessoa')
+
+    def test_o_visto_cadastrado_depois_entra_sozinho(self):
+        """O mesmo caminho do passaporte: documento novo preenche a vaga."""
+        self.pl.requires_visa = True
+        self.pl.visa_country = 'Uruguai'
+        self.pl.save()
+        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                         label='Visto Uruguai', issued_by='Uruguai')
+        self.e.refresh_from_db()
+        self.assertIsNotNone(self.e.selected_visa_id)
+
+    def test_visto_de_outro_pais_NAO_e_escolhido(self):
+        self.pl.requires_visa = True
+        self.pl.visa_country = 'Uruguai'
+        self.pl.save()
+        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                         label='Visto EUA', issued_by='Estados Unidos')
+        self.e.refresh_from_db()
+        self.assertIsNone(self.e.selected_visa_id, 'visto de outro país não serve para esta viagem')
+
+    def test_sem_pais_exigido_NAO_se_escolhe_sozinho(self):
+        """Entre três vistos de países diferentes, qualquer palpite é um
+        palpite — e o errado embarcaria alguém com o visto de outra viagem."""
+        self.pl.requires_visa = True
+        self.pl.save()
+        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                         label='Visto EUA', issued_by='Estados Unidos')
+        self.e.refresh_from_db()
+        self.assertIsNone(self.e.selected_visa_id)
+
+    def test_escolher_nao_e_trocar(self):
+        doc_eua = PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                                   label='Visto EUA', issued_by='Estados Unidos')
+        self.e.selected_visa = doc_eua
+        self.e.save()
+        self.pl.requires_visa = True
+        self.pl.visa_country = 'Uruguai'
+        self.pl.save()
+        PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                         label='Visto Uruguai', issued_by='Uruguai')
+        self.e.refresh_from_db()
+        self.assertEqual(self.e.selected_visa_id, doc_eua.id,
+                         'a escolha de alguém não é trocada sozinha — a coluna mostra que o país não bate')
+
+    def test_o_visto_fica_fora_do_documento_da_viagem(self):
+        """Ele tem seção própria: aparecendo nas duas, a mesma linha se repetia
+        na tela do passageiro, uma delas marcada como "não serve"."""
+        from trips.documentos import escolher_documento, documentos_de_identidade
+        visto = PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                                 label='Visto Uruguai', issued_by='Uruguai')
+        docs = list(self.ana.documents.all())
+        self.assertNotIn(visto, documentos_de_identidade(docs))
+        self.assertIsNone(escolher_documento(docs, 'Nacional'))
 
     def test_nao_existe_mais_catalogo_de_vistos(self):
         """O catálogo era um terceiro lugar para escrever o mesmo país."""
