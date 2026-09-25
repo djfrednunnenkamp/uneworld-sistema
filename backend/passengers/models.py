@@ -99,6 +99,12 @@ class Passenger(models.Model):
     rne_issue        = models.DateField('Data de emissão do RNE', null=True, blank=True)
 
     # ── Telefones ──────────────────────────────────────────────────
+    # O QUE CADA UM É NA TELA (e o nome aqui é histórico, de quando eram três
+    # telefones quaisquer): `phone1` é o CELULAR da pessoa — o número dela, o
+    # único obrigatório —, e os outros dois são os CONTATOS DE EMERGÊNCIA 1 e
+    # 2. Renomear a coluna custaria uma migração e não mudaria nada; o que
+    # importa é que a ficha, o log e a conferência falem a mesma língua
+    # (`utils/camposDaConferencia.js`, `audit/tracking.py::FIELD_LABELS`).
     phone1  = models.CharField('Telefone 1', max_length=30, blank=True)
     phone2  = models.CharField('Telefone 2', max_length=30, blank=True)
     mobile  = models.CharField('Celular', max_length=30, blank=True)

@@ -244,8 +244,12 @@ FIELD_LABELS = {
     # Usuário / Passageiro
     'first_name': 'Nome', 'last_name': 'Sobrenome', 'full_name': 'Nome completo',
     'email': 'E-mail', 'username': 'Login', 'is_staff': 'Administrador',
-    'is_active': 'Ativo', 'phone1': 'Telefone', 'phone2': 'Contato 2',
-    'mobile': 'Celular', 'cpf': 'CPF', 'birth_date': 'Data de nascimento',
+    # OS TELEFONES SE CHAMAM COMO NA FICHA (24/09/2026): o da pessoa é o
+    # CELULAR (`phone1`) e os outros dois são os contatos de emergência. O log
+    # tem de dizer o mesmo nome que a tela — senão quem lê a alteração procura
+    # na ficha um campo que não existe com aquele nome.
+    'is_active': 'Ativo', 'phone1': 'Celular', 'phone2': 'Contato de emergência 1',
+    'mobile': 'Contato de emergência 2', 'cpf': 'CPF', 'birth_date': 'Data de nascimento',
     'nationality': 'Nacionalidade', 'gender': 'Gênero', 'profession': 'Profissão',
     'status': 'Status', 'notes': 'Observações', 'street': 'Endereço',
     'city': 'Cidade', 'state': 'Estado', 'country': 'País', 'cep': 'CEP',
