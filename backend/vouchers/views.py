@@ -83,6 +83,19 @@ def _kit_addr_lines(obj):
     return lines
 
 
+def _kind_pedido(request):
+    """Voo ou seguro — o tipo do anexo pedido, com o VOO como padrão.
+
+    O padrão não é capricho: é o que mantém funcionando quem chama sem dizer o
+    tipo (a tela antiga e qualquer integração), porque antes de 24/09/2026 só
+    existia voo. Valor desconhecido também cai em voo, em vez de gravar um tipo
+    que nenhuma tela sabe mostrar.
+    """
+    from .models import VoucherFlightConfirmation as _A
+    valor = (request.query_params.get('kind') or request.data.get('kind') or '').strip().lower()
+    return valor if valor in dict(_A.KIND_CHOICES) else _A.VOO
+
+
 class VoucherViewSet(viewsets.ViewSet):
     """Vouchers das listas de passageiros. `pk` = id da Lista de Passageiros
     (cada lista tem exatamente um voucher).
@@ -345,14 +358,17 @@ class VoucherViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post', 'delete', 'patch'], url_path='flight_confirmation')
     def flight_confirmation(self, request, pk=None):
-        """Confirmações de voo (capturas de tela) de UM voucher (passageiro/casal).
-        Cada passageiro pode ter VÁRIAS — cada uma vira uma página no PDF, na ordem
-        definida, com o título (se houver) como cabeçalho.
+        """Anexos de UM voucher (passageiro/casal): confirmação de VOO ou SEGURO.
 
-          POST   (multipart: entry_key + image [+ title]) → ANEXA uma nova imagem;
-          DELETE (?id=<fc_id>)        → remove UMA imagem;
-          DELETE (?entry_key=<key>)   → remove TODAS as imagens do voucher;
-          PATCH  ({id, title})        → renomeia UMA imagem (título vazio = sem título)."""
+        Os dois se comportam igual — vários por voucher, ordenáveis, com título
+        opcional, cada um virando uma página no PDF —, então são a mesma porta
+        com `kind` ('voo' | 'seguro', padrão 'voo'). Aceita imagem OU PDF: o voo
+        costuma ser uma captura de tela e o seguro quase sempre chega em PDF.
+
+          POST   (multipart: entry_key + image [+ title, kind]) → ANEXA um arquivo;
+          DELETE (?id=<fc_id>)                    → remove UM;
+          DELETE (?entry_key=<key>[&kind=])       → remove TODOS daquele tipo;
+          PATCH  ({id, title})                    → renomeia UM (título vazio = sem título)."""
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
@@ -385,7 +401,10 @@ class VoucherViewSet(viewsets.ViewSet):
             if not entry_key:
                 return Response({'error': 'Faltou id ou entry_key.'}, status=status.HTTP_400_BAD_REQUEST)
             who = next((', '.join(e['passengers']) for e in build.build_entries(pl, voucher=voucher) if e['key'] == entry_key), entry_key)
-            VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key).delete()
+            # Sem `kind` apaga só os de VOO — quem chama sem dizer o tipo é o
+            # caminho antigo, e ele nunca soube que existia seguro.
+            VoucherFlightConfirmation.objects.filter(
+                voucher=voucher, entry_key=entry_key, kind=_kind_pedido(request)).delete()
             log_event('delete', model_name='VoucherFlightConfirmation', model_label='Comprovante de voo (imagem)',
                       object_id=pl.id, object_repr=f'{who} — {pl.name}',
                       changes={'Comprovante de voo': {'antes': 'imagem', 'depois': '—'}}, user=request.user)
@@ -395,6 +414,7 @@ class VoucherViewSet(viewsets.ViewSet):
         entry_key = (request.data.get('entry_key') or '').strip()
         if not entry_key:
             return Response({'error': 'Faltou entry_key.'}, status=status.HTTP_400_BAD_REQUEST)
+        kind = _kind_pedido(request)
         who = next((', '.join(e['passengers']) for e in build.build_entries(pl, voucher=voucher) if e['key'] == entry_key), entry_key)
         image = request.FILES.get('image')
         if not image:
@@ -406,19 +426,26 @@ class VoucherViewSet(viewsets.ViewSet):
         from django.core.exceptions import ValidationError as DjangoValidationError
         from django.db.models import Max
         try:
-            # PRESET `captura`: esta imagem é um DOCUMENTO PARA LER que vira
-            # página de PDF, e não uma foto para ampliar — 1600 px no lado
-            # maior cobrem a folha A4 inteira a 150 dpi (ver core/images.py).
-            # Com o padrão (4000 px) o voucher ficava pesado e lento à toa.
+            # IMAGEM OU PDF. O voo costuma ser captura de tela; o seguro chega
+            # em PDF da seguradora, e printá-lo para poder anexar seria trabalho
+            # inventado. O PDF passa validado (sem conversão); a imagem é
+            # re-encodada com o preset `captura` — ela é um DOCUMENTO PARA LER
+            # que vira página de PDF, e não uma foto para ampliar: 1600 px no
+            # lado maior cobrem a folha A4 a 150 dpi (ver core/images.py). Com o
+            # padrão (4000 px) o voucher ficava pesado e lento à toa.
+            # Sem `allowed_exts`: vale o padrão do validador, que é imagem
+            # OU PDF. Passar só {'.pdf'} recusaria a imagem — o `allow_images`
+            # sozinho não acrescenta nada quando a lista não tem imagem
+            # nenhuma (é assim que o validador decide o que aceita).
             image = validate_document_file(image, allow_images=True, preset='captura')
         except DjangoValidationError as e:
             return Response({'error': (e.messages[0] if getattr(e, 'messages', None) else 'Imagem inválida.')},
                             status=status.HTTP_400_BAD_REQUEST)
-        next_order = (VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key)
+        next_order = (VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key, kind=kind)
                       .aggregate(m=Max('order'))['m'])
         next_order = 0 if next_order is None else next_order + 1
         fc = VoucherFlightConfirmation.objects.create(
-            voucher=voucher, entry_key=entry_key, image=image,
+            voucher=voucher, entry_key=entry_key, image=image, kind=kind,
             title=(request.data.get('title') or '').strip()[:200], order=next_order)
         from audit.files import meta_from_fieldfile
         changes = {'Comprovante de voo': {'antes': '—', 'depois': 'imagem enviada'}}
@@ -432,7 +459,11 @@ class VoucherViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post'], url_path='flight_confirmation_reorder')
     def flight_confirmation_reorder(self, request, pk=None):
-        """Reordena as confirmações de voo de um voucher. Body: {entry_key, order:[ids]}."""
+        """Reordena os anexos de um voucher. Body: {entry_key, order:[ids], kind?}.
+
+        A ordem é POR TIPO: os anexos de voo e os de seguro são duas filas
+        separadas no PDF, e misturá-las na conta faria a segunda começar com a
+        numeração da primeira."""
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
@@ -443,7 +474,8 @@ class VoucherViewSet(viewsets.ViewSet):
             return Response({'error': 'Faltou entry_key ou order.'}, status=status.HTTP_400_BAD_REQUEST)
         from django.db import transaction
         valid = set(VoucherFlightConfirmation.objects
-                    .filter(voucher=voucher, entry_key=entry_key).values_list('id', flat=True))
+                    .filter(voucher=voucher, entry_key=entry_key, kind=_kind_pedido(request))
+                    .values_list('id', flat=True))
         with transaction.atomic():
             for pos, fc_id in enumerate(order):
                 if fc_id in valid:

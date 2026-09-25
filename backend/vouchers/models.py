@@ -44,26 +44,49 @@ class VoucherList(models.Model):
 
 
 class VoucherFlightConfirmation(models.Model):
-    """Captura de tela da confirmação do voo, por voucher (passageiro/casal) de uma
-    lista. Cada passageiro/casal pode ter VÁRIAS — cada uma vira uma PÁGINA PRÓPRIA
-    ao final do voucher daquele passageiro (na ordem `order`). Se `title` estiver
-    preenchido, ele entra como cabeçalho no topo da página; senão, só a imagem.
-    `entry_key` é a chave do voucher (ex.: 'pax:123' ou 'room:Duplo Casal'), a mesma
-    calculada em build.build_entries."""
+    """ANEXO do voucher de um passageiro/casal — a confirmação do VOO ou o SEGURO.
+
+    O nome da classe é histórico (nasceu só para o voo, 07/2026) e fica: o log de
+    auditoria guarda `model_name='VoucherFlightConfirmation'` nos eventos já
+    gravados, e renomear cortaria o histórico pela metade. O que ela é hoje está
+    no `kind`.
+
+    Cada passageiro/casal pode ter VÁRIOS anexos de cada tipo — cada um vira uma
+    PÁGINA PRÓPRIA ao final do voucher daquele passageiro (na ordem `order`,
+    primeiro os de voo e depois os de seguro). Se `title` estiver preenchido, ele
+    entra como cabeçalho no topo da página; senão, só o anexo.
+
+    `entry_key` é a chave do voucher (ex.: 'pax:123' ou 'room:Duplo Casal'), a
+    mesma calculada em build.build_entries.
+
+    O CAMPO ACEITA PDF, e não só imagem (24/09/2026). O voo costuma ser uma
+    captura de tela, mas o seguro quase sempre chega como PDF da seguradora — e
+    obrigar a pessoa a printar o PDF para poder anexá-lo é trabalho inventado
+    (pedido do Fred). Por isso é um `FileField`: a conferência do conteúdo é a
+    mesma dos outros anexos (`validate_document_file`), que aceita os dois e
+    re-encoda a imagem; o PDF passa validado, sem conversão."""
+    VOO, SEGURO = 'voo', 'seguro'
+    KIND_CHOICES = [(VOO, 'Confirmação de voo'), (SEGURO, 'Seguro viagem')]
+
     voucher    = models.ForeignKey(VoucherList, on_delete=models.CASCADE, related_name='flight_confirmations')
     entry_key  = models.CharField('Voucher (passageiro/casal)', max_length=200, db_index=True)
-    image      = models.ImageField('Confirmação do voo', upload_to='vouchers/flight_confirmations/', storage=public_media_storage)
+    kind       = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES, default=VOO, db_index=True)
+    image      = models.FileField('Anexo', upload_to='vouchers/flight_confirmations/', storage=public_media_storage)
     title      = models.CharField('Título', max_length=200, blank=True, default='')
     order      = models.PositiveIntegerField('Ordem', default=0, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['order', 'id']
-        verbose_name = 'Confirmação de voo do voucher'
-        verbose_name_plural = 'Confirmações de voo dos vouchers'
+        verbose_name = 'Anexo do voucher (voo/seguro)'
+        verbose_name_plural = 'Anexos do voucher (voo/seguro)'
 
     def __str__(self):
-        return f'Confirmação voo · {self.voucher.passenger_list.name} · {self.entry_key}'
+        return f'{self.get_kind_display()} · {self.voucher.passenger_list.name} · {self.entry_key}'
+
+    @property
+    def e_pdf(self):
+        return (self.image.name or '').lower().endswith('.pdf')
 
 
 class VoucherDownload(models.Model):

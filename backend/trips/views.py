@@ -613,7 +613,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                               .values_list('user_id', flat=True))
                 agency_reserved_user_ids = members - internal
 
-            # Confirmação de voo do voucher, por passageiro (entry_key + URL).
+            # Anexos do voucher por passageiro (entry_key + URLs): a confirmação
+            # de VOO e o SEGURO — duas colunas irmãs na lista, mesmo caminho.
             voucher_by_passenger = {}
             try:
                 from vouchers import build as voucher_build
@@ -625,6 +626,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                             'entry_key': en['key'],
                             'flight_confirmation': en.get('flight_confirmation'),
                             'flight_confirmations': en.get('flight_confirmations', []),
+                            'insurance_attachments': en.get('insurance_attachments', []),
                             'passengers': en.get('passengers', []),
                         }
             except Exception:

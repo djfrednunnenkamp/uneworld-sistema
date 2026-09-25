@@ -109,6 +109,12 @@ class Command(BaseCommand):
                     if nome.lower().endswith('.webp'):
                         puladas += 1                     # idempotência
                         continue
+                    # PDF não é imagem. O anexo do voucher aceita os dois desde
+                    # 24/09/2026 (o seguro chega em PDF da seguradora), e tentar
+                    # convertê-lo daria uma falha por linha, sem motivo.
+                    if nome.lower().endswith('.pdf'):
+                        puladas += 1
+                        continue
                     if _e_video(obj, campo):
                         puladas += 1                     # vídeo não é assunto daqui
                         continue

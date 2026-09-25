@@ -333,9 +333,12 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     from config_api.models import ConfigAccommodation
     from trips.models import ListEnrollment
 
-    # entry_key -> [ {id, url, title}, ... ] das confirmações de voo (ordenadas).
-    # Vários comprovantes por voucher; cada um vira uma página própria no PDF.
+    # entry_key -> [ {id, url, title, kind, is_pdf}, ... ] dos ANEXOS do voucher,
+    # ordenados e SEPARADOS POR TIPO: voo e seguro são duas filas, e no PDF as
+    # páginas saem primeiro as de voo e depois as de seguro.
+    # Vários anexos por voucher; cada um vira uma página própria.
     fc_map = {}
+    seg_map = {}
     dl_map = {}   # entry_key -> downloaded_at (ISO) — quando a agência baixou
     if voucher is not None:
         for fc in voucher.flight_confirmations.all().order_by('order', 'id'):
@@ -345,7 +348,14 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
                 url = request.build_absolute_uri(fc.image.url) if request else fc.image.url
             except Exception:
                 url = None
-            fc_map.setdefault(fc.entry_key, []).append({'id': fc.id, 'url': url, 'title': fc.title or ''})
+            alvo = seg_map if fc.kind == 'seguro' else fc_map
+            alvo.setdefault(fc.entry_key, []).append({
+                'id': fc.id, 'url': url, 'title': fc.title or '',
+                'kind': fc.kind,
+                # O PDF do voucher precisa saber ANTES de baixar: página de PDF
+                # se desenha com o pdf.js, imagem vai direto no `addImage`.
+                'is_pdf': fc.e_pdf,
+            })
         def _user_card(u):
             if not u:
                 return {'name': 'Usuário', 'email': '', 'avatar': None}
@@ -415,6 +425,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'agency_name': ag_name,
             'agency_logo': ag_logo,
             'flight_confirmations': fc_map.get(key, []),
+            'insurance_attachments': seg_map.get(key, []),
             # Compat: 1ª imagem (badge "tem voo" / visualização simples em outras telas).
             'flight_confirmation': (fc_map.get(key) or [{}])[0].get('url'),
             'downloaded': bool(dl_map.get(key)),
@@ -437,6 +448,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'agency_name': ag_name,
             'agency_logo': ag_logo,
             'flight_confirmations': fc_map.get(key, []),
+            'insurance_attachments': seg_map.get(key, []),
             # Compat: 1ª imagem (badge "tem voo" / visualização simples em outras telas).
             'flight_confirmation': (fc_map.get(key) or [{}])[0].get('url'),
             'downloaded': bool(dl_map.get(key)),

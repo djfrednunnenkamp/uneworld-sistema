@@ -386,6 +386,9 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     voucher_entry_key      = serializers.SerializerMethodField()
     flight_confirmation    = serializers.SerializerMethodField()
     flight_confirmations   = serializers.SerializerMethodField()
+    # O SEGURO anda pelo mesmo caminho do voo (mesma tabela, `kind='seguro'`) —
+    # e a lista de passageiros mostra os dois em colunas irmãs.
+    insurance_attachments  = serializers.SerializerMethodField()
     voucher_passengers     = serializers.SerializerMethodField()
 
     def get_voucher_entry_key(self, obj):
@@ -399,6 +402,10 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_flight_confirmations(self, obj):
         m = self.context.get('voucher_by_passenger') or {}
         return m.get(obj.passenger_id, {}).get('flight_confirmations', []) if obj.passenger_id else []
+
+    def get_insurance_attachments(self, obj):
+        m = self.context.get('voucher_by_passenger') or {}
+        return m.get(obj.passenger_id, {}).get('insurance_attachments', []) if obj.passenger_id else []
 
     def get_voucher_passengers(self, obj):
         m = self.context.get('voucher_by_passenger') or {}
@@ -737,7 +744,8 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'origin_airport', 'origin_airport_data',
             'ticket_status', 'connection_ticket_status',
             'selected_passport', 'selected_passport_data',
-            'voucher_entry_key', 'flight_confirmation', 'flight_confirmations', 'voucher_passengers',
+            'voucher_entry_key', 'flight_confirmation', 'flight_confirmations',
+            'insurance_attachments', 'voucher_passengers',
             'passenger_special_needs',
             'order_in_list', 'enrolled_at', 'notes',
         ]
