@@ -238,6 +238,18 @@ class ListEnrollment(models.Model):
     origin           = models.CharField('Origem', max_length=10, choices=ORIGIN_CHOICES,
                                         blank=True, default='', db_index=True)
     is_provisional   = models.BooleanField('É provisório', default=False)
+    # VAGA A COMPARTILHAR (25/09/2026). Num quarto que acomoda dois e tem uma
+    # pessoa só, a segunda cama pode ser oferecida a quem viaja sozinho — e
+    # isso precisa estar ESCRITO na lista, senão a vaga só existe na cabeça de
+    # quem montou o quarto. A linha ocupa o lugar (o quarto deixa de ter vaga
+    # livre) e diz, em letras, que está à espera de alguém; quando o nome
+    # aparece, ela deixa de ser uma oferta e vira a pessoa (ver
+    # `trips/views.py`, no vínculo do passageiro).
+    #
+    # É um campo próprio, e não um texto mágico em `block_agency`: aquele campo
+    # guarda NOME (de agência ou de gente), e usá-lo como estado foi o que já
+    # fez a coluna Agência mostrar "bb" — o nome de um passageiro.
+    a_compartilhar   = models.BooleanField('Vaga a compartilhar', default=False)
     accommodation    = models.CharField('Acomodação', max_length=200, blank=True)
     seat             = models.CharField('Assento', max_length=10, blank=True)
     enrollment_status  = models.CharField('Status', max_length=20, choices=STATUS_CHOICES, default='pendente', db_index=True)

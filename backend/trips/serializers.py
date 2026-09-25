@@ -723,7 +723,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'id', 'passenger', 'agency', 'agency_name', 'agency_edit_id',
             'passenger_agency_ids', 'passenger_agency_names',
             'responsible_user', 'responsible_user_name',
-            'is_block', 'block_agency', 'is_provisional', 'origin', 'reserva_de_agencia',
+            'is_block', 'block_agency', 'is_provisional', 'a_compartilhar', 'origin', 'reserva_de_agencia',
             'passenger_name', 'passenger_cpf', 'passenger_email', 'passenger_phone',
             'passenger_birth_date', 'passenger_nationality', 'passenger_gender',
             'passenger_passport', 'passenger_passports', 'passenger_rg', 'passenger_status',

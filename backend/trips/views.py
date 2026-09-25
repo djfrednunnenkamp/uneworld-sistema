@@ -698,7 +698,11 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Bloqueio de agência ou passageiro provisório — cria N vagas sem passageiro
             agency_name = request.data.get('block_agency', '').strip()
             quantity    = _as_int(request.data.get('block_quantity', 1))
-            if not agency_name:
+            # A VAGA A COMPARTILHAR é um bloqueio SEM nome: ela não é de
+            # ninguém ainda — é a cama sobrando que se oferece a quem viaja
+            # sozinho. Por isso ela não passa pela exigência do nome da agência.
+            a_compartilhar = bool(request.data.get('a_compartilhar', False))
+            if not agency_name and not a_compartilhar:
                 return Response({'error': 'Nome da agência é obrigatório.'}, status=400)
             if quantity is None or quantity < 1 or quantity > 100:
                 return Response({'error': 'Quantidade inválida (1–100).'}, status=400)
@@ -711,6 +715,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 e = ListEnrollment.objects.create(
                     passenger_list=pl, passenger=None,
                     is_block=True, is_provisional=bool(is_provisional), block_agency=agency_name,
+                    a_compartilhar=a_compartilhar,
                     agency=agency_obj, responsible_user=resp_user,
                     accommodation=accommodation, enrollment_status=estatus,
                     pending_until=pending_until, pending_until_created_by=(request.user if pending_until else None),
@@ -922,6 +927,9 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     e.passenger    = p
                     e.is_block     = False
                     e.is_provisional = False
+                    # A OFERTA ACABOU: alguém ocupou a cama. A linha deixa de
+                    # ser "a compartilhar" e passa a ser a pessoa.
+                    e.a_compartilhar = False
                     # O RÓTULO DO BLOQUEIO MORRE AQUI. `block_agency` é o que
                     # se escreve na linha enquanto ela não tem gente — o nome
                     # da agência que segurou a vaga ou, num nome digitado à
