@@ -1,19 +1,17 @@
 """A CAPA DO VOUCHER — o que o servidor precisa mandar para ela.
 
-Fred (25/09/2026), sobre o modelo que ele desenhou: *"o iconezinho do trem sai
-fora; só vão aparecer os ícones que o roteiro tem… as informações do guia, se
-tiver guia, daí já puxa o telefone do cadastro dele"*.
+Fred (25/09/2026): *"as informações do guia, se tiver guia, daí já puxa o
+telefone do cadastro dele"*.
 
-O desenho é do navegador; aqui só se garante que os DADOS chegam: os
-transportes que o roteiro realmente tem, o guia com telefone e o TIPO do
-apartamento (e não a etiqueta do quarto).
+O desenho é do navegador; aqui só se garante que os DADOS chegam: o guia com
+telefone e o TIPO do apartamento (e não a etiqueta do quarto).
 """
 from django.contrib.auth.models import User
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from config_api.models import ConfigAccommodation
-from itineraries.models import Itinerary, ItineraryBoat
+from itineraries.models import Itinerary
 from passengers.models import Passenger
 from trips.models import ListEnrollment, PassengerList
 from users_api.models import UserPermissions
@@ -37,14 +35,6 @@ class CapaDoVoucherTest(TestCase):
         r = self.client.get(f'/api/vouchers/{self.pl.id}/')
         self.assertEqual(r.status_code, 200, r.content)
         return r.json()
-
-    def test_so_os_transportes_que_o_roteiro_tem(self):
-        """Sem trem cadastrado, o ícone do trem não aparece."""
-        self.assertEqual(self._voucher()['transportes'], [])
-        ItineraryBoat.objects.create(itinerary=self.itin, kind='trem', name='Vale')
-        self.assertEqual(self._voucher()['transportes'], ['trem'])
-        ItineraryBoat.objects.create(itinerary=self.itin, kind='navio', name='MSC')
-        self.assertEqual(self._voucher()['transportes'], ['navio', 'trem'])
 
     def test_o_guia_vem_com_o_telefone_do_cadastro_dele(self):
         guia = Passenger.objects.create(first_name='Leonardo', last_name='Costa',

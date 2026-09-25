@@ -264,30 +264,6 @@ def guias_da_lista(passenger_list):
     return saida
 
 
-def transportes_do_roteiro(passenger_list):
-    """QUAIS ÍCONES A CAPA MOSTRA — só os transportes que o roteiro tem.
-
-    Fred (25/09/2026): *"o iconezinho do trem sai fora; só vão aparecer os
-    ícones que o roteiro tem — se tem aéreo e marítimo, aparece aéreo e
-    marítimo"*. A ordem é a da viagem: primeiro como se chega (avião/ônibus),
-    depois o que acontece nela (navio, trem).
-    """
-    itin = passenger_list.roteiros.first()
-    if not itin:
-        return []
-    saida = []
-    if itin.departures.filter(flights__isnull=False).exists():
-        saida.append('aereo')
-    if itin.terrestre_departures.filter(legs__isnull=False).exists():
-        saida.append('terrestre')
-    kinds = set(itin.boats.values_list('kind', flat=True))
-    if 'navio' in kinds:
-        saida.append('navio')
-    if 'trem' in kinds:
-        saida.append('trem')
-    return saida
-
-
 def roteiro_data(passenger_list, request=None):
     """Dados do PRIMEIRO roteiro da lista para alimentar os blocos do voucher:
     dia a dia, voos, terrestre, hotéis, barco, destinos, campos de informações,

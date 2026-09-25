@@ -193,9 +193,8 @@ class VoucherViewSet(viewsets.ViewSet):
             'is_custom': is_custom,
             'status': voucher.status,
             'roteiro': build.roteiro_data(pl, request=request),
-            # A CAPA do voucher (Fred, 25/09/2026): os ícones dos transportes
-            # que o roteiro realmente tem e o guia com o telefone do cadastro.
-            'transportes': build.transportes_do_roteiro(pl),
+            # A CAPA do voucher (Fred, 25/09/2026): o guia com o telefone do
+            # cadastro dele.
             'guides': build.guias_da_lista(pl),
             'entries': build.build_entries(pl, request=request, voucher=voucher, agency_ids=scope),
         })
