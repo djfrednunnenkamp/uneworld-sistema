@@ -96,3 +96,102 @@ class AnexoDoVoucherTest(TestCase):
         # jeito (pdf.js) do que uma imagem.
         self.assertTrue(entrada['insurance_attachments'][0]['is_pdf'])
         self.assertFalse(entrada['flight_confirmations'][0]['is_pdf'])
+
+
+class AnexoEDeCadaUmTest(TestCase):
+    """NO CASAL, O ANEXO É DE CADA UM.
+
+    Relato do Fred (24/09/2026): *"quando é casal ele tá considerando que o
+    aéreo dos dois é a mesma coisa — mas não, cada um tem o seu seguro e cada um
+    tem o seu aéreo"*.
+
+    O voucher do casal é UM (é assim que ele é entregue), mas bilhete e seguro
+    são da pessoa. Presos só ao voucher, anexar o de um deixava o outro
+    "resolvido" na lista — e no embarque faltava um bilhete.
+    """
+
+    def setUp(self):
+        self.u = User.objects.create_user('op2', 'op2@x.com', 'pw12345678')
+        self.u.is_superuser = self.u.is_staff = True
+        self.u.save()
+        UserPermissions.objects.get_or_create(user=self.u)
+        self.client = APIClient()
+        self.client.force_authenticate(self.u)
+        self.pl = PassengerList.objects.create(name='China · Casal')
+        self.ele = Passenger.objects.create(first_name='Ele', last_name='Teste')
+        self.ela = Passenger.objects.create(first_name='Ela', last_name='Teste')
+        # Mesmo quarto de casal → um voucher só para os dois.
+        from config_api.models import ConfigAccommodation
+        ConfigAccommodation.objects.create(name='Duplo Casal', capacity=2, is_couple=True)
+        for p in (self.ele, self.ela):
+            ListEnrollment.objects.create(passenger_list=self.pl, passenger=p, accommodation='Duplo Casal')
+        self.key = 'room:Duplo Casal'
+
+    def _anexar(self, passenger, kind='voo'):
+        return self.client.post(
+            f'/api/vouchers/{self.pl.id}/flight_confirmation/',
+            {'entry_key': self.key, 'kind': kind, 'passenger': passenger.id,
+             'image': SimpleUploadedFile(f'{kind}.pdf', PDF, content_type='application/pdf')},
+            format='multipart')
+
+    def _entrada(self):
+        from vouchers import build
+        voucher = VoucherList.objects.get(passenger_list=self.pl)
+        return next(e for e in build.build_entries(self.pl, voucher=voucher) if e['key'] == self.key)
+
+    def test_o_voucher_do_casal_e_um_so(self):
+        """A premissa: os dois dividem o MESMO voucher — o que não dividem é o
+        bilhete."""
+        self._anexar(self.ele)
+        entrada = self._entrada()
+        self.assertEqual(sorted(entrada['passenger_ids']), sorted([self.ele.id, self.ela.id]))
+
+    def test_o_anexo_guarda_de_quem_e(self):
+        self._anexar(self.ele)
+        fc = VoucherFlightConfirmation.objects.get()
+        self.assertEqual(fc.passenger_id, self.ele.id)
+
+    def test_a_LINHA_de_cada_um_mostra_so_o_dela(self):
+        from vouchers.build import anexos_de
+        self._anexar(self.ele, 'voo')
+        self._anexar(self.ela, 'seguro')
+        entrada = self._entrada()
+        # O voucher (o PDF) leva os dois anexos…
+        self.assertEqual(len(entrada['flight_confirmations']), 1)
+        self.assertEqual(len(entrada['insurance_attachments']), 1)
+        # …mas a linha de cada um mostra só o que é dele.
+        self.assertEqual(len(anexos_de(entrada, self.ele.id, 'flight_confirmations')), 1)
+        self.assertEqual(len(anexos_de(entrada, self.ela.id, 'flight_confirmations')), 0,
+                         'o aéreo dele não pode deixar a coluna dela verde')
+        self.assertEqual(len(anexos_de(entrada, self.ela.id, 'insurance_attachments')), 1)
+        self.assertEqual(len(anexos_de(entrada, self.ele.id, 'insurance_attachments')), 0)
+
+    def test_o_anexo_antigo_sem_dono_vale_para_os_dois(self):
+        """Anexo de antes desta regra não sabe de quem é — e ali ele valia para
+        o voucher inteiro. Escondê-lo de um dos dois seria sumir com o que já
+        estava anexado."""
+        from vouchers.build import anexos_de
+        self._anexar(self.ele)
+        VoucherFlightConfirmation.objects.update(passenger=None)
+        entrada = self._entrada()
+        for pid in (self.ele.id, self.ela.id):
+            self.assertEqual(len(anexos_de(entrada, pid, 'flight_confirmations')), 1)
+
+    def test_apagar_os_de_um_nao_leva_os_do_outro(self):
+        self._anexar(self.ele)
+        self._anexar(self.ela)
+        r = self.client.delete(f'/api/vouchers/{self.pl.id}/flight_confirmation/',
+                               {'entry_key': self.key, 'kind': 'voo', 'passenger': self.ele.id}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        restantes = list(VoucherFlightConfirmation.objects.all())
+        self.assertEqual([fc.passenger_id for fc in restantes], [self.ela.id])
+
+    def test_passageiro_de_fora_da_lista_e_recusado(self):
+        """Senão o anexo de um voucher apareceria no de outro."""
+        de_fora = Passenger.objects.create(first_name='De', last_name='Fora')
+        r = self.client.post(
+            f'/api/vouchers/{self.pl.id}/flight_confirmation/',
+            {'entry_key': self.key, 'passenger': de_fora.id,
+             'image': SimpleUploadedFile('x.pdf', PDF, content_type='application/pdf')},
+            format='multipart')
+        self.assertEqual(r.status_code, 400, r.content)

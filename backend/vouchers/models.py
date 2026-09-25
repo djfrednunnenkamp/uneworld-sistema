@@ -70,6 +70,15 @@ class VoucherFlightConfirmation(models.Model):
 
     voucher    = models.ForeignKey(VoucherList, on_delete=models.CASCADE, related_name='flight_confirmations')
     entry_key  = models.CharField('Voucher (passageiro/casal)', max_length=200, db_index=True)
+    # DE QUEM É O ANEXO (24/09/2026). O voucher do CASAL é um só, mas o bilhete
+    # aéreo e o seguro são de CADA UM: presos só ao `entry_key`, os dois
+    # passageiros do quarto dividiam o mesmo anexo, e anexar o bilhete de um
+    # fazia o outro parecer resolvido (relato do Fred). Fica anulável porque os
+    # anexos criados antes disso não sabem de quem são — e ali eles valem para
+    # o voucher inteiro, como sempre valeram.
+    passenger  = models.ForeignKey('passengers.Passenger', null=True, blank=True,
+                                   on_delete=models.CASCADE, related_name='+',
+                                   verbose_name='De quem é')
     kind       = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES, default=VOO, db_index=True)
     image      = models.FileField('Anexo', upload_to='vouchers/flight_confirmations/', storage=public_media_storage)
     title      = models.CharField('Título', max_length=200, blank=True, default='')

@@ -403,8 +403,14 @@ class VoucherViewSet(viewsets.ViewSet):
             who = next((', '.join(e['passengers']) for e in build.build_entries(pl, voucher=voucher) if e['key'] == entry_key), entry_key)
             # Sem `kind` apaga só os de VOO — quem chama sem dizer o tipo é o
             # caminho antigo, e ele nunca soube que existia seguro.
-            VoucherFlightConfirmation.objects.filter(
-                voucher=voucher, entry_key=entry_key, kind=_kind_pedido(request)).delete()
+            apagaveis = VoucherFlightConfirmation.objects.filter(
+                voucher=voucher, entry_key=entry_key, kind=_kind_pedido(request))
+            # Com `passenger`, some só o daquela pessoa — no casal, o do outro
+            # continua lá.
+            de_quem = request.query_params.get('passenger') or request.data.get('passenger')
+            if de_quem:
+                apagaveis = apagaveis.filter(passenger_id=de_quem)
+            apagaveis.delete()
             log_event('delete', model_name='VoucherFlightConfirmation', model_label='Comprovante de voo (imagem)',
                       object_id=pl.id, object_repr=f'{who} — {pl.name}',
                       changes={'Comprovante de voo': {'antes': 'imagem', 'depois': '—'}}, user=request.user)
@@ -415,6 +421,15 @@ class VoucherViewSet(viewsets.ViewSet):
         if not entry_key:
             return Response({'error': 'Faltou entry_key.'}, status=status.HTTP_400_BAD_REQUEST)
         kind = _kind_pedido(request)
+        # DE QUEM É O ANEXO. O voucher do casal é um só, mas o bilhete e o
+        # seguro são de cada um — sem isto, anexar o de um faz o outro parecer
+        # resolvido. Só entra passageiro que está NESTA lista (senão o anexo de
+        # um voucher apareceria no de outro).
+        passenger_id = request.data.get('passenger') or None
+        if passenger_id:
+            if not pl.list_enrollments.filter(passenger_id=passenger_id).exists():
+                return Response({'error': 'Este passageiro não está nesta lista.'},
+                                status=status.HTTP_400_BAD_REQUEST)
         who = next((', '.join(e['passengers']) for e in build.build_entries(pl, voucher=voucher) if e['key'] == entry_key), entry_key)
         image = request.FILES.get('image')
         if not image:
@@ -441,11 +456,13 @@ class VoucherViewSet(viewsets.ViewSet):
         except DjangoValidationError as e:
             return Response({'error': (e.messages[0] if getattr(e, 'messages', None) else 'Imagem inválida.')},
                             status=status.HTTP_400_BAD_REQUEST)
-        next_order = (VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key, kind=kind)
+        next_order = (VoucherFlightConfirmation.objects
+                      .filter(voucher=voucher, entry_key=entry_key, kind=kind)
                       .aggregate(m=Max('order'))['m'])
         next_order = 0 if next_order is None else next_order + 1
         fc = VoucherFlightConfirmation.objects.create(
             voucher=voucher, entry_key=entry_key, image=image, kind=kind,
+            passenger_id=passenger_id or None,
             title=(request.data.get('title') or '').strip()[:200], order=next_order)
         from audit.files import meta_from_fieldfile
         changes = {'Comprovante de voo': {'antes': '—', 'depois': 'imagem enviada'}}

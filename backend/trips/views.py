@@ -622,11 +622,16 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 voucher = VoucherList.objects.filter(passenger_list=pl).first()
                 for en in voucher_build.build_entries(pl, request=request, voucher=voucher):
                     for pid in en.get('passenger_ids', []):
+                        # CADA LINHA MOSTRA O QUE É DELA. O voucher do casal é
+                        # um só e carrega os anexos dos dois; a linha, não —
+                        # senão anexar o aéreo de um deixa o outro verde.
+                        voos = voucher_build.anexos_de(en, pid, 'flight_confirmations')
+                        seguros = voucher_build.anexos_de(en, pid, 'insurance_attachments')
                         voucher_by_passenger[pid] = {
                             'entry_key': en['key'],
-                            'flight_confirmation': en.get('flight_confirmation'),
-                            'flight_confirmations': en.get('flight_confirmations', []),
-                            'insurance_attachments': en.get('insurance_attachments', []),
+                            'flight_confirmation': (voos or [{}])[0].get('url'),
+                            'flight_confirmations': voos,
+                            'insurance_attachments': seguros,
                             'passengers': en.get('passengers', []),
                         }
             except Exception:

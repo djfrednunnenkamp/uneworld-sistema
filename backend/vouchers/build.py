@@ -323,6 +323,22 @@ def _agency_of(enrollment, request):
     return (name, url)
 
 
+def anexos_de(entry, passenger_id, campo='flight_confirmations'):
+    """Os anexos daquele VOUCHER que são DAQUELA PESSOA.
+
+    O voucher do casal é um só e leva os anexos dos dois; a linha da lista de
+    passageiros, não — ali cada um responde pelo seu bilhete e pelo seu seguro.
+    Sem este recorte, anexar o aéreo de um fazia a coluna do outro ficar verde
+    (relato do Fred, 24/09/2026).
+
+    O anexo SEM dono (`passenger_id=None`) é de antes desta regra: ele vale para
+    o voucher inteiro, então aparece para todo mundo do voucher — tirá-lo da
+    vista seria esconder o que já estava anexado.
+    """
+    return [a for a in (entry.get(campo) or [])
+            if a.get('passenger_id') in (None, passenger_id)]
+
+
 def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     """Lista de vouchers (por passageiro/casal) da lista. Cada voucher leva a logo
     da agência do passageiro (do casal, a do 1º) e, se houver, a URL da captura de
@@ -341,7 +357,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     seg_map = {}
     dl_map = {}   # entry_key -> downloaded_at (ISO) — quando a agência baixou
     if voucher is not None:
-        for fc in voucher.flight_confirmations.all().order_by('order', 'id'):
+        for fc in voucher.flight_confirmations.select_related('passenger').order_by('order', 'id'):
             if not fc.image:
                 continue
             try:
@@ -355,6 +371,12 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
                 # O PDF do voucher precisa saber ANTES de baixar: página de PDF
                 # se desenha com o pdf.js, imagem vai direto no `addImage`.
                 'is_pdf': fc.e_pdf,
+                # DE QUEM É. No voucher do casal cada um tem o seu bilhete e o
+                # seu seguro; sem isto os dois dividiam o mesmo anexo. `None` é
+                # o anexo antigo (anterior a 24/09/2026), que vale para o
+                # voucher inteiro — como sempre valeu.
+                'passenger_id': fc.passenger_id,
+                'passenger_name': (fc.passenger.full_name if fc.passenger_id else ''),
             })
         def _user_card(u):
             if not u:
