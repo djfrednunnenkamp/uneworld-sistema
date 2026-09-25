@@ -634,7 +634,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                         from django.core.files.storage import default_storage
 
                         from core.recorte import abrir_como_visto
-                        with abrir_como_visto(default_storage, d.file.name, d.recorte) as fh:
+                        with abrir_como_visto(default_storage, d.file.name, d.recorte,
+                                              divisao=d.divisao_y) as fh:
                             zf.writestr(f'{folder}/{fname}', fh.read())
                         count += 1
                     except Exception:

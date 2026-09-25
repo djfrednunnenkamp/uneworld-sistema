@@ -29,6 +29,26 @@ O RETÂNGULO É EM FRAÇÕES (0 a 1) da imagem, o mesmo vocabulário do front
 (`utils/recorteDaImagem.js`): assim ele não depende do tamanho em que a foto foi
 desenhada na tela de quem cortou, e continua valendo se um dia o arquivo for
 reduzido.
+
+╔══════════════════════════════════════════════════════════════════════════╗
+║  DOCUMENTO DE DOIS LADOS TEM UM RETÂNGULO POR LADO.                      ║
+╚══════════════════════════════════════════════════════════════════════════╝
+
+Um RG é um arquivo só com as duas faces empilhadas (`core/images.py::
+juntar_frente_e_verso`), e as duas foram tiradas em momentos diferentes: a
+frente sai com a mesa em volta e o verso não, ou o contrário. Uma moldura só,
+sobre a imagem inteira, obrigava a escolher qual das duas enquadrar — a outra
+ficava como estava (Fred, 25/09/2026: *"preciso de uma abinha para cortar o da
+frente e o de trás"*).
+
+Então o recorte também pode ser `{'frente': {...}, 'verso': {...}}`, e cada
+retângulo é em frações **daquele lado**, não da imagem inteira: a emenda pode
+mudar de lugar (girar um lado reescala o outro) e o enquadramento continua
+valendo. Na hora de servir, cada face é cortada e as duas são empilhadas de
+novo, com a mesma emenda branca do envio.
+
+A forma antiga — um retângulo solto — continua valendo e é o que um documento
+de um lado só usa.
 """
 from __future__ import annotations
 
@@ -60,7 +80,35 @@ def _limitar(v, minimo=0.0, maximo=1.0):
     return max(minimo, min(maximo, v))
 
 
+#: Os dois lados de um documento empilhado, na ordem em que aparecem.
+LADOS = ('frente', 'verso')
+
+
 def normalizar(dado) -> dict:
+    """O recorte limpo — um retângulo, ou um por lado — ou `{}` quando não há.
+
+    A forma por lado é reconhecida pelas chaves; cada retângulo passa pela
+    mesma limpeza da forma antiga, e lado que ficou inteiro simplesmente sai
+    (guardar "a imagem toda" é guardar nada).
+    """
+    if isinstance(dado, dict) and any(lado in dado for lado in LADOS):
+        saida = {}
+        for lado in LADOS:
+            r = _normalizar_retangulo(dado.get(lado))
+            if r:
+                saida[lado] = r
+        return saida
+    return _normalizar_retangulo(dado)
+
+
+def por_lado(r):
+    """`{'frente': ret, 'verso': ret}` quando o recorte é por lado; senão None."""
+    if isinstance(r, dict) and any(lado in r for lado in LADOS):
+        return {lado: r[lado] for lado in LADOS if r.get(lado)}
+    return None
+
+
+def _normalizar_retangulo(dado) -> dict:
     """O retângulo limpo, ou `{}` quando não há recorte nenhum.
 
     Aceita o que vem do front sem confiar nele: falta de chave, texto no lugar
@@ -90,6 +138,9 @@ def e_inteiro(r) -> bool:
     """É a imagem toda? (então não há o que cortar, e nada a guardar)"""
     if not r:
         return True
+    lados = por_lado(r)
+    if lados is not None:
+        return all(e_inteiro(lados.get(lado)) for lado in LADOS)
     return (r.get('x', 0) <= 0.001 and r.get('y', 0) <= 0.001
             and r.get('w', 1) >= 0.999 and r.get('h', 1) >= 0.999)
 
@@ -103,7 +154,12 @@ def marca(r) -> str:
     """
     if e_inteiro(r):
         return ''
-    texto = json.dumps({k: r[k] for k in ('x', 'y', 'w', 'h')}, sort_keys=True)
+    lados = por_lado(r)
+    if lados is not None:
+        alvo = {lado: {k: ret[k] for k in ('x', 'y', 'w', 'h')} for lado, ret in lados.items()}
+    else:
+        alvo = {k: r[k] for k in ('x', 'y', 'w', 'h')}
+    texto = json.dumps(alvo, sort_keys=True)
     return hashlib.sha256(texto.encode('utf-8')).hexdigest()[:10]
 
 
@@ -118,6 +174,12 @@ def girar_recorte(r, *, graus: int = 0, espelho: str = '') -> dict:
     """
     r = normalizar(r)
     if not r:
+        return {}
+    # GIRAR A IMAGEM INTEIRA desfaz um recorte POR LADO: a rotação embaralha o
+    # empilhamento (as faces deixam de estar uma sobre a outra), e não há
+    # retângulo equivalente do outro lado dessa conta. Melhor a foto inteira
+    # que um corte apontando para o lugar errado.
+    if por_lado(r) is not None:
         return {}
     x, y, w, h = r['x'], r['y'], r['w'], r['h']
 
@@ -146,7 +208,48 @@ def em_pixels(r, largura: int, altura: int) -> tuple:
     return esq, topo, max(esq + 1, dir_), max(topo + 1, base)
 
 
-def recortar_bytes(bruto: bytes, r) -> bytes:
+#: A emenda entre as duas faces — a mesma do envio (`core/images.py`).
+EMENDA = 6
+
+
+def _cortar_pil(img, r):
+    r = _normalizar_retangulo(r)
+    return img.crop(em_pixels(r, img.width, img.height)) if r else img
+
+
+def _empilhar(de_cima, de_baixo):
+    """As duas faces uma sobre a outra, como no envio: a de baixo reescalada
+    para a largura da de cima e uma faixa branca no meio (sem ela, dois
+    documentos claros viram um borrão só). Devolve `(imagem, y_da_emenda)`."""
+    from PIL import Image as _Image
+    largura = de_cima.width
+    if de_baixo.width != largura:
+        altura = max(1, round(de_baixo.height * largura / de_baixo.width))
+        de_baixo = de_baixo.resize((largura, altura), _Image.LANCZOS)
+    total = de_cima.height + EMENDA + de_baixo.height
+    juntas = _Image.new('RGB', (largura, total), (255, 255, 255))
+    juntas.paste(de_cima, (0, 0))
+    juntas.paste(de_baixo, (0, de_cima.height + EMENDA))
+    return juntas, de_cima.height + EMENDA // 2
+
+
+def _recortar_dois_lados(img, lados, divisao):
+    """Cada face cortada pela moldura dela, e as duas empilhadas de novo.
+
+    Sem saber ONDE termina a frente não há como separar as faces — e cortar no
+    lugar errado é pior que não cortar. Nesse caso (documento antigo, sem a
+    marca) devolve None e quem chamou serve a imagem como está.
+    """
+    if not divisao or not (0 < int(divisao) < img.height):
+        return None
+    divisao = int(divisao)
+    cima = _cortar_pil(img.crop((0, 0, img.width, divisao)), lados.get('frente'))
+    baixo = _cortar_pil(img.crop((0, divisao, img.width, img.height)), lados.get('verso'))
+    juntas, _ = _empilhar(cima, baixo)
+    return juntas
+
+
+def recortar_bytes(bruto: bytes, r, divisao=None) -> bytes:
     """A imagem cortada, no MESMO formato em que ela estava.
 
     O formato importa: este arquivo também é o que sai no download, com o nome
@@ -165,7 +268,14 @@ def recortar_bytes(bruto: bytes, r) -> bytes:
     # A orientação do EXIF entra antes do corte: é como a foto já aparece na
     # tela, e é sobre ela que a pessoa desenhou a moldura.
     img = ImageOps.exif_transpose(img)
-    img = img.crop(em_pixels(r, img.width, img.height))
+    lados = por_lado(r)
+    if lados is not None:
+        cortada = _recortar_dois_lados(img, lados, divisao)
+        if cortada is None:
+            return bruto
+        img = cortada
+    else:
+        img = img.crop(em_pixels(r, img.width, img.height))
 
     saida = io.BytesIO()
     if formato == 'PNG':
@@ -191,7 +301,7 @@ def caminho_do_recorte(origem: str, r) -> str:
     return f'_recortes/{chave}{ext}'
 
 
-def recorte_em_storage(storage, origem: str, r) -> str | None:
+def recorte_em_storage(storage, origem: str, r, divisao=None) -> str | None:
     """Gera (uma vez) o arquivo cortado dentro de `storage` e devolve o caminho.
 
     `None` quando não há recorte ou quando não deu para cortar — e aí quem
@@ -214,7 +324,7 @@ def recorte_em_storage(storage, origem: str, r) -> str | None:
     except Exception:
         return None
     try:
-        cortado = recortar_bytes(bruto, r)
+        cortado = recortar_bytes(bruto, r, divisao=divisao)
     except Exception:
         logger.warning('recorte: não consegui cortar %s', origem, exc_info=True)
         return None
@@ -228,7 +338,7 @@ def recorte_em_storage(storage, origem: str, r) -> str | None:
     return destino
 
 
-def abrir_como_visto(storage, nome: str, r):
+def abrir_como_visto(storage, nome: str, r, divisao=None):
     """O arquivo COMO ELE APARECE NA TELA: cortado quando há recorte, o original
     quando não há.
 
@@ -238,5 +348,5 @@ def abrir_como_visto(storage, nome: str, r):
     chance de alguém receber a foto com a mesa em volta depois de a agência ter
     enquadrado o documento.
     """
-    caminho = recorte_em_storage(storage, nome, r)
+    caminho = recorte_em_storage(storage, nome, r, divisao=divisao)
     return storage.open(caminho or nome, 'rb')
