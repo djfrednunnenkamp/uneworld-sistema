@@ -406,7 +406,11 @@ class VoucherViewSet(viewsets.ViewSet):
         from django.core.exceptions import ValidationError as DjangoValidationError
         from django.db.models import Max
         try:
-            image = validate_document_file(image, allow_images=True)
+            # PRESET `captura`: esta imagem é um DOCUMENTO PARA LER que vira
+            # página de PDF, e não uma foto para ampliar — 1600 px no lado
+            # maior cobrem a folha A4 inteira a 150 dpi (ver core/images.py).
+            # Com o padrão (4000 px) o voucher ficava pesado e lento à toa.
+            image = validate_document_file(image, allow_images=True, preset='captura')
         except DjangoValidationError as e:
             return Response({'error': (e.messages[0] if getattr(e, 'messages', None) else 'Imagem inválida.')},
                             status=status.HTTP_400_BAD_REQUEST)
