@@ -15,7 +15,7 @@ from rest_framework.permissions import IsAuthenticated, IsAdminUser, AllowAny
 from rest_framework.response import Response
 from rest_framework import serializers
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
-from .models import (ConfigProfession, ConfigSpecialNeed, ConfigVisa, ConfigLanguage, ConfigCountry, ConfigState,
+from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, ConfigCountry, ConfigState,
                      ConfigCopyPreset,
                      ConfigCity, ConfigVaccine, ConfigGender, ConfigProfCard,
                      CustomDocType, CustomDocField, CustomDocFieldOption,
@@ -773,21 +773,6 @@ class SpecialNeedViewSet(viewsets.ModelViewSet):
     serializer_class = SpecialNeedSerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_special_needs')
-
-
-class VisaSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = ConfigVisa
-        fields = ['id', 'name', 'country', 'notes', 'is_active']
-
-
-class VisaViewSet(viewsets.ModelViewSet):
-    """Catálogo de vistos (Configurações › Vistos). A lista de passageiros
-    escolhe um deles quando a viagem exige visto."""
-    queryset = ConfigVisa.objects.all()
-    serializer_class = VisaSerializer
-    pagination_class = None
-    get_permissions = _settings_perm('settings_visas')
 
 
 class CopyPresetSerializer(serializers.ModelSerializer):

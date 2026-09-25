@@ -133,15 +133,20 @@ class PassengerList(models.Model):
     block_capacity       = models.PositiveIntegerField('Capacidade do bloqueio', default=0)
     # ESTA VIAGEM EXIGE VISTO? (25/09/2026) Quando sim, a lista ganha a coluna
     # VISTO — o mesmo selo do documento da viagem, olhando para o visto da
-    # pessoa. `visa` diz QUAL é, do catálogo (Configurações › Vistos): o nome
-    # se repete viagem após viagem, e texto solto vira cinco grafias do mesmo
-    # visto. A configuração é da LISTA, e não do roteiro, a pedido do Fred.
+    # pessoa. A configuração é da LISTA, e não do roteiro, a pedido do Fred.
+    #
+    # O QUE SE EXIGE É O PAÍS, e não um cadastro de vistos (Fred, 25/09/2026:
+    # *"um visto sempre tá atrelado a um país… o visto já nasce lá quando eu
+    # vou lançar um documento pro passageiro"*). O visto da pessoa já é um
+    # documento do cadastro dela, com o país emissor preenchido (`issued_by`
+    # do tipo "Visto"); pedir aqui o MESMO texto de lugar que o documento
+    # guarda é o que deixa a coluna comparar os dois. Um catálogo à parte era
+    # um terceiro lugar para escrever o mesmo país.
     # `db_default`: um servidor com o código ANTIGO inserindo lista durante o
     # deploy não manda esta coluna — sem o padrão no BANCO, o INSERT quebra.
     requires_visa        = models.BooleanField('Exige visto', default=False, db_default=False)
-    visa                 = models.ForeignKey('config_api.ConfigVisa', null=True, blank=True,
-                                             on_delete=models.SET_NULL, related_name='+',
-                                             verbose_name='Visto exigido')
+    visa_country         = models.CharField('País do visto exigido', max_length=120,
+                                            blank=True, default='', db_default='')
     total_accommodations = models.PositiveIntegerField('Total de acomodações', default=0)
     start_date           = models.DateField('Data de início', null=True, blank=True)
     end_date             = models.DateField('Data de término', null=True, blank=True)

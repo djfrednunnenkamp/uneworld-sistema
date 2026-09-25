@@ -213,21 +213,11 @@ class PassengerListSerializer(serializers.ModelSerializer):
     departure_state_data   = serializers.SerializerMethodField()
     departure_city_data    = serializers.SerializerMethodField()
     bus_map_data            = serializers.SerializerMethodField()
-    # O VISTO EXIGIDO, escrito: a tela mostra o nome (e o país) sem uma segunda
-    # consulta, e o balão da coluna VISTO explica o que a pessoa precisa.
-    visa_data               = serializers.SerializerMethodField()
-
-    def get_visa_data(self, obj):
-        v = obj.visa
-        if not v:
-            return None
-        return {'id': v.id, 'name': v.name, 'country': v.country, 'notes': v.notes}
-
     class Meta:
         model  = PassengerList
         fields = [
             'id', 'name', 'list_type', 'category', 'block_capacity',
-            'requires_visa', 'visa', 'visa_data',
+            'requires_visa', 'visa_country',
             'total_accommodations', 'start_date', 'end_date',
             'start_date_br', 'end_date_br',
             'suppliers', 'suppliers_data',

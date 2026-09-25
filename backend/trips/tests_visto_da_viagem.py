@@ -1,4 +1,4 @@
-"""O VISTO DA VIAGEM — a lista diz se exige, e qual.
+"""O VISTO DA VIAGEM — a lista diz se exige, e de que país.
 
 Pedido do Fred (25/09/2026): *"nas configurações da lista de passageiros, se
 esse roteiro precisa de visto ou não. Se precisar, cria uma coluna com visto,
@@ -9,12 +9,16 @@ visto pra ela."*
 O visto é um documento do cadastro (`doc_type='visa'`) escolhido para ESTA
 viagem — o mesmo desenho do passaporte. O que muda é quem cobra: a lista
 inteira, ou uma pessoa só.
+
+O QUE A LISTA GUARDA É O PAÍS (Fred, 25/09/2026: *"um visto sempre tá atrelado
+a um país… o visto já nasce lá quando eu vou lançar um documento pro
+passageiro"*). O documento da pessoa já traz o país emissor em `issued_by`, e é
+com ele que a coluna compara — catálogo de vistos não existe mais.
 """
 from django.contrib.auth.models import User
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from config_api.models import ConfigVisa
 from passengers.models import Passenger, PassengerDocument
 from trips.models import ListEnrollment, PassengerList
 from users_api.models import UserPermissions
@@ -28,22 +32,30 @@ class VistoDaViagemTest(TestCase):
         UserPermissions.objects.get_or_create(user=self.u)
         self.client = APIClient()
         self.client.force_authenticate(self.u)
-        self.visto = ConfigVisa.objects.create(name='Visto de turismo L', country='China',
-                                               notes='Passaporte com 6 meses de validade.')
         self.pl = PassengerList.objects.create(name='China · Março')
         self.ana = Passenger.objects.create(first_name='Ana', last_name='Lima')
         self.e = ListEnrollment.objects.create(passenger_list=self.pl, passenger=self.ana)
 
-    def test_a_lista_diz_se_exige_visto_e_qual(self):
+    def test_a_lista_diz_se_exige_visto_e_de_que_pais(self):
         r = self.client.patch(f'/api/trips/lists/{self.pl.id}/',
-                              {'requires_visa': True, 'visa': self.visto.id}, format='json')
+                              {'requires_visa': True, 'visa_country': 'China'}, format='json')
         self.assertEqual(r.status_code, 200, r.content)
         self.pl.refresh_from_db()
         self.assertTrue(self.pl.requires_visa)
-        self.assertEqual(self.pl.visa_id, self.visto.id)
-        # A tela recebe o visto ESCRITO — nome, país e o que a pessoa precisa.
-        self.assertEqual(r.json()['visa_data']['name'], 'Visto de turismo L')
-        self.assertEqual(r.json()['visa_data']['country'], 'China')
+        # O MESMO TEXTO que o documento guarda no país emissor: é o que permite
+        # a coluna dizer "esse visto é de outro país".
+        self.assertEqual(self.pl.visa_country, 'China')
+        self.assertEqual(r.json()['visa_country'], 'China')
+
+    def test_exigir_visto_sem_dizer_o_pais_continua_valendo(self):
+        """Nem toda casa sabe de antemão qual visto é — e a coluna já serve
+        para cobrar o documento."""
+        r = self.client.patch(f'/api/trips/lists/{self.pl.id}/',
+                              {'requires_visa': True}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.pl.refresh_from_db()
+        self.assertTrue(self.pl.requires_visa)
+        self.assertEqual(self.pl.visa_country, '')
 
     def test_so_ela_precisa(self):
         """Viagem em que o visto é de um passageiro só (o estrangeiro do grupo):
@@ -91,19 +103,20 @@ class VistoDaViagemTest(TestCase):
         linha = r.json()[0]
         self.assertIsNone(linha['selected_visa_data'])
 
-    def test_o_catalogo_de_vistos_e_uma_tela_de_configuracoes(self):
+    def test_nao_existe_mais_catalogo_de_vistos(self):
+        """O catálogo era um terceiro lugar para escrever o mesmo país."""
         r = self.client.get('/api/config/visas/')
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual([v['name'] for v in r.json()], ['Visto de turismo L'])
-        novo = self.client.post('/api/config/visas/', {'name': 'Schengen', 'country': 'União Europeia'}, format='json')
-        self.assertEqual(novo.status_code, 201, novo.content)
+        self.assertEqual(r.status_code, 404)
 
-    def test_apagar_o_visto_do_catalogo_nao_derruba_a_lista(self):
-        """A lista perde a exigência do NOME, não a viagem inteira."""
+    def test_o_pais_do_visto_da_pessoa_vem_do_documento(self):
+        """A coluna compara o país exigido com o país EMISSOR do documento —
+        não há catálogo de vistos, e o país já foi escrito uma vez, na ficha."""
         self.pl.requires_visa = True
-        self.pl.visa = self.visto
+        self.pl.visa_country = 'China'
         self.pl.save()
-        self.visto.delete()
-        self.pl.refresh_from_db()
-        self.assertIsNone(self.pl.visa_id)
-        self.assertTrue(self.pl.requires_visa)
+        doc = PassengerDocument.objects.create(passenger=self.ana, doc_type='visa',
+                                               label='Visto China', issued_by='China')
+        self.client.patch(f'/api/trips/lists/{self.pl.id}/passageiros/{self.e.id}/',
+                          {'selected_visa': doc.id}, format='json')
+        linha = self.client.get(f'/api/trips/lists/{self.pl.id}/passageiros/').json()[0]
+        self.assertEqual(linha['selected_visa_data']['issued_by'], 'China')

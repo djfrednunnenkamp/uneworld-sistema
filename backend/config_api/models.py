@@ -106,34 +106,6 @@ class ConfigSpecialNeed(models.Model):
         return self.name
 
 
-class ConfigVisa(models.Model):
-    """CATÁLOGO DE VISTOS — o nome oficial do visto que uma viagem exige.
-
-    Pedido do Fred (25/09/2026): a lista de passageiros diz se aquela viagem
-    precisa de visto e QUAL é. O nome do visto é padronizado aqui, e não
-    digitado em cada lista, porque ele se repete viagem após viagem ("Visto de
-    turismo L — China") e um texto solto vira cinco grafias do mesmo visto —
-    depois ninguém consegue perguntar "quantas listas pedem esse visto?".
-
-    `country` é texto: o visto é do país que EMITE, e escrever "China" aqui é
-    mais honesto do que amarrar ao catálogo de lugares (há visto de bloco, como
-    o Schengen, que não é de um país só).
-    """
-    name    = models.CharField('Nome do visto', max_length=200, unique=True)
-    country = models.CharField('País / bloco', max_length=120, blank=True, default='')
-    notes   = models.TextField('Observações', blank=True, default='',
-                               help_text='O que o passageiro precisa saber ou providenciar.')
-    is_active = models.BooleanField('Ativo', default=True, db_default=True)
-
-    class Meta:
-        ordering = ['name']
-        verbose_name = 'Visto'
-        verbose_name_plural = 'Vistos'
-
-    def __str__(self):
-        return f'{self.name} · {self.country}' if self.country else self.name
-
-
 class ConfigCopyPreset(models.Model):
     """PRESET DE CÓPIA DA LISTA — o da OPERADORA, não o de uma pessoa.
 
