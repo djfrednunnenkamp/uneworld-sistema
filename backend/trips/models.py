@@ -265,7 +265,8 @@ class ListEnrollment(models.Model):
     # É um campo próprio, e não um texto mágico em `block_agency`: aquele campo
     # guarda NOME (de agência ou de gente), e usá-lo como estado foi o que já
     # fez a coluna Agência mostrar "bb" — o nome de um passageiro.
-    a_compartilhar   = models.BooleanField('Vaga a compartilhar', default=False)
+    # Padrão no BANCO também: o container antigo do deploy insere sem esta coluna.
+    a_compartilhar   = models.BooleanField('Vaga a compartilhar', default=False, db_default=False)
     accommodation    = models.CharField('Acomodação', max_length=200, blank=True)
     seat             = models.CharField('Assento', max_length=10, blank=True)
     enrollment_status  = models.CharField('Status', max_length=20, choices=STATUS_CHOICES, default='pendente', db_index=True)

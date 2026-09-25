@@ -38,12 +38,27 @@ A ordem das decisões, da mais óbvia para a mais delicada:
    índice único ignora quem está na lixeira, isso já resolve a repetição.
    Sem história em nenhum, o mais antigo fica (o primeiro cadastro é o que os
    outros repetiram) e os demais vão para a lixeira.
-4. **Dois com história, PARA TUDO.** Aí não há resposta automática: as duas
-   fichas têm viagem, contrato ou documento, e mandar uma para a lixeira é
-   esconder trabalho de alguém. A migração para e diz QUAIS são, para serem
-   mescladas na tela (o sistema já tem o "mesclar duplicados"). É melhor um
-   deploy que para com instrução do que um banco com duas fichas da mesma
-   pessoa.
+4. **Dois com história, ninguém decide sozinho.** Aí não há resposta
+   automática: as duas fichas têm viagem, contrato ou documento, e mandar uma
+   para a lixeira é esconder trabalho de alguém. Elas ficam como estão, e quem
+   resolve é uma pessoa, pela tela ("mesclar duplicados").
+
+   ╔══════════════════════════════════════════════════════════════════════╗
+   ║  O QUE ESPERA POR GENTE NÃO DERRUBA O SERVIDOR.                      ║
+   ╚══════════════════════════════════════════════════════════════════════╝
+
+   Esta regra nasceu de um deploy real (25/09/2026): a migração ESTOURAVA no
+   impasse, o `migrate` morria, e o `entrypoint.sh` (que roda com `set -e`)
+   levava o container junto — o sistema inteiro ficou fora do ar por causa de
+   dois cadastros repetidos. O erro de projeto foi trocar uma melhoria de
+   integridade pela disponibilidade de tudo: o banco viveu anos sem esse
+   índice, e nenhuma hora a mais sem ele justifica o site fechado.
+
+   Hoje a migração limpa o que dá, ANOTA o que sobrou e **deixa o índice para
+   depois** — o sistema sobe. Quem termina o serviço é
+   `python manage.py travar_cpf_unico`, rodado por uma pessoa depois de
+   mesclar as fichas; é lá que o impasse estoura, porque lá tem alguém
+   olhando.
 
 O CPF também é CANONIZADO aqui: o campo guarda o que foi digitado, e o mesmo
 documento está no banco como "069.309.480-04" e como "06930948004" — duas
@@ -199,19 +214,45 @@ def _apagar_de_vez(Passenger, pk):
     return apagados
 
 
-def limpar(Passenger, escrever=print):
-    """Resolve as repetições no banco. Devolve (apagados, arquivados)."""
+def recado_do_impasse(impasses):
+    """O texto que explica o que sobrou e o que fazer — um só, usado pela
+    migração (que avisa e segue) e pelo comando (que estoura com ele)."""
+    linhas = '\n'.join(f'  · CPF {c}: fichas #{", #".join(str(i) for i in ids)}' for c, ids in impasses)
+    return (
+        'Há CPFs repetidos entre cadastros que TÊM histórico (viagens, contratos '
+        'ou documentos) — e escolher qual fica é apagar trabalho de alguém.\n'
+        f'{linhas}\n'
+        'Junte cada par pela tela de Passageiros ("mesclar duplicados") e rode '
+        '`python manage.py travar_cpf_unico --aplicar`.')
+
+
+def repetidos_que_sobraram(Passenger):
+    """Os CPFs que AINDA violariam o índice único, exatamente com a conta dele:
+    fora da lixeira, fora do rascunho, CPF preenchido.
+
+    É a pergunta que se faz ANTES de criar o índice — perguntar ao banco é mais
+    barato que descobrir pelo `IntegrityError` no meio de um deploy."""
+    por_cpf = {}
+    for p in (Passenger.objects.exclude(cpf='')
+              .exclude(status='rascunho').filter(is_deleted=False)
+              .only('id', 'cpf').order_by('id')):
+        # O índice compara o CPF COMO ESTÁ GRAVADO — por isso aqui também.
+        por_cpf.setdefault(p.cpf, []).append(p.pk)
+    return [(cpf, pks) for cpf, pks in por_cpf.items() if len(pks) > 1]
+
+
+def limpar(Passenger, escrever=print, parar_no_impasse=True):
+    """Resolve as repetições no banco. Devolve (apagados, arquivados, impasses).
+
+    `parar_no_impasse` estoura quando sobra o que só uma pessoa resolve — é o
+    que o COMANDO quer (tem gente olhando). A MIGRAÇÃO passa `False`: ela avisa
+    e segue, porque um deploy que morre deixa o sistema inteiro fora do ar.
+    """
     from django.utils import timezone
 
     apagar, arquivar, impasses = decidir(grupos_repetidos(Passenger))
-    if impasses:
-        linhas = '\n'.join(f'  · CPF {c}: fichas #{", #".join(str(i) for i in ids)}' for c, ids in impasses)
-        raise CpfsQueSoUmaPessoaResolve(
-            'Há CPFs repetidos entre cadastros que TÊM histórico (viagens, contratos '
-            'ou documentos) — e escolher qual fica é apagar trabalho de alguém.\n'
-            f'{linhas}\n'
-            'Junte cada par pela tela de Passageiros ("mesclar duplicados") e rode a '
-            'migração de novo.')
+    if impasses and parar_no_impasse:
+        raise CpfsQueSoUmaPessoaResolve(recado_do_impasse(impasses))
     for cpf, pk, motivo in apagar:
         escrever(f'  · CPF {cpf}: apagado de vez o passageiro #{pk} ({motivo})')
         _apagar_de_vez(Passenger, pk)
@@ -220,4 +261,6 @@ def limpar(Passenger, escrever=print):
                  '— dá para restaurar pela aba "Excluídos"')
         Passenger.objects.filter(pk=pk, is_deleted=False).update(
             is_deleted=True, deleted_at=timezone.now())
-    return apagar, arquivar
+    if impasses:
+        escrever('\n' + recado_do_impasse(impasses))
+    return apagar, arquivar, impasses
