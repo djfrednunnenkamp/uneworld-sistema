@@ -544,6 +544,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
             entries = list(pl.list_enrollments.select_related(
                 'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport',
+                'selected_visa',
                 'reservation', 'reservation__created_by',
                 # Origem do passageiro: sem isto o serializer fazia uma consulta
                 # por inscrição que tem origem definida (cidade/estado/país e
@@ -890,6 +891,23 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             e.origin_airport_id = request.data['origin_airport'] or None
         if 'selected_passport' in request.data:
             e.selected_passport_id = request.data['selected_passport'] or None
+        # O VISTO desta viagem e o "só ela precisa" — o mesmo caminho do
+        # documento (ver trips/models.py).
+        if 'selected_visa' in request.data:
+            # O VISTO É DA PESSOA DESTA INSCRIÇÃO. Um id qualquer aqui apontaria
+            # a coluna para o visto de outro passageiro — e a tela mostraria "em
+            # ordem" sobre um documento que não é dela.
+            _vid = request.data['selected_visa'] or None
+            if _vid:
+                from passengers.models import PassengerDocument
+                _ok = PassengerDocument.objects.filter(
+                    pk=_vid, passenger_id=e.passenger_id, doc_type='visa').exists()
+                if not _ok:
+                    return Response({'detail': 'Visto inválido para este passageiro.'},
+                                    status=status.HTTP_400_BAD_REQUEST)
+            e.selected_visa_id = _vid
+        if 'requires_visa' in request.data:
+            e.requires_visa = bool(request.data['requires_visa'])
         _old_add = set(e.additionals.values_list('name', flat=True)) if 'additionals' in request.data else None
         _old_crew = set(e.crew_roles.values_list('name', flat=True)) if 'crew_roles' in request.data else None
         if 'additionals' in request.data:

@@ -390,6 +390,7 @@ class UserPermissions(models.Model):
     settings_list_additionals = models.BooleanField(default=False)
     settings_crew_roles       = models.BooleanField(default=False)
     settings_special_needs    = models.BooleanField(default=False)
+    settings_visas            = models.BooleanField(default=False, db_default=False)
     settings_copy_presets     = models.BooleanField(default=False)
 
     # Configurações — granular por seção
@@ -399,6 +400,14 @@ class UserPermissions(models.Model):
     settings_special_needs_bulk_delete = models.BooleanField(default=False)
     settings_special_needs_bulk_import = models.BooleanField(default=False)
     settings_special_needs_export      = models.BooleanField(default=False)
+    # VISTOS (Configurações › Vistos) — o catálogo do nome do visto que uma
+    # viagem exige. Mesmo conjunto granular das outras seções.
+    settings_visas_view                = models.BooleanField(default=False, db_default=False)
+    settings_visas_edit                = models.BooleanField(default=False, db_default=False)
+    settings_visas_delete              = models.BooleanField(default=False, db_default=False)
+    settings_visas_bulk_delete         = models.BooleanField(default=False, db_default=False)
+    settings_visas_bulk_import         = models.BooleanField(default=False, db_default=False)
+    settings_visas_export              = models.BooleanField(default=False, db_default=False)
     settings_copy_presets_view         = models.BooleanField(default=False)
     settings_copy_presets_edit         = models.BooleanField(default=False)
     settings_copy_presets_delete       = models.BooleanField(default=False)

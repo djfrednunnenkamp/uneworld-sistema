@@ -131,6 +131,17 @@ class PassengerList(models.Model):
     list_type            = models.CharField('Tipo', max_length=20, choices=TYPE_CHOICES, default='aereo')
     category             = models.CharField('Categoria', max_length=100, default='Internacional')
     block_capacity       = models.PositiveIntegerField('Capacidade do bloqueio', default=0)
+    # ESTA VIAGEM EXIGE VISTO? (25/09/2026) Quando sim, a lista ganha a coluna
+    # VISTO — o mesmo selo do documento da viagem, olhando para o visto da
+    # pessoa. `visa` diz QUAL é, do catálogo (Configurações › Vistos): o nome
+    # se repete viagem após viagem, e texto solto vira cinco grafias do mesmo
+    # visto. A configuração é da LISTA, e não do roteiro, a pedido do Fred.
+    # `db_default`: um servidor com o código ANTIGO inserindo lista durante o
+    # deploy não manda esta coluna — sem o padrão no BANCO, o INSERT quebra.
+    requires_visa        = models.BooleanField('Exige visto', default=False, db_default=False)
+    visa                 = models.ForeignKey('config_api.ConfigVisa', null=True, blank=True,
+                                             on_delete=models.SET_NULL, related_name='+',
+                                             verbose_name='Visto exigido')
     total_accommodations = models.PositiveIntegerField('Total de acomodações', default=0)
     start_date           = models.DateField('Data de início', null=True, blank=True)
     end_date             = models.DateField('Data de término', null=True, blank=True)
@@ -282,6 +293,15 @@ class ListEnrollment(models.Model):
     ticket_status            = models.CharField('Status da passagem', max_length=20, choices=TICKET_STATUS, default='nao_emitida')
     connection_ticket_status = models.CharField('Status da passagem de conexão', max_length=20, choices=TICKET_STATUS, default='nao_emitida')
     selected_passport  = models.ForeignKey('passengers.PassengerDocument', null=True, blank=True, on_delete=models.SET_NULL, related_name='selected_for_enrollments', verbose_name='Passaporte selecionado para a viagem')
+    # O VISTO DESTA PESSOA NESTA VIAGEM — o mesmo desenho do passaporte: um
+    # documento do cadastro dela (`doc_type='visa'`) escolhido para esta lista.
+    selected_visa      = models.ForeignKey('passengers.PassengerDocument', null=True, blank=True,
+                                           on_delete=models.SET_NULL, related_name='selected_visa_for_enrollments',
+                                           verbose_name='Visto selecionado para a viagem')
+    # SÓ ELA PRECISA. Há viagem em que o visto é de um passageiro só — o
+    # estrangeiro do grupo, por exemplo. Ligar aqui faz a coluna cobrar o visto
+    # DELA sem obrigar a lista inteira (pedido do Fred, 25/09/2026).
+    requires_visa      = models.BooleanField('Precisa de visto nesta viagem', default=False, db_default=False)
     additionals        = models.ManyToManyField(ListAdditional, blank=True, related_name='enrollments', verbose_name='Adicionais')
     crew_roles         = models.ManyToManyField(CrewRole,       blank=True, related_name='enrollments', verbose_name='Funções da equipe técnica')
     order_in_list      = models.PositiveIntegerField('Ordem', default=0)

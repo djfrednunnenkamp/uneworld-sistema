@@ -213,11 +213,21 @@ class PassengerListSerializer(serializers.ModelSerializer):
     departure_state_data   = serializers.SerializerMethodField()
     departure_city_data    = serializers.SerializerMethodField()
     bus_map_data            = serializers.SerializerMethodField()
+    # O VISTO EXIGIDO, escrito: a tela mostra o nome (e o país) sem uma segunda
+    # consulta, e o balão da coluna VISTO explica o que a pessoa precisa.
+    visa_data               = serializers.SerializerMethodField()
+
+    def get_visa_data(self, obj):
+        v = obj.visa
+        if not v:
+            return None
+        return {'id': v.id, 'name': v.name, 'country': v.country, 'notes': v.notes}
 
     class Meta:
         model  = PassengerList
         fields = [
             'id', 'name', 'list_type', 'category', 'block_capacity',
+            'requires_visa', 'visa', 'visa_data',
             'total_accommodations', 'start_date', 'end_date',
             'start_date_br', 'end_date_br',
             'suppliers', 'suppliers_data',
@@ -550,6 +560,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     responsible_user_name    = serializers.SerializerMethodField()
     departure_airport_data   = serializers.SerializerMethodField()
     selected_passport_data   = serializers.SerializerMethodField()
+    selected_visa_data       = serializers.SerializerMethodField()
     origin_country_data      = serializers.SerializerMethodField()
     origin_state_data        = serializers.SerializerMethodField()
     origin_city_data         = serializers.SerializerMethodField()
@@ -670,6 +681,20 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'auto': auto,
         }
 
+    def get_selected_visa_data(self, obj):
+        """O VISTO desta pessoa nesta viagem — o mesmo desenho do documento.
+
+        Diferença de propósito: aqui NÃO há sugestão automática. O documento da
+        viagem se escolhe sozinho porque a regra é óbvia (internacional pede
+        passaporte); o visto, não — a pessoa pode ter três vistos de países
+        diferentes no cadastro, e adivinhar qual vale para ESTA viagem seria
+        mandar alguém embarcar com o visto errado. Enquanto ninguém escolhe, a
+        coluna cobra.
+        """
+        if obj.selected_visa_id:
+            return self._doc_to_dict(obj.selected_visa)
+        return None
+
     def get_selected_passport_data(self, obj):
         """O documento desta viagem — o escolhido, ou o que o sistema sugere.
 
@@ -724,6 +749,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'passenger_agency_ids', 'passenger_agency_names',
             'responsible_user', 'responsible_user_name',
             'is_block', 'block_agency', 'is_provisional', 'a_compartilhar', 'origin', 'reserva_de_agencia',
+            'requires_visa', 'selected_visa', 'selected_visa_data',
             'passenger_name', 'passenger_cpf', 'passenger_email', 'passenger_phone',
             'passenger_birth_date', 'passenger_nationality', 'passenger_gender',
             'passenger_passport', 'passenger_passports', 'passenger_rg', 'passenger_status',
