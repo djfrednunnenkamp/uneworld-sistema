@@ -133,6 +133,9 @@ class UserPermissions(models.Model):
     voucher_agency_past = models.BooleanField(default=False)  # agência também vê vouchers de viagens em andamento/realizadas (2ª aba); sem isto, só as futuras
     voucher_flight   = models.BooleanField(default=False)   # enviar/trocar/remover a confirmação de voo (captura de tela) por passageiro
     voucher_labels   = models.BooleanField(default=False)   # gerar/imprimir as etiquetas dos passageiros (folha adesiva Pimaco)
+    # Combo pré-viagem: monta a pasta da viagem (impressos + arquivos do grupo)
+    # e o link que vai para o guia.
+    voucher_combo    = models.BooleanField(default=False, db_default=False)
     voucher_past     = models.BooleanField(default=False)   # interno: ver a 2ª aba (viagens em andamento/realizadas); sem isto, só as futuras
 
     # Passageiros na Lista
@@ -390,6 +393,8 @@ class UserPermissions(models.Model):
     settings_list_additionals = models.BooleanField(default=False)
     settings_crew_roles       = models.BooleanField(default=False)
     settings_special_needs    = models.BooleanField(default=False)
+    # Passo a passo do seguro (Configurações › Acionamento do seguro).
+    settings_insurance        = models.BooleanField(default=False, db_default=False)
     settings_copy_presets     = models.BooleanField(default=False)
 
     # Configurações — granular por seção
@@ -399,6 +404,8 @@ class UserPermissions(models.Model):
     settings_special_needs_bulk_delete = models.BooleanField(default=False)
     settings_special_needs_bulk_import = models.BooleanField(default=False)
     settings_special_needs_export      = models.BooleanField(default=False)
+    settings_insurance_view            = models.BooleanField(default=False, db_default=False)
+    settings_insurance_edit            = models.BooleanField(default=False, db_default=False)
     settings_copy_presets_view         = models.BooleanField(default=False)
     settings_copy_presets_edit         = models.BooleanField(default=False)
     settings_copy_presets_delete       = models.BooleanField(default=False)

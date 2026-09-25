@@ -249,8 +249,8 @@ class PessoaDoCadastroTest(RoomsBaseTest):
         }, format='json')
         self.assertEqual(r.status_code, 201, r.content)
         gente = r.json()['rooms'][0]['guests']
-        self.assertEqual(gente[0], {'name': 'Ana Souza', 'passenger': p.id})
-        self.assertEqual(gente[1], {'name': 'Agência X - 1', 'passenger': None})
+        self.assertEqual(gente[0], {'name': 'Ana Souza', 'passenger': p.id, 'responsible': None, 'status': ''})
+        self.assertEqual(gente[1], {'name': 'Agência X - 1', 'passenger': None, 'responsible': None, 'status': ''})
 
     def test_texto_puro_continua_valendo(self):
         """Formato antigo (só o nome) não pode quebrar."""
@@ -259,7 +259,10 @@ class PessoaDoCadastroTest(RoomsBaseTest):
             {'pool': b.id, 'kind': 'terrestre', 'id': self.duplo.id, 'quantity': 1, 'guests': ['Ana', 'Bruno']},
         ])
         self.assertIsNone(erro)
-        self.assertEqual(linhas[0]['guests'], [{'name': 'Ana', 'passenger': None}, {'name': 'Bruno', 'passenger': None}])
+        self.assertEqual(linhas[0]['guests'], [
+            {'name': 'Ana', 'passenger': None, 'responsible': None, 'status': ''},
+            {'name': 'Bruno', 'passenger': None, 'responsible': None, 'status': ''},
+        ])
 
 
 class CabineUniversalTest(RoomsBaseTest):

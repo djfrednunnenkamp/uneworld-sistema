@@ -24,22 +24,64 @@ def _itin_cover_url(itin, request):
     return request.build_absolute_uri(cover.image.url) if request else cover.image.url
 
 
+#: Os tipos de bloco que o voucher conhece. `roteiro` (com `source`) e `info`
+#: (com `field`) são a família que PUXA DO ROTEIRO — voos, hotéis, o que não
+#: inclui, observações. Eles faltavam nesta lista: o editor os criava e a
+#: gravação os jogava fora em silêncio, então um bloco de "Voos" montado à mão
+#: simplesmente sumia ao salvar.
+_TIPOS_DE_BLOCO = {'title', 'text', 'image', 'day_by_day', 'inclusions', 'roteiro', 'info'}
+
+#: O que se guarda de cada bloco. Nada além disto entra no banco — o resto do
+#: que a tela manda (rótulos, estado de interface) não é conteúdo do voucher.
+_CAMPOS_DE_BLOCO = ('id', 'type', 'text', 'content', 'heading', 'url', 'source', 'field')
+
+
+def _sanitize_ajustes(valor):
+    """O que ESTA lista muda na lista que vem do roteiro: itens escondidos e
+    itens acrescentados (`utils/ajustesDoVoucher.js`, no front).
+
+    Tetos generosos mas existentes: é um campo livre que vem da tela, e uma
+    lista de dez mil itens num JSON do banco é um jeito silencioso de derrubar
+    a geração do PDF depois.
+    """
+    if not isinstance(valor, dict):
+        return None
+    def _textos(v, teto):
+        if not isinstance(v, list):
+            return []
+        saida = []
+        for item in v[:teto]:
+            if isinstance(item, (str, int)):
+                texto = str(item).strip()[:300]
+                if texto:
+                    saida.append(texto)
+        return saida
+    ocultos = _textos(valor.get('ocultos'), 200)
+    extras = _textos(valor.get('extras'), 100)
+    if not ocultos and not extras:
+        return None
+    return {'ocultos': ocultos, 'extras': extras}
+
+
 def _sanitize_blocks(blocks):
     """Guarda só o essencial de cada bloco (tipo conhecido + campos)."""
     if not isinstance(blocks, list):
         return []
-    allowed = {'title', 'text', 'day_by_day', 'inclusions', 'image'}
     out = []
     for b in blocks[:60]:
-        if not isinstance(b, dict) or b.get('type') not in allowed:
+        if not isinstance(b, dict) or b.get('type') not in _TIPOS_DE_BLOCO:
             continue
-        out.append({k: v for k, v in b.items()
-                    if k in ('id', 'type', 'text', 'content', 'heading', 'url')})
+        limpo = {k: v for k, v in b.items() if k in _CAMPOS_DE_BLOCO}
+        ajustes = _sanitize_ajustes(b.get('ajustes'))
+        if ajustes:
+            limpo['ajustes'] = ajustes
+        out.append(limpo)
     return out
 
 
 _BLOCK_TYPE_LABEL = {'title': 'Título', 'text': 'Texto', 'day_by_day': 'Dia a dia',
-                     'inclusions': 'O que inclui', 'image': 'Imagem'}
+                     'inclusions': 'O que inclui', 'image': 'Imagem',
+                     'roteiro': 'Conteúdo do roteiro', 'info': 'Informações do roteiro'}
 
 
 def _voucher_blocks_summary(blocks):
@@ -83,6 +125,19 @@ def _kit_addr_lines(obj):
     return lines
 
 
+def _kind_pedido(request):
+    """Voo ou seguro — o tipo do anexo pedido, com o VOO como padrão.
+
+    O padrão não é capricho: é o que mantém funcionando quem chama sem dizer o
+    tipo (a tela antiga e qualquer integração), porque antes de 24/09/2026 só
+    existia voo. Valor desconhecido também cai em voo, em vez de gravar um tipo
+    que nenhuma tela sabe mostrar.
+    """
+    from .models import VoucherFlightConfirmation as _A
+    valor = (request.query_params.get('kind') or request.data.get('kind') or '').strip().lower()
+    return valor if valor in dict(_A.KIND_CHOICES) else _A.VOO
+
+
 class VoucherViewSet(viewsets.ViewSet):
     """Vouchers das listas de passageiros. `pk` = id da Lista de Passageiros
     (cada lista tem exatamente um voucher).
@@ -106,6 +161,8 @@ class VoucherViewSet(viewsets.ViewSet):
             return [IsAuthenticated(), RequirePermission('voucher_edit')()]
         if self.action == 'kit_labels':
             return [IsAuthenticated(), RequirePermission('voucher_labels')()]
+        if self.action in ('combo', 'combo_enviar'):
+            return [IsAuthenticated(), RequirePermission('voucher_combo')()]
         return [IsAuthenticated(), RequirePermission('voucher_view', 'voucher_agency')()]
 
     def _list_qs(self):
@@ -178,8 +235,137 @@ class VoucherViewSet(viewsets.ViewSet):
             'is_custom': is_custom,
             'status': voucher.status,
             'roteiro': build.roteiro_data(pl, request=request),
+            # A CAPA do voucher (Fred, 25/09/2026): o guia com o telefone do
+            # cadastro dele.
+            'guides': build.guias_da_lista(pl),
             'entries': build.build_entries(pl, request=request, voucher=voucher, agency_ids=scope),
         })
+
+    # ── COMBO PRÉ-VIAGEM ──────────────────────────────────────────────────────
+    #
+    # Pedido do Fred (25/09/2026): um botão que monta a pasta da viagem inteira —
+    # o que o guia IMPRIME (listas por hotel, lista completa, acionamento do
+    # seguro, roteiro) e o que ele LEVA em arquivo (passaportes, vistos, aéreos
+    # do grupo) — e já entrega pronto para imprimir, baixar ou mandar.
+    #
+    # OS PDFs SÃO MONTADOS NO NAVEGADOR (é lá que vivem os geradores de PDF da
+    # casa, com a logo, o tema e as mesmas folhas que a tela mostra) e SOBEM
+    # para cá. Aqui eles viram arquivos do Drive numa pasta só, e a pasta ganha
+    # o link público — que é o que viaja por e-mail e WhatsApp.
+    #
+    # POR QUE O DRIVE, e não uma tabela nova: arquivo guardado já tem dono,
+    # auditoria, lixeira, teto de armazenamento, link que se desliga e registro
+    # de quantas vezes foi aberto. Um armazém próprio começaria sem nada disso.
+    #
+    # O PORTEIRO É O VOUCHER (`voucher_combo`), e não as permissões do Drive:
+    # quem monta o combo trabalha com vouchers e pode nem usar "Meus
+    # Documentos" — mas os arquivos ficam no Drive DELE, e é ele quem responde
+    # pelo link.
+    @action(detail=True, methods=['post'], url_path='combo')
+    def combo(self, request, pk=None):
+        """Recebe os PDFs do combo, guarda numa pasta do Drive e devolve o link.
+
+        Gerar de novo SUBSTITUI a pasta anterior (mesmo nome, mesma viagem): o
+        guia não precisa de três versões do mesmo combo, e o link antigo
+        continua valendo, agora apontando para os arquivos novos.
+        """
+        from django.core.files.base import ContentFile
+        from drive.models import DriveNode, DrivePublicLink
+        from drive.usage import would_exceed
+        from audit.tracking import log_event
+
+        pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
+        if not pl:
+            return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        if agency_scope_ids(request.user) is not None:
+            # O combo é o material da OPERADORA (documentos de todo o grupo).
+            return Response({'error': 'Combo indisponível.'}, status=status.HTTP_404_NOT_FOUND)
+
+        arquivos = request.FILES.getlist('file')
+        if not arquivos:
+            return Response({'error': 'Nenhum arquivo recebido.'}, status=status.HTTP_400_BAD_REQUEST)
+        if any(not (f.name or '').lower().endswith('.pdf') for f in arquivos):
+            # O combo é feito de PDF. Aceitar outra coisa aqui abriria um upload
+            # sem as regras do Drive por uma porta que não é a dele.
+            return Response({'error': 'O combo só aceita PDF.'}, status=status.HTTP_400_BAD_REQUEST)
+        total = sum(f.size for f in arquivos)
+        if would_exceed(request.user, total):
+            return Response({'error': 'Sem espaço no seu Drive para guardar o combo.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        nome_da_pasta = f'Combo pré-viagem — {pl.name}'[:255]
+        pasta = (DriveNode.objects.filter(owner=request.user, kind='folder', parent__isnull=True,
+                                          name=nome_da_pasta, is_deleted=False).first()
+                 or DriveNode.objects.create(owner=request.user, kind='folder', name=nome_da_pasta))
+        # Substitui o combo anterior: os arquivos velhos vão para a lixeira (de
+        # onde dá para restaurar por 30 dias), e não somem do banco.
+        pasta.children.filter(kind='file', is_deleted=False).update(is_deleted=True,
+                                                                    deleted_at=timezone.now())
+
+        criados = []
+        for f in arquivos:
+            no = DriveNode.objects.create(owner=request.user, parent=pasta, kind='file',
+                                          name=f.name, original_name=f.name,
+                                          file_size=f.size, mime_type='application/pdf')
+            no.file.save(f.name, ContentFile(f.read()), save=True)
+            criados.append(no)
+
+        link = next((l for l in pasta.public_links.filter(revoked_at__isnull=True) if l.ativo), None)
+        if link is None:
+            link = DrivePublicLink.objects.create(node=pasta, created_by=request.user)
+        from drive.views import _url_publica
+        log_event('create', model_name='VoucherList', model_label='Voucher',
+                  object_id=pl.id, object_repr=pl.name, user=request.user,
+                  changes={'Combo pré-viagem': f'{len(criados)} arquivo(s)'})
+        return Response({
+            'folder_id': pasta.id,
+            'url': _url_publica(request, link),
+            'itens': [{'id': n.id, 'name': n.name, 'size': n.file_size} for n in criados],
+        })
+
+    @action(detail=True, methods=['post'], url_path='combo/enviar')
+    def combo_enviar(self, request, pk=None):
+        """Manda o link do combo por e-mail. O que viaja é o endereço da pasta,
+        não os arquivos: anexo de dez megabytes é recusado por metade dos
+        provedores e não se desliga depois — o link se desliga."""
+        import re as _re
+        from django.core.exceptions import ValidationError
+        from django.core.validators import validate_email
+        from drive.models import DriveNode
+        from drive.views import _url_publica, _itens_da_pasta_publica
+        from users_api.email_service import send_public_link
+
+        pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
+        if not pl:
+            return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        pasta = DriveNode.objects.filter(owner=request.user, kind='folder', is_deleted=False,
+                                         name=f'Combo pré-viagem — {pl.name}'[:255]).first()
+        link = pasta and next((l for l in pasta.public_links.filter(revoked_at__isnull=True) if l.ativo), None)
+        if not link:
+            return Response({'error': 'Gere o combo antes de enviar.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        brutos = request.data.get('emails') or []
+        if isinstance(brutos, str):
+            brutos = [e for e in _re.split(r'[;,\s]+', brutos) if e]
+        emails, invalidos = [], []
+        for e in brutos[:20]:
+            e = str(e).strip()
+            try:
+                validate_email(e); emails.append(e)
+            except ValidationError:
+                invalidos.append(e)
+        if not emails:
+            return Response({'error': 'Informe ao menos um e-mail válido.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        url = _url_publica(request, link)
+        assinatura = (request.user.get_full_name() or request.user.username or '').strip()
+        mensagem = str(request.data.get('mensagem') or '')[:2000]
+        quantos = len(_itens_da_pasta_publica(pasta))
+        enviados = [e for e in emails
+                    if send_public_link(e, f'Combo pré-viagem — {pl.name}', url, mensagem, assinatura, quantos)]
+        return Response({'ok': bool(enviados), 'enviados': enviados, 'invalidos': invalidos,
+                         'falharam': [e for e in emails if e not in enviados], 'url': url})
 
     @action(detail=True, methods=['get', 'patch'], url_path='kit-labels')
     def kit_labels(self, request, pk=None):
@@ -345,14 +531,17 @@ class VoucherViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post', 'delete', 'patch'], url_path='flight_confirmation')
     def flight_confirmation(self, request, pk=None):
-        """Confirmações de voo (capturas de tela) de UM voucher (passageiro/casal).
-        Cada passageiro pode ter VÁRIAS — cada uma vira uma página no PDF, na ordem
-        definida, com o título (se houver) como cabeçalho.
+        """Anexos de UM voucher (passageiro/casal): confirmação de VOO ou SEGURO.
 
-          POST   (multipart: entry_key + image [+ title]) → ANEXA uma nova imagem;
-          DELETE (?id=<fc_id>)        → remove UMA imagem;
-          DELETE (?entry_key=<key>)   → remove TODAS as imagens do voucher;
-          PATCH  ({id, title})        → renomeia UMA imagem (título vazio = sem título)."""
+        Os dois se comportam igual — vários por voucher, ordenáveis, com título
+        opcional, cada um virando uma página no PDF —, então são a mesma porta
+        com `kind` ('voo' | 'seguro', padrão 'voo'). Aceita imagem OU PDF: o voo
+        costuma ser uma captura de tela e o seguro quase sempre chega em PDF.
+
+          POST   (multipart: entry_key + image [+ title, kind]) → ANEXA um arquivo;
+          DELETE (?id=<fc_id>)                    → remove UM;
+          DELETE (?entry_key=<key>[&kind=])       → remove TODOS daquele tipo;
+          PATCH  ({id, title})                    → renomeia UM (título vazio = sem título)."""
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
@@ -385,7 +574,16 @@ class VoucherViewSet(viewsets.ViewSet):
             if not entry_key:
                 return Response({'error': 'Faltou id ou entry_key.'}, status=status.HTTP_400_BAD_REQUEST)
             who = next((', '.join(e['passengers']) for e in build.build_entries(pl, voucher=voucher) if e['key'] == entry_key), entry_key)
-            VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key).delete()
+            # Sem `kind` apaga só os de VOO — quem chama sem dizer o tipo é o
+            # caminho antigo, e ele nunca soube que existia seguro.
+            apagaveis = VoucherFlightConfirmation.objects.filter(
+                voucher=voucher, entry_key=entry_key, kind=_kind_pedido(request))
+            # Com `passenger`, some só o daquela pessoa — no casal, o do outro
+            # continua lá.
+            de_quem = request.query_params.get('passenger') or request.data.get('passenger')
+            if de_quem:
+                apagaveis = apagaveis.filter(passenger_id=de_quem)
+            apagaveis.delete()
             log_event('delete', model_name='VoucherFlightConfirmation', model_label='Comprovante de voo (imagem)',
                       object_id=pl.id, object_repr=f'{who} — {pl.name}',
                       changes={'Comprovante de voo': {'antes': 'imagem', 'depois': '—'}}, user=request.user)
@@ -395,6 +593,16 @@ class VoucherViewSet(viewsets.ViewSet):
         entry_key = (request.data.get('entry_key') or '').strip()
         if not entry_key:
             return Response({'error': 'Faltou entry_key.'}, status=status.HTTP_400_BAD_REQUEST)
+        kind = _kind_pedido(request)
+        # DE QUEM É O ANEXO. O voucher do casal é um só, mas o bilhete e o
+        # seguro são de cada um — sem isto, anexar o de um faz o outro parecer
+        # resolvido. Só entra passageiro que está NESTA lista (senão o anexo de
+        # um voucher apareceria no de outro).
+        passenger_id = request.data.get('passenger') or None
+        if passenger_id:
+            if not pl.list_enrollments.filter(passenger_id=passenger_id).exists():
+                return Response({'error': 'Este passageiro não está nesta lista.'},
+                                status=status.HTTP_400_BAD_REQUEST)
         who = next((', '.join(e['passengers']) for e in build.build_entries(pl, voucher=voucher) if e['key'] == entry_key), entry_key)
         image = request.FILES.get('image')
         if not image:
@@ -406,15 +614,28 @@ class VoucherViewSet(viewsets.ViewSet):
         from django.core.exceptions import ValidationError as DjangoValidationError
         from django.db.models import Max
         try:
-            image = validate_document_file(image, allow_images=True)
+            # IMAGEM OU PDF. O voo costuma ser captura de tela; o seguro chega
+            # em PDF da seguradora, e printá-lo para poder anexar seria trabalho
+            # inventado. O PDF passa validado (sem conversão); a imagem é
+            # re-encodada com o preset `captura` — ela é um DOCUMENTO PARA LER
+            # que vira página de PDF, e não uma foto para ampliar: 1600 px no
+            # lado maior cobrem a folha A4 a 150 dpi (ver core/images.py). Com o
+            # padrão (4000 px) o voucher ficava pesado e lento à toa.
+            # Sem `allowed_exts`: vale o padrão do validador, que é imagem
+            # OU PDF. Passar só {'.pdf'} recusaria a imagem — o `allow_images`
+            # sozinho não acrescenta nada quando a lista não tem imagem
+            # nenhuma (é assim que o validador decide o que aceita).
+            image = validate_document_file(image, allow_images=True, preset='captura')
         except DjangoValidationError as e:
             return Response({'error': (e.messages[0] if getattr(e, 'messages', None) else 'Imagem inválida.')},
                             status=status.HTTP_400_BAD_REQUEST)
-        next_order = (VoucherFlightConfirmation.objects.filter(voucher=voucher, entry_key=entry_key)
+        next_order = (VoucherFlightConfirmation.objects
+                      .filter(voucher=voucher, entry_key=entry_key, kind=kind)
                       .aggregate(m=Max('order'))['m'])
         next_order = 0 if next_order is None else next_order + 1
         fc = VoucherFlightConfirmation.objects.create(
-            voucher=voucher, entry_key=entry_key, image=image,
+            voucher=voucher, entry_key=entry_key, image=image, kind=kind,
+            passenger_id=passenger_id or None,
             title=(request.data.get('title') or '').strip()[:200], order=next_order)
         from audit.files import meta_from_fieldfile
         changes = {'Comprovante de voo': {'antes': '—', 'depois': 'imagem enviada'}}
@@ -428,7 +649,11 @@ class VoucherViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post'], url_path='flight_confirmation_reorder')
     def flight_confirmation_reorder(self, request, pk=None):
-        """Reordena as confirmações de voo de um voucher. Body: {entry_key, order:[ids]}."""
+        """Reordena os anexos de um voucher. Body: {entry_key, order:[ids], kind?}.
+
+        A ordem é POR TIPO: os anexos de voo e os de seguro são duas filas
+        separadas no PDF, e misturá-las na conta faria a segunda começar com a
+        numeração da primeira."""
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
@@ -439,7 +664,8 @@ class VoucherViewSet(viewsets.ViewSet):
             return Response({'error': 'Faltou entry_key ou order.'}, status=status.HTTP_400_BAD_REQUEST)
         from django.db import transaction
         valid = set(VoucherFlightConfirmation.objects
-                    .filter(voucher=voucher, entry_key=entry_key).values_list('id', flat=True))
+                    .filter(voucher=voucher, entry_key=entry_key, kind=_kind_pedido(request))
+                    .values_list('id', flat=True))
         with transaction.atomic():
             for pos, fc_id in enumerate(order):
                 if fc_id in valid:

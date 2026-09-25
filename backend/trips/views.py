@@ -358,7 +358,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action == 'destroy':
             return [RequirePermission('lists_delete')()]
-        if self.action in ('create', 'update', 'partial_update'):
+        if self.action in ('create', 'update', 'partial_update', 'em_massa'):
             return [RequirePermission('lists_edit')()]
         if self.action in ('list', 'retrieve'):
             return [RequirePermission('lists_view')()]
@@ -385,6 +385,133 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if self.action in ('tasks', 'manage_task', 'origin_options'):
             return [RequirePermission('lists_view')()]
         return super().get_permissions()
+
+    # ── EDIÇÃO EM MASSA ───────────────────────────────────────────────────────
+    @action(detail=False, methods=['post'], url_path='em-massa')
+    def em_massa(self, request):
+        """Aplica os MESMOS campos a várias listas de uma vez.
+
+        Pedido do Fred (25/09/2026): *"esse passageiro tem que observar que ela
+        tá em massa… fazer todas essas saídas de Porto Alegre, e outras coisas
+        que eu faria em massa pra várias"*. A casa abre cinquenta listas de um
+        roteiro anual e todas saem da mesma cidade, com a mesma categoria e o
+        mesmo guia — e isso era cinquenta vezes a mesma edição, uma por uma.
+
+        DUAS REGRAS que fazem a diferença entre uma ferramenta e um estrago:
+
+        1. **SÓ MEXE NO QUE FOI MANDADO.** Campo ausente do corpo não é
+           "esvaziar", é "não toque". Sem isso, um formulário que manda tudo
+           apagaria a saída de quarenta listas porque quem editava só queria
+           trocar a categoria.
+        2. **O QUE NÃO SE APLICA ÀQUELA LISTA É PULADO, não forçado.** Cidade
+           de saída é de lista terrestre; aeroporto base é de aérea. Mandar os
+           dois para as duas deixaria cada lista com metade de uma configuração
+           que a tela dela nem mostra.
+
+        Cada lista alterada entra na auditoria com o que mudou nela — é o que
+        permite desfazer na mão quando alguém marca a seleção errada.
+        """
+        from audit.tracking import log_event
+        from config_api.models import Airport, ConfigCity
+
+        ids = request.data.get('ids') or []
+        campos = request.data.get('campos') or {}
+        if not isinstance(ids, list) or not ids:
+            return Response({'error': 'Nenhuma lista selecionada.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(campos, dict) or not campos:
+            return Response({'error': 'Nenhum campo para aplicar.'}, status=status.HTTP_400_BAD_REQUEST)
+        # Teto: a tela manda o que está selecionado, e a seleção é da página
+        # inteira. Mil listas de uma vez é engano, não trabalho.
+        if len(ids) > 1000:
+            return Response({'error': 'Seleção grande demais.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        listas = list(PassengerList.objects.filter(pk__in=ids, is_deleted=False))
+        if not listas:
+            return Response({'error': 'Nenhuma lista encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+
+        # O que se pode mudar em massa — e nada além disso. Datas, nome e
+        # roteiro ficam de fora de propósito: são o que identifica cada lista.
+        PERMITIDOS = {'category', 'status', 'required_documents', 'requires_visa',
+                      'visa_country', 'departure_city', 'default_airports',
+                      'default_airport', 'additionals', 'notes'}
+        desconhecidos = set(campos) - PERMITIDOS
+        if desconhecidos:
+            return Response({'error': f'Campo não permitido em massa: {", ".join(sorted(desconhecidos))}.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        if 'status' in campos and campos['status'] not in dict(PassengerList.STATUS_CHOICES):
+            return Response({'error': 'Status inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        if 'required_documents' in campos:
+            docs = campos['required_documents']
+            if not isinstance(docs, list) or any(d not in PassengerList.DOC_CHOICES for d in docs):
+                return Response({'error': 'Documento requerido inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        cidade = None
+        if campos.get('departure_city'):
+            cidade = (ConfigCity.objects.filter(pk=campos['departure_city'])
+                      .select_related('state__country').first())
+            if cidade is None:
+                return Response({'error': 'Cidade de saída inválida.'}, status=status.HTTP_400_BAD_REQUEST)
+        aeroportos = None
+        if 'default_airports' in campos:
+            aeroportos = list(Airport.objects.filter(pk__in=campos['default_airports'] or []))
+
+        mudadas, puladas = [], []
+        for pl in listas:
+            mudou = {}
+            if 'category' in campos and pl.category != campos['category']:
+                pl.category = campos['category']; mudou['Categoria'] = campos['category']
+            if 'status' in campos and pl.status != campos['status']:
+                pl.status = campos['status']; mudou['Status'] = campos['status']
+            if 'notes' in campos and pl.notes != campos['notes']:
+                pl.notes = campos['notes']; mudou['Observações'] = 'alteradas'
+            if 'required_documents' in campos and pl.required_documents != campos['required_documents']:
+                pl.required_documents = campos['required_documents']
+                mudou['Documentos requeridos'] = ', '.join(campos['required_documents']) or '—'
+            if 'requires_visa' in campos and pl.requires_visa != bool(campos['requires_visa']):
+                pl.requires_visa = bool(campos['requires_visa']); mudou['Exige visto'] = 'sim' if pl.requires_visa else 'não'
+            if 'visa_country' in campos and pl.requires_visa and pl.visa_country != (campos['visa_country'] or ''):
+                pl.visa_country = campos['visa_country'] or ''; mudou['Visto de'] = pl.visa_country or '—'
+            # A SAÍDA SEGUE O TIPO DA LISTA (ver a regra 2 acima).
+            if cidade is not None and pl.list_type == 'terrestre' and pl.departure_city_id != cidade.id:
+                pl.departure_city = cidade
+                pl.departure_state = cidade.state
+                pl.departure_country = cidade.state.country if cidade.state_id else None
+                mudou['Cidade de saída'] = cidade.name
+            if aeroportos is not None and pl.list_type == 'aereo':
+                antes = set(pl.default_airports.values_list('id', flat=True))
+                depois = {a.id for a in aeroportos}
+                if antes != depois:
+                    pl.default_airports.set(aeroportos)
+                    mudou['Aeroportos base'] = ', '.join(a.iata_code or a.name for a in aeroportos) or '—'
+                # O padrão só vale se for um dos base — a mesma regra do pop-up
+                # da lista, que existe para ninguém carimbar passageiro com um
+                # aeroporto que a lista não usa.
+                novo_padrao = campos.get('default_airport')
+                if novo_padrao and novo_padrao in depois and pl.default_airport_id != novo_padrao:
+                    pl.default_airport_id = novo_padrao
+                    mudou['Aeroporto padrão'] = next((a.iata_code or a.name for a in aeroportos if a.id == novo_padrao), '')
+                elif not depois and pl.default_airport_id:
+                    pl.default_airport = None
+                    mudou['Aeroporto padrão'] = '—'
+            if 'additionals' in campos:
+                from .models import ListAdditional
+                novos = list(ListAdditional.objects.filter(pk__in=campos['additionals'] or []))
+                antes = set(pl.additionals.values_list('id', flat=True))
+                if antes != {a.id for a in novos}:
+                    pl.additionals.set(novos)
+                    mudou['Adicionais'] = ', '.join(a.name for a in novos) or '—'
+
+            if not mudou:
+                puladas.append(pl.id)
+                continue
+            pl.save()
+            mudadas.append(pl.id)
+            log_event('update', model_name='PassengerList', model_label='Lista de passageiros',
+                      object_id=pl.id, object_repr=pl.name, user=request.user,
+                      changes={**mudou, 'Edição em massa': f'{len(listas)} listas selecionadas'})
+
+        return Response({'alteradas': len(mudadas), 'sem_mudanca': len(puladas), 'ids': mudadas})
 
     @action(detail=True, methods=['get'], url_path='document-types')
     def document_types(self, request, pk=None):
@@ -544,6 +671,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
             entries = list(pl.list_enrollments.select_related(
                 'passenger', 'agency', 'responsible_user', 'departure_airport', 'selected_passport',
+                'selected_visa',
                 'reservation', 'reservation__created_by',
                 # Origem do passageiro: sem isto o serializer fazia uma consulta
                 # por inscrição que tem origem definida (cidade/estado/país e
@@ -613,7 +741,8 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                               .values_list('user_id', flat=True))
                 agency_reserved_user_ids = members - internal
 
-            # Confirmação de voo do voucher, por passageiro (entry_key + URL).
+            # Anexos do voucher por passageiro (entry_key + URLs): a confirmação
+            # de VOO e o SEGURO — duas colunas irmãs na lista, mesmo caminho.
             voucher_by_passenger = {}
             try:
                 from vouchers import build as voucher_build
@@ -621,10 +750,16 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 voucher = VoucherList.objects.filter(passenger_list=pl).first()
                 for en in voucher_build.build_entries(pl, request=request, voucher=voucher):
                     for pid in en.get('passenger_ids', []):
+                        # CADA LINHA MOSTRA O QUE É DELA. O voucher do casal é
+                        # um só e carrega os anexos dos dois; a linha, não —
+                        # senão anexar o aéreo de um deixa o outro verde.
+                        voos = voucher_build.anexos_de(en, pid, 'flight_confirmations')
+                        seguros = voucher_build.anexos_de(en, pid, 'insurance_attachments')
                         voucher_by_passenger[pid] = {
                             'entry_key': en['key'],
-                            'flight_confirmation': en.get('flight_confirmation'),
-                            'flight_confirmations': en.get('flight_confirmations', []),
+                            'flight_confirmation': (voos or [{}])[0].get('url'),
+                            'flight_confirmations': voos,
+                            'insurance_attachments': seguros,
                             'passengers': en.get('passengers', []),
                         }
             except Exception:
@@ -691,7 +826,11 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # Bloqueio de agência ou passageiro provisório — cria N vagas sem passageiro
             agency_name = request.data.get('block_agency', '').strip()
             quantity    = _as_int(request.data.get('block_quantity', 1))
-            if not agency_name:
+            # A VAGA A COMPARTILHAR é um bloqueio SEM nome: ela não é de
+            # ninguém ainda — é a cama sobrando que se oferece a quem viaja
+            # sozinho. Por isso ela não passa pela exigência do nome da agência.
+            a_compartilhar = bool(request.data.get('a_compartilhar', False))
+            if not agency_name and not a_compartilhar:
                 return Response({'error': 'Nome da agência é obrigatório.'}, status=400)
             if quantity is None or quantity < 1 or quantity > 100:
                 return Response({'error': 'Quantidade inválida (1–100).'}, status=400)
@@ -704,6 +843,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 e = ListEnrollment.objects.create(
                     passenger_list=pl, passenger=None,
                     is_block=True, is_provisional=bool(is_provisional), block_agency=agency_name,
+                    a_compartilhar=a_compartilhar,
                     agency=agency_obj, responsible_user=resp_user,
                     accommodation=accommodation, enrollment_status=estatus,
                     pending_until=pending_until, pending_until_created_by=(request.user if pending_until else None),
@@ -878,6 +1018,23 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             e.origin_airport_id = request.data['origin_airport'] or None
         if 'selected_passport' in request.data:
             e.selected_passport_id = request.data['selected_passport'] or None
+        # O VISTO desta viagem e o "só ela precisa" — o mesmo caminho do
+        # documento (ver trips/models.py).
+        if 'selected_visa' in request.data:
+            # O VISTO É DA PESSOA DESTA INSCRIÇÃO. Um id qualquer aqui apontaria
+            # a coluna para o visto de outro passageiro — e a tela mostraria "em
+            # ordem" sobre um documento que não é dela.
+            _vid = request.data['selected_visa'] or None
+            if _vid:
+                from passengers.models import PassengerDocument
+                _ok = PassengerDocument.objects.filter(
+                    pk=_vid, passenger_id=e.passenger_id, doc_type='visa').exists()
+                if not _ok:
+                    return Response({'detail': 'Visto inválido para este passageiro.'},
+                                    status=status.HTTP_400_BAD_REQUEST)
+            e.selected_visa_id = _vid
+        if 'requires_visa' in request.data:
+            e.requires_visa = bool(request.data['requires_visa'])
         _old_add = set(e.additionals.values_list('name', flat=True)) if 'additionals' in request.data else None
         _old_crew = set(e.crew_roles.values_list('name', flat=True)) if 'crew_roles' in request.data else None
         if 'additionals' in request.data:
@@ -915,6 +1072,17 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     e.passenger    = p
                     e.is_block     = False
                     e.is_provisional = False
+                    # A OFERTA ACABOU: alguém ocupou a cama. A linha deixa de
+                    # ser "a compartilhar" e passa a ser a pessoa.
+                    e.a_compartilhar = False
+                    # O RÓTULO DO BLOQUEIO MORRE AQUI. `block_agency` é o que
+                    # se escreve na linha enquanto ela não tem gente — o nome
+                    # da agência que segurou a vaga ou, num nome digitado à
+                    # mão, a própria pessoa ("bb"). Virando passageiro de
+                    # verdade, ele não é mais nem uma coisa nem outra: ficando,
+                    # aparecia na coluna AGÊNCIA como se a pessoa fosse de uma
+                    # agência chamada "bb" (relato do Fred, 24/09/2026).
+                    e.block_agency = ''
                     # Ao virar passageiro real, se ainda não tem embarque, herda o
                     # aeroporto padrão da lista.
                     if e.departure_airport_id is None:

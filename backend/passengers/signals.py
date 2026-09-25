@@ -27,9 +27,15 @@ def documento_novo_entra_nas_viagens(sender, instance, **kwargs):
     # da função, quando os apps já subiram.
     from trips.models import ListEnrollment
 
+    from django.db.models import Q
+
     hoje = timezone.localdate()
+    # Documento novo pode preencher a vaga do DOCUMENTO da viagem ou a do
+    # VISTO — um visto recém-cadastrado do país que a viagem pede entra sozinho,
+    # do mesmo jeito que o passaporte entra.
     inscricoes = (ListEnrollment.objects
-                  .filter(passenger_id=instance.passenger_id, selected_passport__isnull=True,
+                  .filter(Q(selected_passport__isnull=True) | Q(selected_visa__isnull=True),
+                          passenger_id=instance.passenger_id,
                           passenger_list__is_deleted=False)
                   .exclude(passenger_list__end_date__lt=hoje)
                   .select_related('passenger_list', 'passenger'))
@@ -38,3 +44,4 @@ def documento_novo_entra_nas_viagens(sender, instance, **kwargs):
         # lista (trips/documentos.py) — inclusive a de ignorar o que ainda não
         # foi conferido, que é o caso do que o cliente manda pelo link.
         inscricao.escolher_documento_da_viagem(salvar=True)
+        inscricao.escolher_visto_da_viagem(salvar=True)

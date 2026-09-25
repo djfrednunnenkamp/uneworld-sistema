@@ -19,8 +19,29 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Status da linha na lista: a reserva SEGURA o lugar, ainda não confirmou.
+# Status da linha na lista: a reserva SEGURA o lugar, ainda não confirmou. É o
+# PADRÃO — quem reserva pode dizer outro por pessoa (ver `_de_cada_pessoa`).
 STATUS_RESERVADO = 'reservado'
+
+
+def _de_cada_pessoa(pessoa, reservation):
+    """O responsável e o estado DESTA pessoa, com o da reserva atrás.
+
+    Na lista, responsável e status sempre foram por linha; era a reserva que os
+    tratava como um valor só para todo mundo, e quem reservava um grupo entrava
+    na lista depois para corrigir um por um. Agora a tela de reservar os
+    pergunta por pessoa, e o que ela não disser continua caindo para o da
+    reserva — nenhuma reserva antiga muda de comportamento.
+
+    O responsável DITO na reserva (e não `reservation.responsavel`, que cai
+    para quem digitou) é o de trás: sem ninguém declarado, a linha fica sem
+    responsável — é o que o aviso de assentos da lista usa para não escrever a
+    quem não pediu.
+    """
+    resp = pessoa.get('responsible') if isinstance(pessoa, dict) else None
+    status = pessoa.get('status') if isinstance(pessoa, dict) else None
+    return (resp or reservation.responsible_user_id or None,
+            status or STATUS_RESERVADO)
 
 
 def lista_do_roteiro(itinerary):
@@ -99,6 +120,7 @@ def sincronizar_lista(reservation):
                 # mão) não entra de novo: a chave é única e a pessoa é uma só.
                 if pid and pid in ja_na_lista:
                     continue
+                resp_id, status = _de_cada_pessoa(pessoa, reservation)
                 e = ListEnrollment.objects.create(
                     passenger_list=pl,
                     passenger_id=pid,
@@ -109,13 +131,9 @@ def sincronizar_lista(reservation):
                     is_block=not pid,
                     block_agency=('' if pid else (nome_agencia or pessoa.get('name') or 'Reserva')),
                     agency=agencia,
-                    # O responsável DITO, e não `reservation.responsavel` (que
-                    # cai para quem digitou): sem ninguém declarado, a linha
-                    # fica sem responsável — é o que o aviso de assentos da
-                    # lista usa para não escrever a quem não pediu.
-                    responsible_user=reservation.responsible_user,
+                    responsible_user_id=resp_id,
                     accommodation=nome,
-                    enrollment_status=STATUS_RESERVADO,
+                    enrollment_status=status,
                     departure_airport=pl.default_airport,
                     order_in_list=ordem,
                 )
@@ -139,13 +157,14 @@ def sincronizar_lista(reservation):
             if nome and nome not in nomes_de_quarto:
                 Room.objects.get_or_create(passenger_list=pl, name=nome)
                 nomes_de_quarto.add(nome)
+            resp_id, status = _de_cada_pessoa(g, reservation)
             e = ListEnrollment.objects.create(
                 passenger_list=pl, passenger_id=pid, reservation=reservation, origin='reserva',
                 is_block=not pid,
                 block_agency=('' if pid else (nome_agencia or (g.get('name') or '').strip() or 'Reserva')),
                 is_provisional=bool(not pid and (g.get('name') or '').strip()),
-                agency=agencia, responsible_user=reservation.responsible_user,
-                accommodation=nome, enrollment_status=STATUS_RESERVADO,
+                agency=agencia, responsible_user_id=resp_id,
+                accommodation=nome, enrollment_status=status,
                 departure_airport=pl.default_airport, order_in_list=ordem,
             )
             if pid:

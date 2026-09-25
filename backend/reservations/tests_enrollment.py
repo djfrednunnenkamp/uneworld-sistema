@@ -364,3 +364,100 @@ class SemUnidadePropriaTest(BaseReservaLista):
         _pl, criadas = sincronizar_lista(res)
         self.assertEqual(len(criadas), 3)
         self.assertEqual(sorted(e.accommodation for e in criadas), ['', 'Duplo Twin', 'Duplo Twin'])
+
+
+class ResponsavelEEstadoDeCadaPessoaTest(BaseReservaLista):
+    """Na lista, responsável e estado são de CADA LINHA — e a reserva passou a
+    dizê-los por pessoa (24/09/2026).
+
+    A frase do Fred, pedindo a tela: *"tem a coluna do nome do passageiro, da
+    agência, daí eu boto quem é o responsável da agência, qual é o estado dele
+    — se é pendente, reservado"*. Antes a reserva carimbava o mesmo responsável
+    e o mesmo "reservado" em todo mundo, e quem reservava um grupo entrava na
+    lista depois para corrigir pessoa por pessoa.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.vendedora = User.objects.create_user(username='vend', email='v@x.com', password='pw12345678',
+                                                  first_name='Marcia', last_name='Luz')
+
+    def test_cada_pessoa_leva_o_seu_responsavel_e_o_seu_estado(self):
+        res = self.reserva(pax=3)
+        self.quarto(res, [
+            {'name': 'Ana Lima', 'passenger': self.ana.id, 'responsible': self.vendedora.id, 'status': 'confirmado'},
+            {'name': 'Bia Melo', 'passenger': self.bia.id, 'status': 'pendente'},
+        ])
+        res.list_guests = [{'name': 'Caio', 'passenger': None, 'room': '',
+                            'responsible': self.vendedora.id, 'status': 'cancelado'}]
+        res.save(update_fields=['list_guests'])
+        _, criadas = sincronizar_lista(res)
+        por_pessoa = {e.passenger_id: e for e in criadas}
+        ana = por_pessoa[self.ana.id]
+        self.assertEqual(ana.responsible_user_id, self.vendedora.id)
+        self.assertEqual(ana.enrollment_status, 'confirmado')
+        bia = por_pessoa[self.bia.id]
+        self.assertEqual(bia.enrollment_status, 'pendente')
+        # Sem responsável dito, a linha fica sem responsável (a reserva também
+        # não tem): é o que impede o aviso de assentos de escrever a quem não pediu.
+        self.assertIsNone(bia.responsible_user_id)
+        caio = [e for e in criadas if e.passenger_id is None][0]
+        self.assertEqual(caio.enrollment_status, 'cancelado')
+        self.assertEqual(caio.responsible_user_id, self.vendedora.id)
+
+    def test_sem_nada_dito_vale_o_da_reserva_e_reservado(self):
+        """Reserva antiga (e a da própria agência) não muda de comportamento."""
+        res = self.reserva()
+        res.responsible_user = self.vendedora
+        res.save(update_fields=['responsible_user'])
+        self.quarto(res, [{'name': 'Ana Lima', 'passenger': self.ana.id},
+                          {'name': 'Bia Melo', 'passenger': self.bia.id}])
+        _, criadas = sincronizar_lista(res)
+        for e in criadas:
+            self.assertEqual(e.responsible_user_id, self.vendedora.id)
+            self.assertEqual(e.enrollment_status, 'reservado')
+
+    def test_estado_inventado_nao_entra(self):
+        """O que vem de fora passa por `pessoa_da_reserva` antes de virar linha."""
+        from reservations.rooms import pessoa_da_reserva
+        self.assertEqual(pessoa_da_reserva({'name': 'X', 'status': 'vip'})['status'], '')
+        self.assertEqual(pessoa_da_reserva({'name': 'X', 'status': 'pendente'})['status'], 'pendente')
+
+    def test_a_lista_de_estados_e_a_do_modelo(self):
+        """Os quatro estados escritos em `rooms.py` são os do `ListEnrollment` —
+        a cópia existe para o módulo não importar modelo, não para divergir."""
+        from reservations.rooms import STATUS_DA_LINHA
+        self.assertEqual(list(STATUS_DA_LINHA), list(ListEnrollment.STATUS_CHOICES))
+
+
+class ReservaSemAgenciaTest(BaseReservaLista):
+    """A operadora também vende DIRETO — e o passageiro dessa venda não
+    pertence a agência nenhuma (Fred, 24/09/2026: *"eu posso botar o passageiro
+    sem uma agência"*).
+
+    O contrato já nascia assim (`Contract.agency` é nulo desde sempre); era só
+    a reserva que exigia uma, e quem montava um grupo misto tinha de inventar
+    uma agência para quem não tinha."""
+
+    def test_a_reserva_pode_nascer_sem_agencia(self):
+        res = Reservation.objects.create(itinerary=self.it, agency=None, pax=1,
+                                         original_pax=1, status='pendente', created_by=self.user)
+        self.assertIsNone(res.agency_id)
+
+    def test_sem_agencia_a_lista_recebe_a_pessoa_do_mesmo_jeito(self):
+        res = Reservation.objects.create(itinerary=self.it, agency=None, pax=2,
+                                         original_pax=2, status='pendente', created_by=self.user)
+        self.quarto(res, [{'name': 'Ana Lima', 'passenger': self.ana.id}, {'name': ''}])
+        _, criadas = sincronizar_lista(res)
+        self.assertEqual(len(criadas), 2)
+        for e in criadas:
+            self.assertIsNone(e.agency_id)
+        # O lugar sem nome continua sendo um bloqueio — só que sem nome de
+        # agência para carimbar nele.
+        vaga = [e for e in criadas if e.passenger_id is None][0]
+        self.assertTrue(vaga.is_block)
+        self.assertEqual(vaga.block_agency, 'Reserva')
+
+    def test_o_comprovante_nao_tenta_avisar_agencia_nenhuma(self):
+        from reservations.enrollment import emails_da_agencia
+        self.assertEqual(emails_da_agencia(None), [])

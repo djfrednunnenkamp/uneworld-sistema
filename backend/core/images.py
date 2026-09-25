@@ -93,6 +93,13 @@ PRESETS = {
     'photo':  _cfg('IMAGE_MAX_DIMENSION', 4000),   # fotos de destino/galeria/roteiro
     'logo':   1600,                                # logos e assinaturas
     'avatar': 1600,                                # foto de perfil / passageiro
+    # CAPTURA DE TELA QUE VAI VIRAR PÁGINA DE PDF (a confirmação de voo do
+    # voucher). Ela não é uma foto para ampliar: é um documento para LER. Numa
+    # A4 sobram ~186 mm de largura e ~265 mm de altura, e a 150 dpi — que é o
+    # que se lê bem na tela e no papel comum — isso dá 1.098 × 1.565 px. Guardar
+    # 4000 px é guardar o que ninguém vê: pesa no upload, pesa no PDF e pesa em
+    # cada abertura. 1600 no lado maior cobre a página inteira com folga.
+    'captura': 1600,
     'thumb':  600,                                 # miniaturas
 }
 

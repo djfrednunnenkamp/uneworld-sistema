@@ -1,9 +1,12 @@
 import io
+import re
 from datetime import datetime, time, timedelta
 import os
 import zipfile
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
+from django.core.validators import validate_email
 from django.db.models import F, Q
 from django.http import FileResponse, Http404
 from django.utils import timezone
@@ -97,17 +100,34 @@ def _url_publica(request, link):
     return f'{base}/p/{link.token}'
 
 
-def _link_publico_ativo(token):
-    """O link vivo daquele token, ou None. Uma função só para as três rotas
-    públicas concordarem sobre o que é um link válido."""
+def _link_publico_ativo(token, pasta=False):
+    """O link vivo daquele token, ou None. Uma função só para as rotas públicas
+    concordarem sobre o que é um link válido.
+
+    `pasta=True` aceita também o link de uma PASTA — é o que o combo
+    pré-viagem manda por e-mail: vários PDFs num endereço só. Quem espera
+    arquivo continua recusando pasta (e vice-versa), porque servir os bytes de
+    uma pasta não quer dizer nada."""
     from .models import DrivePublicLink
     link = (DrivePublicLink.objects.select_related('node')
             .filter(token=token, revoked_at__isnull=True).first())
     if link is None or not link.ativo:
         return None
-    if link.node.kind != 'file' or not link.node.file:
+    node = link.node
+    if node.kind == 'folder':
+        return link if pasta else None
+    if node.kind != 'file' or not node.file:
         return None
     return link
+
+
+def _itens_da_pasta_publica(node):
+    """Os arquivos que um link de pasta mostra: os filhos diretos, vivos, na
+    ordem da pasta. NÃO desce em subpastas — o link é de uma pasta montada para
+    mandar (o combo), não de uma árvore inteira; descer entregaria mais do que
+    quem criou o link viu na tela."""
+    return [c for c in node.children.filter(kind='file', is_deleted=False).order_by('name')
+            if c.file]
 
 
 def _safe(name):
@@ -669,8 +689,8 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         desligar cria um token novo, para o endereço antigo não voltar a valer.
         """
         node = self.get_object()
-        if node.kind != 'file':
-            return Response({'error': 'Só arquivos têm link público — uma pasta, não.'},
+        if node.kind not in ('file', 'folder'):
+            return Response({'error': 'Só arquivo ou pasta têm link público.'},
                             status=status.HTTP_400_BAD_REQUEST)
         # Abrir para a internet é decisão de quem RESPONDE pelo arquivo. No espaço
         # da empresa, poder mexer no arquivo do outro não inclui expô-lo para fora.
@@ -869,6 +889,58 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         resp = FileResponse(buf, as_attachment=True, content_type='application/zip')
         resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(folder.name + '.zip')}"
         return resp
+
+    @action(detail=True, methods=['post'], url_path='enviar_link')
+    def enviar_link(self, request, pk=None):
+        """Manda por e-mail o ENDEREÇO público deste item (arquivo ou pasta).
+
+        O que viaja é o link, não os arquivos: anexo de dez megabytes é recusado
+        por metade dos provedores e não pode ser desligado depois. O link pode —
+        e o dono vê quantas vezes foi aberto.
+
+        Só manda o que JÁ está aberto: se não há link ativo, não é este botão
+        que abre o item para a internet (isso é decisão do dono, no
+        `public_link`, e fica registrado como tal).
+        """
+        node = self.get_object()
+        if node.owner_id != request.user.id:
+            return Response({'error': 'Só quem enviou o arquivo pode mandar o link dele.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        link = next((l for l in node.public_links.filter(revoked_at__isnull=True) if l.ativo), None)
+        if link is None:
+            return Response({'error': 'Este item não tem link público ativo.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        brutos = request.data.get('emails') or request.data.get('para') or []
+        if isinstance(brutos, str):
+            brutos = [e for e in re.split(r'[;,\s]+', brutos) if e]
+        emails, invalidos = [], []
+        for e in brutos[:20]:      # teto: este botão manda para um punhado de pessoas, não é lista de mala direta
+            e = str(e).strip()
+            try:
+                validate_email(e)
+                emails.append(e)
+            except ValidationError:
+                invalidos.append(e)
+        if not emails:
+            return Response({'error': 'Informe ao menos um e-mail válido.' + (f' Inválido: {", ".join(invalidos)}' if invalidos else '')},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        from users_api.email_service import send_public_link
+        from audit.tracking import log_event
+        url = _url_publica(request, link)
+        quantos = len(_itens_da_pasta_publica(node)) if node.kind == 'folder' else 1
+        assinatura = (request.user.get_full_name() or request.user.username or '').strip()
+        mensagem = str(request.data.get('mensagem') or '')[:2000]
+        enviados = [e for e in emails
+                    if send_public_link(e, node.name, url, mensagem, assinatura, quantos)]
+        if enviados:
+            log_event('update', model_name='DriveNode', model_label='Documento',
+                      object_id=node.id, object_repr=node.name, user=request.user,
+                      changes={'Link enviado por e-mail': ', '.join(enviados)})
+        return Response({'ok': bool(enviados), 'enviados': enviados,
+                         'falharam': [e for e in emails if e not in enviados],
+                         'invalidos': invalidos, 'url': url})
 
     @action(detail=True, methods=['get'])
     def details(self, request, pk=None):
@@ -1116,10 +1188,21 @@ def drive_public_file(request, token):
     """
     from .models import DrivePublicLink
 
-    link = _link_publico_ativo(token)
+    link = _link_publico_ativo(token, pasta=True)
     if link is None:
         raise Http404
     node = link.node
+    if node.kind == 'folder':
+        # Link de pasta serve UM filho por vez, pelo id que a própria página
+        # recebeu do `info`. Id de fora da pasta responde 404 como todo o resto:
+        # um 403 confirmaria que aquele arquivo existe.
+        try:
+            item_id = int(request.query_params.get('item') or 0)
+        except (TypeError, ValueError):
+            raise Http404
+        node = next((c for c in _itens_da_pasta_publica(link.node) if c.id == item_id), None)
+        if node is None:
+            raise Http404
     try:
         fh = node.file.open('rb')
     except Exception:
@@ -1171,10 +1254,28 @@ def drive_public_info(request, token):
     """
     from itineraries import onlyoffice
 
-    link = _link_publico_ativo(token)
+    link = _link_publico_ativo(token, pasta=True)
     if link is None:
         raise Http404
     node = link.node
+    if node.kind == 'folder':
+        # PASTA: a página mostra a relação de arquivos, cada um com o seu
+        # endereço de download, mais o "baixar tudo". Nada sobre o sistema.
+        itens = _itens_da_pasta_publica(node)
+        return Response({
+            'kind': 'folder',
+            'name': node.name,
+            'count': len(itens),
+            'zip_url': f'/api/drive/p/{token}/zip/',
+            'itens': [{
+                'id': c.id,
+                'name': c.original_name or c.name,
+                'size': c.file_size,
+                'ext': (os.path.splitext(c.original_name or c.name or '')[1] or '').lower().lstrip('.'),
+                'doc_kind': onlyoffice.doc_kind(c.name or '') or 'other',
+                'file_url': f'/api/drive/p/{token}/?item={c.id}',
+            } for c in itens],
+        })
     tipo = onlyoffice.doc_kind(node.name or '') or 'other'
     return Response({
         'name': node.original_name or node.name,
@@ -1187,6 +1288,47 @@ def drive_public_info(request, token):
         'file_url':  f'/api/drive/p/{token}/',
         'thumb_url': f'/api/drive/p/{token}/thumb/' if tipo in ('word', 'excel', 'powerpoint', 'pdf') else None,
     })
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def drive_public_zip(request, token):
+    """Os arquivos de um link de PASTA, num .zip.
+
+    É o "baixar tudo" de quem recebeu o combo pré-viagem por e-mail: são cinco
+    ou seis PDFs, e baixar um por um é o tipo de coisa que faz alguém esquecer
+    metade. Só os filhos diretos, os mesmos que a página lista — nada de descer
+    a árvore por um endereço sem login.
+    """
+    from urllib.parse import quote
+
+    link = _link_publico_ativo(token, pasta=True)
+    if link is None or link.node.kind != 'folder':
+        raise Http404
+    itens = _itens_da_pasta_publica(link.node)
+    if not itens:
+        raise Http404
+
+    buf = io.BytesIO()
+    usados = set()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for c in itens:
+            nome = _safe(c.original_name or c.name)
+            final, i = nome, 1
+            while final in usados:
+                base, ext = os.path.splitext(nome)
+                final = f'{base} ({i}){ext}'; i += 1
+            usados.add(final)
+            try:
+                with c.file.open('rb') as fh:
+                    z.writestr(final, fh.read())
+            except Exception:
+                continue
+    buf.seek(0)
+    resp = FileResponse(buf, as_attachment=True, content_type='application/zip')
+    resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote((link.node.name or 'arquivos') + '.zip')}"
+    return resp
 
 
 @api_view(['GET'])

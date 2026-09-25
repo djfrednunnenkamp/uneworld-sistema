@@ -14,9 +14,18 @@ def secure_upload_path(instance, filename):
 def staging_upload_path(instance, filename):
     """A foto que ainda está esperando o formulário. Mesmo storage privado dos
     documentos (não é servida por URL nenhuma) e nome sorteado — quem souber o
-    caminho de um não adivinha o do outro."""
+    caminho de um não adivinha o do outro.
+
+    A PASTA DIZ DE QUEM É A ESPERA. São duas portas: a do LINK (presa a um
+    pedido) e a de DENTRO (presa a um passageiro). Só o pedido entrava no
+    caminho, então tudo o que vinha da agência caía numa pasta chamada
+    literalmente "None" — um monte de foto de documento junta, sem dizer de
+    quem, e impossível de conferir a olho quando alguém pergunta o que está
+    guardado ali (Fred, 24/09/2026).
+    """
     ext = os.path.splitext(filename)[1].lower()
-    return f"doc_staging/{instance.request_id}/{uuid.uuid4().hex}{ext}"
+    dono = f'pedido-{instance.request_id}' if instance.request_id else f'passageiro-{instance.passenger_id}'
+    return f"doc_staging/{dono}/{uuid.uuid4().hex}{ext}"
 
 
 class Passenger(models.Model):
@@ -90,6 +99,12 @@ class Passenger(models.Model):
     rne_issue        = models.DateField('Data de emissão do RNE', null=True, blank=True)
 
     # ── Telefones ──────────────────────────────────────────────────
+    # O QUE CADA UM É NA TELA (e o nome aqui é histórico, de quando eram três
+    # telefones quaisquer): `phone1` é o CELULAR da pessoa — o número dela, o
+    # único obrigatório —, e os outros dois são os CONTATOS DE EMERGÊNCIA 1 e
+    # 2. Renomear a coluna custaria uma migração e não mudaria nada; o que
+    # importa é que a ficha, o log e a conferência falem a mesma língua
+    # (`utils/camposDaConferencia.js`, `audit/tracking.py::FIELD_LABELS`).
     phone1  = models.CharField('Telefone 1', max_length=30, blank=True)
     phone2  = models.CharField('Telefone 2', max_length=30, blank=True)
     mobile  = models.CharField('Celular', max_length=30, blank=True)
@@ -136,6 +151,19 @@ class Passenger(models.Model):
         verbose_name        = 'Passageiro'
         verbose_name_plural = 'Passageiros'
         ordering            = ['full_name']
+        constraints = [
+            # UM CPF, UM CADASTRO — a trava no banco, que vale para qualquer
+            # caminho (tela, API, importação de planilha). Só o que é cadastro
+            # DE VERDADE entra: o excluído está na lixeira e pode carregar o
+            # CPF de quem ficou, o rascunho é meio cadastro e o vazio é o
+            # estrangeiro, que não tem CPF. O `save()` canoniza a forma, senão
+            # "069.309.480-04" e "06930948004" passariam como dois documentos.
+            models.UniqueConstraint(
+                fields=['cpf'],
+                condition=~models.Q(cpf='') & models.Q(is_deleted=False) & ~models.Q(status='rascunho'),
+                name='uniq_cpf_de_passageiro_ativo',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         """O NOME É GRAVADO EM MAIÚSCULAS, venha de onde vier.
@@ -146,6 +174,13 @@ class Passenger(models.Model):
         entrar por baixo — e são justamente as importações que trazem nome
         digitado por outra pessoa, em outro lugar, com outra convenção."""
         from core.nomeDePassageiro import nome_de_passageiro
+        # O CPF TAMBÉM TEM UMA FORMA SÓ, pelo mesmo motivo: o campo guardava o
+        # que foi digitado, e o mesmo documento entrava como "069.309.480-04"
+        # por uma porta e "06930948004" por outra. Duas formas do mesmo CPF são
+        # duas pessoas para qualquer conferência — inclusive para o índice
+        # único do banco (ver `passengers/cpf_unico.py`).
+        from .cpf_unico import canonico as _cpf_canonico
+        self.cpf = _cpf_canonico(self.cpf)
         self.first_name = nome_de_passageiro(self.first_name)
         self.last_name = nome_de_passageiro(self.last_name)
         if self.first_name or self.last_name:

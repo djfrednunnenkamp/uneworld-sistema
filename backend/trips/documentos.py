@@ -39,6 +39,12 @@ por onde alguém entra numa lista:
 #: O documento de viagem internacional.
 PASSAPORTE = 'passport'
 
+#: O VISTO não é documento de identidade: ele não leva ninguém a lugar nenhum
+#: sozinho, e tem coluna e escolha próprias na lista (ver `escolher_visto`).
+#: Por isso ele fica fora da lista "Documento para a viagem" — aparecendo nas
+#: duas, a mesma linha se repetia na tela, uma delas marcada como "não serve".
+VISTO = 'visa'
+
 #: O que vale como identidade COM FOTO numa viagem nacional, na ordem em que
 #: seriam escolhidos. O passaporte entra (quem só tem passaporte não fica sem
 #: documento numa viagem interna) e as carteiras de classe também — a OAB, o
@@ -74,6 +80,49 @@ def tipos_que_servem(categoria):
     return (PASSAPORTE,) if ehInternacional else COM_FOTO
 
 
+def documentos_de_identidade(documentos):
+    """Os documentos que disputam a vaga de "documento da viagem" — todos menos
+    o visto, que tem lugar próprio."""
+    return [d for d in documentos if d.doc_type != VISTO]
+
+
+def _pais(texto):
+    """País comparável: sem acento, sem caixa, sem sobra. Não adivinha sinônimo
+    ("EUA" não vira "Estados Unidos") — chutar ali seria dar por resolvido um
+    visto que ninguém conferiu. Espelho de `utils/paisDoVisto.js`, no front."""
+    import unicodedata
+    cru = unicodedata.normalize('NFD', str(texto or ''))
+    return ''.join(c for c in cru if unicodedata.category(c) != 'Mn').strip().lower()
+
+
+def escolher_visto(documentos, pais_exigido, data_da_viagem=None):
+    """O VISTO QUE ESTA VIAGEM USARIA para esta pessoa, ou `None`.
+
+    Esta escolha já foi "não existe": enquanto o visto vinha de um catálogo, a
+    viagem sabia o NOME do visto e a pessoa tinha vistos de países diferentes na
+    ficha — adivinhar qual valia era mandar alguém embarcar com o errado.
+
+    Com o visto atrelado ao PAÍS (Fred, 25/09/2026), a pergunta virou a mesma do
+    passaporte: *a pessoa tem visto DESTE país?* Se tem, é esse — e ele entra
+    sozinho, como o documento da viagem entra. As três regras de lá valem aqui
+    igual: escolher não é trocar, o que não foi conferido não vale, e o vencido
+    fica por último mas fica (a tela precisa mostrar QUAL visto está vencido, e
+    não o mesmo ✕ de quem não tem visto nenhum).
+
+    SEM PAÍS EXIGIDO não há escolha: a lista só sabe que a viagem pede visto, e
+    entre três vistos de países diferentes qualquer palpite é um palpite.
+    """
+    alvo = _pais(pais_exigido)
+    if not alvo:
+        return None
+    candidatos = [d for d in documentos
+                  if d.doc_type == VISTO and _conferido(d) and _pais(getattr(d, 'issued_by', '')) == alvo]
+    if not candidatos:
+        return None
+    return sorted(candidatos,
+                  key=lambda d: (0 if _vale_na_viagem(d, data_da_viagem) else 1, -(d.id or 0)))[0]
+
+
 def escolher_documento(documentos, categoria, data_da_viagem=None):
     """O documento que esta viagem usaria, ou `None` se nenhum serve.
 
@@ -81,7 +130,8 @@ def escolher_documento(documentos, categoria, data_da_viagem=None):
     carregada serve — esta função não vai ao banco).
     """
     servem = tipos_que_servem(categoria)
-    candidatos = [d for d in documentos if d.doc_type in servem and _conferido(d)]
+    candidatos = [d for d in documentos_de_identidade(documentos)
+                  if d.doc_type in servem and _conferido(d)]
     if not candidatos:
         return None
 

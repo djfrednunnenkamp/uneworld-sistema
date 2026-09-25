@@ -183,6 +183,8 @@ PERMISSION_FIELDS = [
     'voucher_agency_past',
     'voucher_flight',
     'voucher_labels',
+    # Combo pré-viagem: monta a pasta da viagem (impressos + arquivos do grupo).
+    'voucher_combo',
     'voucher_past',
     # Passageiros na Lista
     'lists_passengers_add',
@@ -221,7 +223,10 @@ PERMISSION_FIELDS = [
     'settings_genders', 'settings_vaccines', 'settings_doc_types',
     'settings_prof_cards', 'settings_user_profiles',
     'settings_list_additionals', 'settings_crew_roles', 'settings_special_needs',
+    # Passo a passo de acionamento do seguro (combo pré-viagem).
+    'settings_insurance',
     # Configurações — granular
+    'settings_insurance_view', 'settings_insurance_edit',
     'settings_special_needs_view', 'settings_special_needs_edit', 'settings_special_needs_delete', 'settings_special_needs_bulk_delete', 'settings_special_needs_bulk_import', 'settings_special_needs_export',
     'settings_professions_view', 'settings_professions_edit', 'settings_professions_delete', 'settings_professions_bulk_delete', 'settings_professions_bulk_import', 'settings_professions_import_web', 'settings_professions_export',
     'settings_languages_view', 'settings_languages_edit', 'settings_languages_delete', 'settings_languages_bulk_delete', 'settings_languages_bulk_import', 'settings_languages_import_web', 'settings_languages_export',
