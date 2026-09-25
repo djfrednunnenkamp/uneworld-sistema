@@ -235,15 +235,28 @@ def guias_da_lista(passenger_list):
     A capa do voucher traz "Guia acompanhante · NOME · telefone" (Fred,
     25/09/2026): é para quem está lá fora ligar. O telefone sai da ficha do
     guia — celular primeiro, que é por onde ele atende.
+
+    GUIA SE É DE DUAS FORMAS, e as duas contam aqui (a mesma régua da página
+    Guias): a pessoa é guia no CADASTRO (`is_guide`) ou recebeu a função
+    "Guia" NESTA viagem (Equipe Técnica da inscrição). A segunda existe
+    justamente para quem guia uma viagem sem ser guia de profissão — e era a
+    que faltava: a viagem tinha guia na tela e o voucher saía sem a linha.
     """
+    from core.search import strip_accents
+    from trips.models import CrewRole
+
+    guia_ids = {r.id for r in CrewRole.objects.all()
+                if strip_accents(r.name or '').lower() == 'guia'}
     ge = (passenger_list.list_enrollments
-          .filter(passenger__is_guide=True)
           .exclude(enrollment_status='cancelado')
-          .select_related('passenger'))
+          .filter(passenger__isnull=False)
+          .select_related('passenger')
+          .prefetch_related('crew_roles'))
     vistos, saida = set(), []
     for e in ge:
         p = e.passenger
-        if not p or p.full_name in vistos:
+        ehGuia = p.is_guide or any(r.id in guia_ids for r in e.crew_roles.all())
+        if not ehGuia or p.full_name in vistos:
             continue
         vistos.add(p.full_name)
         saida.append({'name': p.full_name,

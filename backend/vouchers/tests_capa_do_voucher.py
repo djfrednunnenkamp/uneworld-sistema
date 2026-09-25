@@ -54,6 +54,26 @@ class CapaDoVoucherTest(TestCase):
         self.assertEqual(self._voucher()['guides'],
                          [{'name': 'LEONARDO COSTA', 'phone': '+55 51 99771 8992'}])
 
+    def test_guia_SO_DESTA_VIAGEM_tambem_conta(self):
+        """A função "Guia" da Equipe Técnica vale para quem guia uma viagem sem
+        ser guia de profissão — era o caso que deixava o voucher sem a linha."""
+        from trips.models import CrewRole
+        guia = CrewRole.objects.create(name='Guia')
+        p = Passenger.objects.create(first_name='Fabian', last_name='Saraiva', mobile='51 98888-0000')
+        e = ListEnrollment.objects.create(passenger_list=self.pl, passenger=p)
+        e.crew_roles.add(guia)
+        self.assertEqual(self._voucher()['guides'],
+                         [{'name': 'FABIAN SARAIVA', 'phone': '51 98888-0000'}])
+
+    def test_guia_cancelado_nao_entra(self):
+        from trips.models import CrewRole
+        guia = CrewRole.objects.create(name='Guia')
+        p = Passenger.objects.create(first_name='Ex', last_name='Guia')
+        e = ListEnrollment.objects.create(passenger_list=self.pl, passenger=p,
+                                          enrollment_status='cancelado')
+        e.crew_roles.add(guia)
+        self.assertEqual(self._voucher()['guides'], [])
+
     def test_sem_guia_a_lista_vem_vazia(self):
         """A capa não desenha a linha — rótulo com valor em branco parece falta
         de preenchimento."""
