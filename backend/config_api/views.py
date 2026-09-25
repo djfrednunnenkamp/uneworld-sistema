@@ -21,6 +21,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      CustomDocType, CustomDocField, CustomDocFieldOption,
                      ConfigAccommodation, ConfigShipCabin, Airport, Airline,
                      BusMap, BusMapRow, BusMapMedia, SystemSettings, PermissionProfile, ContractClause, TermsAndConditions,
+                     InsuranceSteps,
                      OperatingCompany, ConfigPaymentMethod, ConfigPaymentPlan, ConfigExchangeRate,
                      ConfigPricingSkeleton, ConfigPricingSkeletonItem,
                      ConfigItineraryCategory, ConfigContinent,
@@ -3637,6 +3638,36 @@ def terms_and_conditions(request):
         ser.save()
         return Response(ser.data)
     return Response(TermsAndConditionsSerializer(obj).data)
+
+
+# ── Passo a passo de acionamento do seguro ───────────────────────────────────
+
+class InsuranceStepsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model  = InsuranceSteps
+        fields = ['content', 'updated_at']
+        read_only_fields = ['updated_at']
+
+    def validate_content(self, value):
+        from core.sanitize import sanitize_html
+        return sanitize_html(value)
+
+
+@api_view(['GET', 'PATCH'])
+def insurance_steps(request):
+    """O texto que o guia leva impresso (combo pré-viagem). LER é para quem
+    está dentro do sistema — é o mesmo papel que vai na pasta da viagem;
+    ESCREVER exige a permissão da seção."""
+    obj = InsuranceSteps.get()
+    if request.method == 'PATCH':
+        from users_api.permissions import has_any_perm
+        if not has_any_perm(request.user, 'manage_settings', 'settings_insurance_edit'):
+            return Response({'error': 'Você não tem permissão para executar esta ação.'}, status=403)
+        ser = InsuranceStepsSerializer(obj, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        return Response(ser.data)
+    return Response(InsuranceStepsSerializer(obj).data)
 
 
 # ── Perfis de permissão ───────────────────────────────────────────────────────

@@ -23,6 +23,9 @@ o que foi publicado, não o rascunho em edição.
 from collections import defaultdict
 
 from itineraries.capacity import SNAPSHOT_BLOCKS_KEY
+# O formato de uma pessoa da reserva vive num lugar só (reservations/rooms.py):
+# aqui ele é GRAVADO e lá é LIDO, e as duas pontas têm de concordar.
+from .rooms import pessoa_da_reserva as _pessoa
 
 # Só estes dois tipos de bloqueio viram quarto/cabine. 'rodoviario' e 'aereo'
 # contam assento (pessoa) e já são tratados em itineraries/capacity.py.
@@ -38,24 +41,6 @@ def _int(v, padrao=0):
         return int(v)
     except (TypeError, ValueError):
         return padrao
-
-
-def _pessoa(g):
-    """Uma pessoa da reserva, sempre no mesmo formato: {'name', 'passenger'}.
-
-    Aceita texto puro (como era antes, e como chega quem só digitou um nome) e
-    o objeto com o passageiro do cadastro. Guardar o ID quando ele existe é o
-    que permite, na hora do contrato, casar com a pessoa de verdade em vez de
-    comparar nome escrito à mão.
-    """
-    if isinstance(g, dict):
-        nome = str(g.get('name') or '').strip()[:120]
-        try:
-            pid = int(g.get('passenger')) if g.get('passenger') else None
-        except (TypeError, ValueError):
-            pid = None
-        return {'name': nome, 'passenger': pid}
-    return {'name': str(g or '').strip()[:120], 'passenger': None}
 
 
 def _teto_da_categoria(itinerary, categoria, padrao):

@@ -21,6 +21,23 @@ def _e_da_agencia(usuario, agency_id):
     return AgencyMember.objects.filter(agency_id=agency_id, user=usuario).exists()
 
 
+def _sao_da_agencia(ids, agency_id):
+    """Os mesmos limites do responsável da reserva, agora para os responsáveis
+    DE CADA PESSOA — numa consulta só, e não uma por linha."""
+    from agencies.models import AgencyMember
+    ids = {int(i) for i in ids if i}
+    if not ids:
+        return True
+    # Reserva SEM agência (venda direta da operadora) não tem de quem escolher
+    # um responsável: não há agência a que ele pertença.
+    if agency_id is None:
+        return False
+    achados = set(AgencyMember.objects
+                  .filter(agency_id=agency_id, user_id__in=ids)
+                  .values_list('user_id', flat=True))
+    return ids <= achados
+
+
 class ReservationViewSet(viewsets.ModelViewSet):
     """CRUD de reservas, com escopo por agência.
 
@@ -158,13 +175,15 @@ class ReservationViewSet(viewsets.ModelViewSet):
             else:
                 raise PermissionDenied('Você só pode criar reservas para a sua agência.')
         else:
-            # Usuário interno (operadora) criando em nome de uma agência: exige a
-            # permissão específica de criar reserva para agência.
-            if not (user.is_superuser or has_any_perm(user, 'reservas_create_agency')):
+            # Usuário interno (operadora). EM NOME DE UMA AGÊNCIA exige a
+            # permissão específica; SEM AGÊNCIA é venda direta da operadora e
+            # basta a permissão de criar reserva (já exigida em
+            # `get_permissions`) — o passageiro que não pertence a agência
+            # nenhuma não pode obrigar ninguém a inventar uma para ele, e o
+            # contrato que nasce daí já aceita ficar sem agência.
+            if agency is not None and not (user.is_superuser or has_any_perm(user, 'reservas_create_agency')):
                 raise PermissionDenied('Você não tem permissão para criar reservas em nome de uma agência.')
-            if agency is None:
-                raise ValidationError({'agency': 'Informe a agência da reserva.'})
-            agency_id = agency.id
+            agency_id = agency.id if agency is not None else None
 
         """Prazo e responsável — as duas coisas mudam conforme QUEM reserva.
 
@@ -214,6 +233,31 @@ class ReservationViewSet(viewsets.ModelViewSet):
         linhas, erro = validate_rooms(itin, max(0, pax - sem_unidade), rooms_in) if itin else ([], None)
         if erro:
             raise ValidationError({'rooms': erro})
+
+        """RESPONSÁVEL E ESTADO DE CADA PESSOA (24/09/2026).
+
+        Na lista de passageiros os dois sempre foram por linha; a reserva é que
+        os tratava como um valor só, e quem reservava um grupo ia depois à
+        lista corrigir um por um. Agora eles chegam junto com a pessoa, e é
+        aqui que se confere o que vem de fora: o estado tem de ser um dos da
+        lista e o responsável tem de ser gente DA AGÊNCIA da reserva — apontar
+        alguém de fora poria o cliente de uma agência na mão de outra.
+
+        `list_guests` é JSON cru no banco, então ele é NORMALIZADO aqui (o
+        mesmo formato de `rooms_input`, que já passa por `_pessoa`): sem isso,
+        o que fosse inventado no pedido chegaria inteiro à lista."""
+        from .rooms import pessoa_da_reserva
+        soltas = []
+        for g in (serializer.validated_data.get('list_guests') or []):
+            pessoa = pessoa_da_reserva(g)
+            # `room` é o nome da acomodação da lista — não existe em `rooms_input`.
+            pessoa['room'] = str((g or {}).get('room') or '').strip()[:200] if isinstance(g, dict) else ''
+            soltas.append(pessoa)
+        serializer.validated_data['list_guests'] = soltas
+        responsaveis = ([p['responsible'] for p in soltas]
+                        + [g.get('responsible') for l in linhas for g in (l.get('guests') or [])])
+        if not _sao_da_agencia(responsaveis, agency_id):
+            raise ValidationError({'list_guests': 'Escolha um responsável da agência da reserva.'})
 
         res = serializer.save(created_by=user, agency_id=agency_id, original_pax=pax,
                               deadline_hours=hours, expires_at=expires, status=status_val,

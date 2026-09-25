@@ -142,8 +142,11 @@ class Itinerary(models.Model):
     # desconto só, e ter um por saída obrigava a repetir o mesmo número em todas.
     # Vazio = este roteiro não se vende sem o aéreo. Vale para o contrato adiante.
     without_air_value    = models.DecimalField('Desconto sem o aéreo', max_digits=12, decimal_places=2, null=True, blank=True)
-    without_air_currency = models.CharField('Moeda do desconto sem o aéreo', max_length=3, blank=True, default='')
-    without_air_note     = models.CharField('Observação do sem o aéreo', max_length=200, blank=True, default='')
+    # `db_default` e não só `default`: durante um deploy o container ANTIGO
+    # ainda está servindo quando a coluna nasce, e ele não sabe mandar valor
+    # para ela — sem padrão no BANCO, todo INSERT dele morre em NOT NULL.
+    without_air_currency = models.CharField('Moeda do desconto sem o aéreo', max_length=3, blank=True, default='', db_default='')
+    without_air_note     = models.CharField('Observação do sem o aéreo', max_length=200, blank=True, default='', db_default='')
 
     # Cláusulas do contrato definidas pelo roteiro — o contrato puxa daqui.
     clauses        = models.ManyToManyField('config_api.ContractClause', blank=True, related_name='itineraries', verbose_name='Cláusulas do contrato')

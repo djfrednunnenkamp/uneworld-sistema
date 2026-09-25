@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 from .views import (DriveNodeViewSet, drive_document_callback, drive_oo_download,
-                    drive_public_file, drive_public_info, drive_public_thumb)
+                    drive_public_file, drive_public_info, drive_public_thumb, drive_public_zip)
 
 router = DefaultRouter()
 router.register(r'', DriveNodeViewSet, basename='drive')
@@ -15,6 +15,7 @@ urlpatterns = [
     # motivo das rotas acima — /p/<token>/ não é um id de nó.
     path('p/<str:token>/info/', drive_public_info, name='drive-public-info'),
     path('p/<str:token>/thumb/', drive_public_thumb, name='drive-public-thumb'),
+    path('p/<str:token>/zip/', drive_public_zip, name='drive-public-zip'),
     path('p/<str:token>/', drive_public_file, name='drive-public-file'),
     *router.urls,
 ]

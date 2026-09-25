@@ -539,9 +539,21 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         return Response({'years': sorted(years, reverse=True), 'guides': result})
 
     @staticmethod
-    def _passenger_by_cpf_qs(cpf):
+    def _passenger_by_cpf_qs(cpf, apagados=False):
+        """Quem tem ESTE CPF — escrito de qualquer um dos jeitos.
+
+        O campo guarda o que foi digitado, e ninguém digita igual duas vezes:
+        o mesmo documento está no banco como "069.309.480-04" e como
+        "06930948004". Comparar só com o texto recebido fazia a conferência
+        passar por cima do cadastro que existe — e criar o segundo. As duas
+        formas são montadas aqui (e a busca continua usando o índice do campo,
+        que uma normalização em SQL jogaria fora).
+        """
         digits = re.sub(r'\D', '', cpf)
-        return (Passenger.objects.filter(Q(cpf=cpf) | Q(cpf=digits), is_deleted=False)
+        formas = {cpf, digits}
+        if len(digits) == 11:
+            formas.add(f'{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}')
+        return (Passenger.objects.filter(cpf__in=[f for f in formas if f], is_deleted=apagados)
                 .exclude(cpf='').exclude(status='rascunho'))
 
     @staticmethod
@@ -551,6 +563,16 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
 
     @action(detail=False, methods=['get'], url_path='check-cpf')
     def check_cpf(self, request):
+        """Este CPF já existe?
+
+        O EXCLUÍDO TAMBÉM CONTA (24/09/2026). A exclusão aqui é REVERSÍVEL — a
+        pessoa vai para a lixeira e pode voltar —, mas a conferência olhava só
+        os vivos: excluir alguém e cadastrar o mesmo CPF de novo criava a
+        SEGUNDA ficha da mesma pessoa, com o mesmo documento, e o sistema
+        passava a ter dois cadastros que são um só (relato do Fred). Agora o
+        excluído é encontrado e a tela oferece o que realmente se quer ali:
+        reativar quem já existe.
+        """
         cpf = request.query_params.get('cpf', '').strip()
         if not cpf:
             return Response({'error': 'CPF não informado.'}, status=400)
@@ -561,13 +583,28 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         # já existe no sistema para permitir ASSOCIÁ-LO à agência (claim-cpf abaixo).
         from users_api.permissions import agency_scope_ids
         scope = agency_scope_ids(request.user)
+        # Na lixeira. Só entra em cena quando não há um VIVO com este CPF — a
+        # ficha ativa é sempre a resposta certa quando ela existe.
+        apagados = self._passenger_by_cpf_qs(cpf, apagados=True)
         if scope is None:
             p = base.first()
-            return Response({'exists': True, 'in_scope': True, **self._passenger_brief(p)}
-                            if p else {'exists': False})
+            if p:
+                return Response({'exists': True, 'in_scope': True, **self._passenger_brief(p)})
+            morto = apagados.first()
+            if morto:
+                return Response({'exists': True, 'deleted': True, 'in_scope': True,
+                                 **self._passenger_brief(morto)})
+            return Response({'exists': False})
         in_p = base.filter(agencies__in=scope).first()
         if in_p:
             return Response({'exists': True, 'in_scope': True, **self._passenger_brief(in_p)})
+        # O excluído da PRÓPRIA agência também aparece; o de outra, não — o
+        # mesmo isolamento do vivo (A-01), e nada de revelar quem foi apagado
+        # lá dentro.
+        morto_meu = apagados.filter(agencies__in=scope).first()
+        if morto_meu:
+            return Response({'exists': True, 'deleted': True, 'in_scope': True,
+                             **self._passenger_brief(morto_meu)})
         if request.query_params.get('claim'):
             out_p = base.first()
             if out_p:

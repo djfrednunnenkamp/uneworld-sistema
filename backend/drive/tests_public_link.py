@@ -149,10 +149,13 @@ class LinkPublicoTest(APITestCase):
         # `get_queryset` limita ao dono: para quem não é, o arquivo nem existe.
         self.assertEqual(self.client.post(f'/api/drive/{node.id}/public-link/').status_code, 404)
 
-    def test_pasta_nao_tem_link_publico(self):
+    def test_pasta_tambem_tem_link_publico(self):
+        """Passou a ter em 25/09/2026, para o combo pré-viagem: o guia recebe
+        cinco ou seis PDFs num endereço só. O que o link de pasta mostra (e o
+        que ele recusa) está em `drive/tests_link_de_pasta.py`."""
         pasta = DriveNode.objects.create(owner=self.dono, kind='folder', name='Pasta')
         r = self.client.post(f'/api/drive/{pasta.id}/public-link/')
-        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.status_code, 200, r.content)
 
     def test_arquivo_com_bytes_de_html_nunca_abre_inline(self):
         """Stored XSS: servido inline na origem da API, o HTML executaria ali."""

@@ -26,6 +26,12 @@ from core import images as imgsvc
 
 #: Campos de IMAGEM do sistema. Documentos, vídeos e anexos livres ficam de
 #: fora de propósito — este comando só toca em imagem.
+#:
+#: O terceiro item, quando existe, é o PRESET de tamanho daquele campo — o
+#: mesmo que o upload novo usa. Sem ele vale o padrão ('photo', 4000 px). É o
+#: que faz o acervo antigo ficar igual ao que entra hoje, e não só trocar de
+#: formato: a confirmação de voo, por exemplo, é uma captura que vira página de
+#: PDF e não precisa passar de 1600 px (ver core/images.py::PRESETS).
 CAMPOS = [
     ('passengers.Passenger',            ['photo']),
     ('trips.Destination',               ['image']),
@@ -35,7 +41,7 @@ CAMPOS = [
     ('config_api.SystemSettings',       ['logo_system', 'logo_sidebar', 'logo_topbar',
                                          'logo_login', 'favicon', 'logo_site', 'logo_pdf',
                                          'logo_contract', 'logo_voucher', 'logo_list', 'logo_share']),
-    ('vouchers.VoucherFlightConfirmation', ['image']),
+    ('vouchers.VoucherFlightConfirmation', ['image'], 'captura'),
     ('itineraries.ItineraryMapPoint',   ['image']),
     # ItineraryImage e as mídias de hotel/barco guardam imagem OU vídeo no mesmo
     # campo — só entram as linhas marcadas como imagem (ver `_e_video`).
@@ -79,7 +85,9 @@ class Command(BaseCommand):
                 'SIMULAÇÃO — nada será gravado. Use --aplicar para valer.\n'))
 
         convertidas = puladas = falhas = 0
-        for rotulo, campos in CAMPOS:
+        for entrada in CAMPOS:
+            rotulo, campos = entrada[0], entrada[1]
+            preset = entrada[2] if len(entrada) > 2 else 'photo'
             if alvo and alvo != rotulo.lower():
                 continue
             try:
@@ -101,6 +109,12 @@ class Command(BaseCommand):
                     if nome.lower().endswith('.webp'):
                         puladas += 1                     # idempotência
                         continue
+                    # PDF não é imagem. O anexo do voucher aceita os dois desde
+                    # 24/09/2026 (o seguro chega em PDF da seguradora), e tentar
+                    # convertê-lo daria uma falha por linha, sem motivo.
+                    if nome.lower().endswith('.pdf'):
+                        puladas += 1
+                        continue
                     if _e_video(obj, campo):
                         puladas += 1                     # vídeo não é assunto daqui
                         continue
@@ -118,7 +132,7 @@ class Command(BaseCommand):
                         continue
 
                     try:
-                        processada = imgsvc.process_image(_ArquivoEmMemoria(bruto, nome))
+                        processada = imgsvc.process_image(_ArquivoEmMemoria(bruto, nome), preset=preset)
                     except ValidationError as e:
                         falhas += 1
                         self.stderr.write(f'  ! {rotulo}#{obj.pk}.{campo}: {e.messages[0]}')

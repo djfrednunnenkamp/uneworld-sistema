@@ -229,6 +229,41 @@ def _roteiro_data_da_foto(itin, foto, request):
     }
 
 
+def guias_da_lista(passenger_list):
+    """OS GUIAS QUE ACOMPANHAM O GRUPO, com o telefone do cadastro deles.
+
+    A capa do voucher traz "Guia acompanhante · NOME · telefone" (Fred,
+    25/09/2026): é para quem está lá fora ligar. O telefone sai da ficha do
+    guia — celular primeiro, que é por onde ele atende.
+
+    GUIA SE É DE DUAS FORMAS, e as duas contam aqui (a mesma régua da página
+    Guias): a pessoa é guia no CADASTRO (`is_guide`) ou recebeu a função
+    "Guia" NESTA viagem (Equipe Técnica da inscrição). A segunda existe
+    justamente para quem guia uma viagem sem ser guia de profissão — e era a
+    que faltava: a viagem tinha guia na tela e o voucher saía sem a linha.
+    """
+    from core.search import strip_accents
+    from trips.models import CrewRole
+
+    guia_ids = {r.id for r in CrewRole.objects.all()
+                if strip_accents(r.name or '').lower() == 'guia'}
+    ge = (passenger_list.list_enrollments
+          .exclude(enrollment_status='cancelado')
+          .filter(passenger__isnull=False)
+          .select_related('passenger')
+          .prefetch_related('crew_roles'))
+    vistos, saida = set(), []
+    for e in ge:
+        p = e.passenger
+        ehGuia = p.is_guide or any(r.id in guia_ids for r in e.crew_roles.all())
+        if not ehGuia or p.full_name in vistos:
+            continue
+        vistos.add(p.full_name)
+        saida.append({'name': p.full_name,
+                      'phone': (p.mobile or p.phone1 or '').strip()})
+    return saida
+
+
 def roteiro_data(passenger_list, request=None):
     """Dados do PRIMEIRO roteiro da lista para alimentar os blocos do voucher:
     dia a dia, voos, terrestre, hotéis, barco, destinos, campos de informações,
@@ -323,6 +358,22 @@ def _agency_of(enrollment, request):
     return (name, url)
 
 
+def anexos_de(entry, passenger_id, campo='flight_confirmations'):
+    """Os anexos daquele VOUCHER que são DAQUELA PESSOA.
+
+    O voucher do casal é um só e leva os anexos dos dois; a linha da lista de
+    passageiros, não — ali cada um responde pelo seu bilhete e pelo seu seguro.
+    Sem este recorte, anexar o aéreo de um fazia a coluna do outro ficar verde
+    (relato do Fred, 24/09/2026).
+
+    O anexo SEM dono (`passenger_id=None`) é de antes desta regra: ele vale para
+    o voucher inteiro, então aparece para todo mundo do voucher — tirá-lo da
+    vista seria esconder o que já estava anexado.
+    """
+    return [a for a in (entry.get(campo) or [])
+            if a.get('passenger_id') in (None, passenger_id)]
+
+
 def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     """Lista de vouchers (por passageiro/casal) da lista. Cada voucher leva a logo
     da agência do passageiro (do casal, a do 1º) e, se houver, a URL da captura de
@@ -333,19 +384,35 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     from config_api.models import ConfigAccommodation
     from trips.models import ListEnrollment
 
-    # entry_key -> [ {id, url, title}, ... ] das confirmações de voo (ordenadas).
-    # Vários comprovantes por voucher; cada um vira uma página própria no PDF.
+    # entry_key -> [ {id, url, title, kind, is_pdf}, ... ] dos ANEXOS do voucher,
+    # ordenados e SEPARADOS POR TIPO: voo e seguro são duas filas, e no PDF as
+    # páginas saem primeiro as de voo e depois as de seguro.
+    # Vários anexos por voucher; cada um vira uma página própria.
     fc_map = {}
+    seg_map = {}
     dl_map = {}   # entry_key -> downloaded_at (ISO) — quando a agência baixou
     if voucher is not None:
-        for fc in voucher.flight_confirmations.all().order_by('order', 'id'):
+        for fc in voucher.flight_confirmations.select_related('passenger').order_by('order', 'id'):
             if not fc.image:
                 continue
             try:
                 url = request.build_absolute_uri(fc.image.url) if request else fc.image.url
             except Exception:
                 url = None
-            fc_map.setdefault(fc.entry_key, []).append({'id': fc.id, 'url': url, 'title': fc.title or ''})
+            alvo = seg_map if fc.kind == 'seguro' else fc_map
+            alvo.setdefault(fc.entry_key, []).append({
+                'id': fc.id, 'url': url, 'title': fc.title or '',
+                'kind': fc.kind,
+                # O PDF do voucher precisa saber ANTES de baixar: página de PDF
+                # se desenha com o pdf.js, imagem vai direto no `addImage`.
+                'is_pdf': fc.e_pdf,
+                # DE QUEM É. No voucher do casal cada um tem o seu bilhete e o
+                # seu seguro; sem isto os dois dividiam o mesmo anexo. `None` é
+                # o anexo antigo (anterior a 24/09/2026), que vale para o
+                # voucher inteiro — como sempre valeu.
+                'passenger_id': fc.passenger_id,
+                'passenger_name': (fc.passenger.full_name if fc.passenger_id else ''),
+            })
         def _user_card(u):
             if not u:
                 return {'name': 'Usuário', 'email': '', 'avatar': None}
@@ -384,6 +451,14 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
         t = _find_accom_type(types, accom)
         return bool(t and t.is_couple)
 
+    def tipo_do_apto(accom):
+        """O TIPO da acomodação ("Duplo Matrimonial"), e não a etiqueta do
+        quarto ("Duplo Casal 2"): a capa do voucher diz ao passageiro em que
+        tipo de apartamento ele está, e o número do quarto é assunto interno da
+        lista."""
+        t = _find_accom_type(types, accom)
+        return (t.name if t else (accom or '')).strip()
+
     couple_rooms = {}   # accom_name -> [enrollment,...]
     singles = []
     accom_members = {}  # accom_name -> [(passenger_id, full_name),...] p/ "A compartilhar com"
@@ -408,6 +483,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'key': key,
             'is_couple': True,
             'accommodation': accom,
+            'accommodation_type': tipo_do_apto(accom),
             'passengers': [e.passenger.full_name for e in group],
             'passenger_ids': [e.passenger_id for e in group],
             'passenger_genders': [getattr(e.passenger, 'gender', '') or '' for e in group],
@@ -415,6 +491,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'agency_name': ag_name,
             'agency_logo': ag_logo,
             'flight_confirmations': fc_map.get(key, []),
+            'insurance_attachments': seg_map.get(key, []),
             # Compat: 1ª imagem (badge "tem voo" / visualização simples em outras telas).
             'flight_confirmation': (fc_map.get(key) or [{}])[0].get('url'),
             'downloaded': bool(dl_map.get(key)),
@@ -430,6 +507,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'key': key,
             'is_couple': False,
             'accommodation': en.accommodation or '',
+            'accommodation_type': tipo_do_apto(en.accommodation),
             'passengers': [en.passenger.full_name],
             'passenger_ids': [en.passenger_id],
             'passenger_genders': [getattr(en.passenger, 'gender', '') or ''],
@@ -437,6 +515,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'agency_name': ag_name,
             'agency_logo': ag_logo,
             'flight_confirmations': fc_map.get(key, []),
+            'insurance_attachments': seg_map.get(key, []),
             # Compat: 1ª imagem (badge "tem voo" / visualização simples em outras telas).
             'flight_confirmation': (fc_map.get(key) or [{}])[0].get('url'),
             'downloaded': bool(dl_map.get(key)),

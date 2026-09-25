@@ -213,11 +213,11 @@ class PassengerListSerializer(serializers.ModelSerializer):
     departure_state_data   = serializers.SerializerMethodField()
     departure_city_data    = serializers.SerializerMethodField()
     bus_map_data            = serializers.SerializerMethodField()
-
     class Meta:
         model  = PassengerList
         fields = [
             'id', 'name', 'list_type', 'category', 'block_capacity',
+            'requires_visa', 'visa_country',
             'total_accommodations', 'start_date', 'end_date',
             'start_date_br', 'end_date_br',
             'suppliers', 'suppliers_data',
@@ -386,6 +386,9 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     voucher_entry_key      = serializers.SerializerMethodField()
     flight_confirmation    = serializers.SerializerMethodField()
     flight_confirmations   = serializers.SerializerMethodField()
+    # O SEGURO anda pelo mesmo caminho do voo (mesma tabela, `kind='seguro'`) —
+    # e a lista de passageiros mostra os dois em colunas irmãs.
+    insurance_attachments  = serializers.SerializerMethodField()
     voucher_passengers     = serializers.SerializerMethodField()
 
     def get_voucher_entry_key(self, obj):
@@ -399,6 +402,10 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_flight_confirmations(self, obj):
         m = self.context.get('voucher_by_passenger') or {}
         return m.get(obj.passenger_id, {}).get('flight_confirmations', []) if obj.passenger_id else []
+
+    def get_insurance_attachments(self, obj):
+        m = self.context.get('voucher_by_passenger') or {}
+        return m.get(obj.passenger_id, {}).get('insurance_attachments', []) if obj.passenger_id else []
 
     def get_voucher_passengers(self, obj):
         m = self.context.get('voucher_by_passenger') or {}
@@ -538,9 +545,12 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
 
     agency_name              = serializers.SerializerMethodField()
     agency_edit_id           = serializers.SerializerMethodField()
+    passenger_agency_ids     = serializers.SerializerMethodField()
+    passenger_agency_names   = serializers.SerializerMethodField()
     responsible_user_name    = serializers.SerializerMethodField()
     departure_airport_data   = serializers.SerializerMethodField()
     selected_passport_data   = serializers.SerializerMethodField()
+    selected_visa_data       = serializers.SerializerMethodField()
     origin_country_data      = serializers.SerializerMethodField()
     origin_state_data        = serializers.SerializerMethodField()
     origin_city_data         = serializers.SerializerMethodField()
@@ -553,7 +563,11 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             return a.name or a.company_name or str(a)
         if obj.agency:
             return _name(obj.agency)
-        if obj.block_agency:
+        # `block_agency` SÓ É AGÊNCIA QUANDO NÃO É NOME DE GENTE. No bloqueio
+        # provisório ele guarda o nome digitado à mão (não há outro campo para
+        # ele), e devolvê-lo aqui fazia a coluna AGÊNCIA dizer que a pessoa era
+        # de uma agência chamada "bb" — que é o nome dela.
+        if obj.block_agency and not obj.is_provisional:
             return obj.block_agency
         # Sem agência específica nesta inscrição — usa as agências vinculadas
         # ao cadastro do passageiro (Passenger.agencies). Se tiver mais de
@@ -562,6 +576,24 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             names = [_name(a) for a in obj.passenger.agencies.all()]
             return ', '.join(filter(None, names))
         return ''
+
+    def get_passenger_agency_ids(self, obj):
+        """As agências do CADASTRO do passageiro — as que a tela pode oferecer
+        ao vincular uma agência a esta linha, e contra as quais ela confere se
+        a agência escrita aqui é mesmo dele. Usa o prefetch de
+        `passenger__agencies` que a view já faz (não é uma consulta por linha)."""
+        if not obj.passenger_id:
+            return []
+        return [a.id for a in obj.passenger.agencies.all()]
+
+    def get_passenger_agency_names(self, obj):
+        """As mesmas agências, escritas — é o que o balão mostra quando a
+        agência da linha não é nenhuma delas."""
+        if not obj.passenger_id:
+            return ''
+        nomes = [(a.company_name if a.person_type == 'fisica' else a.name) or a.name or a.company_name or str(a)
+                 for a in obj.passenger.agencies.all()]
+        return ', '.join(filter(None, nomes))
 
     def get_agency_edit_id(self, obj):
         # Agência editável a partir desta inscrição (para abrir o cadastro numa
@@ -639,6 +671,21 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'auto': auto,
         }
 
+    def get_selected_visa_data(self, obj):
+        """O VISTO desta pessoa nesta viagem — o mesmo desenho do documento.
+
+        A escolha também acontece sozinha, desde que a viagem diga DE QUE PAÍS
+        é o visto: aí a pergunta é a mesma do passaporte ("a pessoa tem visto
+        deste país?"). O que não se faz é escolher sem o país — entre três
+        vistos de países diferentes, qualquer palpite é um palpite, e o errado
+        embarcaria alguém com o visto de outra viagem. A regra mora em
+        `trips/documentos.py::escolher_visto`, e o que chega aqui já foi
+        gravado (no `save` da inscrição, ou quando a lista ganhou o país).
+        """
+        if obj.selected_visa_id:
+            return self._doc_to_dict(obj.selected_visa)
+        return None
+
     def get_selected_passport_data(self, obj):
         """O documento desta viagem — o escolhido, ou o que o sistema sugere.
 
@@ -690,8 +737,10 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
         model  = ListEnrollment
         fields = [
             'id', 'passenger', 'agency', 'agency_name', 'agency_edit_id',
+            'passenger_agency_ids', 'passenger_agency_names',
             'responsible_user', 'responsible_user_name',
-            'is_block', 'block_agency', 'is_provisional', 'origin', 'reserva_de_agencia',
+            'is_block', 'block_agency', 'is_provisional', 'a_compartilhar', 'origin', 'reserva_de_agencia',
+            'requires_visa', 'selected_visa', 'selected_visa_data',
             'passenger_name', 'passenger_cpf', 'passenger_email', 'passenger_phone',
             'passenger_birth_date', 'passenger_nationality', 'passenger_gender',
             'passenger_passport', 'passenger_passports', 'passenger_rg', 'passenger_status',
@@ -712,7 +761,8 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'origin_airport', 'origin_airport_data',
             'ticket_status', 'connection_ticket_status',
             'selected_passport', 'selected_passport_data',
-            'voucher_entry_key', 'flight_confirmation', 'flight_confirmations', 'voucher_passengers',
+            'voucher_entry_key', 'flight_confirmation', 'flight_confirmations',
+            'insurance_attachments', 'voucher_passengers',
             'passenger_special_needs',
             'order_in_list', 'enrolled_at', 'notes',
         ]

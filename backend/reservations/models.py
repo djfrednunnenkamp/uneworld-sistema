@@ -25,7 +25,13 @@ class Reservation(models.Model):
     ]
 
     itinerary = models.ForeignKey('itineraries.Itinerary', on_delete=models.PROTECT, related_name='reservations', verbose_name='Roteiro')
-    agency    = models.ForeignKey('agencies.Agency', on_delete=models.PROTECT, related_name='reservations', verbose_name='Agência')
+    # SEM AGÊNCIA É UM CASO DE VERDADE (24/09/2026): a operadora também vende
+    # direto, e o passageiro dessa venda não pertence a agência nenhuma. O
+    # contrato já nascia assim (`Contract.agency` é nulo desde sempre) — era só
+    # a reserva que exigia uma, e quem reservava um grupo misto tinha de
+    # inventar uma agência para a pessoa que não tinha.
+    agency    = models.ForeignKey('agencies.Agency', on_delete=models.PROTECT, null=True, blank=True,
+                                  related_name='reservations', verbose_name='Agência')
     reservation_type = models.CharField('Tipo', max_length=20, choices=TYPE_CHOICES, default='sem_pagamento', db_index=True)
     status    = models.CharField('Status', max_length=12, choices=STATUS_CHOICES, default='pendente', db_index=True)
     pax       = models.PositiveIntegerField('Passageiros', default=1)

@@ -21,6 +21,7 @@ from django.utils import timezone
 
 from core.csv_import import ImportError_, fold, parse_csv_bytes  # noqa: F401 (ImportError_ é reexportado)
 from fornecedores.normalize import format_cpf, only_digits, validate_cpf
+from .cpf_unico import canonico
 
 from .models import Passenger
 
@@ -299,6 +300,29 @@ def apply_rows(raw_rows, mode, user, progress=None):
                 summary['duplicated'] += 1
                 summary['skipped'] += 1
                 continue
+
+            # LINHA REPETIDA NO MESMO ARQUIVO NÃO VIRA A SEGUNDA FICHA. Fora
+            # do modo `create`, a linha marcada como 'duplicate' caía aqui e
+            # era CRIADA — um cadastro novo com o CPF de quem acabou de entrar,
+            # que é exatamente o que o índice único do banco proíbe hoje
+            # (`passengers/cpf_unico.py`). Ela passa a ATUALIZAR quem já entrou
+            # por este mesmo CPF; sem CPF (repetida por e-mail ou nome), segue
+            # o caminho de antes.
+            cpf_canon = canonico(n['cpf']) if n['cpf'] else ''
+            if cpf_canon:
+                ja = Passenger.objects.filter(cpf=cpf_canon, is_deleted=False).first()
+                if ja is not None:
+                    for campo in EDITAVEIS:
+                        valor = n[campo]
+                        if valor in ('', None) and campo != 'is_foreign':
+                            continue
+                        setattr(ja, campo, valor)
+                    ja.save()
+                    tocados.add(ja.pk)
+                    summary['updated'] += 1
+                    if acao == 'duplicate':
+                        summary['duplicated'] += 1
+                    continue
 
             obj = Passenger(**{c: n[c] for c in EDITAVEIS})
             obj.save()

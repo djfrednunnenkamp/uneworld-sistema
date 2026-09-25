@@ -1,3 +1,6 @@
+import re
+
+from django.db.models import Q
 from rest_framework import serializers
 from agencies.models import Agency
 from config_api.models import ConfigSpecialNeed
@@ -216,6 +219,14 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
             'created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at',
         ]
         read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at']
+        # QUEM CONFERE O CPF É O `validate_cpf`, e não o validador automático.
+        # Com a `UniqueConstraint` no model, o DRF pendura um `UniqueValidator`
+        # no campo — e ele procura em TODO mundo, ignorando a condição do
+        # índice: recusava o rascunho (que a condição deixa de fora) e a ficha
+        # que se salva sozinha enquanto se digita parava de salvar. A lista
+        # vazia tira só ele; tamanho máximo e caracteres proibidos continuam,
+        # que o próprio `CharField` acrescenta.
+        extra_kwargs = {'cpf': {'validators': []}}
 
     # Identidade que "não muda": uma vez o cadastro VERIFICADO (pela equipe
     # interna), a agência não pode mais alterar estes campos.
@@ -240,6 +251,54 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
                 if blocked:
                     raise serializers.ValidationError(blocked)
         return attrs
+
+    def validate_cpf(self, value):
+        """UM CPF, UM CADASTRO — inclusive contra quem está na lixeira.
+
+        O CPF não tem `unique` no banco (dados antigos vieram com repetições e a
+        importação por planilha os traz), então quem garante é esta porta: a do
+        cadastro pela tela e pela API. E ela olha TAMBÉM os excluídos, porque a
+        exclusão aqui é reversível — criar a segunda ficha com o CPF de alguém
+        que está na lixeira é criar um cadastro que já existe, só que escondido
+        (relato do Fred, 24/09/2026). O caminho certo, que a tela oferece, é
+        REATIVAR o que está lá.
+
+        Rascunho fica de fora: ele é um cadastro pela metade, privado de quem o
+        começou, e costuma ser a própria pessoa tentando de novo.
+        """
+        digits = re.sub(r'\D', '', value or '')
+        if not digits:
+            return value
+        # O RASCUNHO NÃO É COBRADO. A ficha se salva sozinha enquanto se digita
+        # (autosave como rascunho): cobrar aqui encheria a tela de erro no meio
+        # da digitação, por um cadastro que ainda não existe. A porta é o
+        # salvamento de verdade — e é ela que recusa.
+        if (getattr(self, 'initial_data', None) or {}).get('status') == 'rascunho':
+            return value
+        # CPF QUE NÃO MUDOU NÃO É COBRADO. O banco já tem repetições vindas de
+        # antes desta regra (e das importações de planilha, que entram por
+        # fora): cobrar na edição travaria justamente as fichas que alguém
+        # abriu para ARRUMAR. O que a regra impede é criar mais uma.
+        if self.instance is not None and (self.instance.cpf or '') == (value or ''):
+            return value
+        # As duas formas de escrever o mesmo documento (ver
+        # `PassengerViewSet._passenger_by_cpf_qs`): o campo guarda o que foi
+        # digitado, e comparar só com o texto recebido deixava passar.
+        formas = {value, digits}
+        if len(digits) == 11:
+            formas.add(f'{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}')
+        qs = (Passenger.objects.filter(cpf__in=[f for f in formas if f])
+              .exclude(cpf='').exclude(status='rascunho'))
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        outro = qs.first()
+        if outro is None:
+            return value
+        if outro.is_deleted:
+            raise serializers.ValidationError(
+                'Este CPF é de um passageiro EXCLUÍDO. Reative o cadastro dele '
+                'em vez de criar outro — o mesmo CPF não pode ter dois cadastros.')
+        raise serializers.ValidationError('Este CPF já está cadastrado em outro passageiro.')
 
     def validate_email(self, value):
         # E-mail é único por passageiro. Damos uma mensagem clara em vez de deixar
