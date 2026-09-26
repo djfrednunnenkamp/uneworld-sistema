@@ -52,24 +52,6 @@ def _recorte_do_pedido(valor):
     return valor
 
 
-def _recortar_enviado(arquivo, retangulo):
-    """O arquivo enviado, já cortado — para o caso em que o corte NÃO pode ser
-    metadado (frente e verso, que viram uma imagem só)."""
-    from django.core.files.uploadedfile import SimpleUploadedFile
-
-    from core.recorte import recortar_bytes
-
-    arquivo.seek(0)
-    bruto = arquivo.read()
-    try:
-        cortado = recortar_bytes(bruto, retangulo)
-    except Exception:
-        arquivo.seek(0)
-        return arquivo            # não deu para cortar: vale a foto inteira
-    return SimpleUploadedFile(arquivo.name, cortado,
-                              getattr(arquivo, 'content_type', None) or 'image/jpeg')
-
-
 def juntar_faces(frente, verso, guardar_divisao=None):
     """Empilha as duas faces num arquivo só (ver core.images).
 
@@ -479,24 +461,39 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
                 # download, PDF) continua lidando com UM documento, que é o que
                 # um RG sempre foi.
                 #
-                # E É AQUI QUE O CORTE DO ENVIO PRECISA ENTRAR NOS PIXELS: um
+                # ╔══════════════════════════════════════════════════════════╗
+                # ║  E O ENQUADRAMENTO DELAS TAMBÉM É METADADO.              ║
+                # ╚══════════════════════════════════════════════════════════╝
+                #
+                # Até 25/09/2026 este era o único lugar do sistema em que o
+                # corte entrava nos PIXELS, e a razão estava escrita aqui: um
                 # retângulo guardado aponta para UMA imagem, e estas são duas
-                # que viram uma. Cortar cada face antes de empilhar é o único
-                # jeito de o enquadramento de cada lado sobreviver à emenda —
-                # ao preço de ser irreversível, que é a exceção desta regra
-                # (num documento de um lado só, logo abaixo, nada é cortado).
+                # que viram uma. Era verdade — e deixou de ser no dia em que o
+                # recorte passou a ter um valor POR LADO (`core/recorte.py`):
+                # a frente e o verso viram faixas da imagem empilhada, e cada
+                # faixa tem o enquadramento dela.
+                #
+                # Com isso cai a última exceção: TUDO o que se enquadra neste
+                # sistema é reversível, aqui como na edição. O que a pessoa
+                # cortou fora no envio continua no disco, e "voltar à foto
+                # inteira" volta mesmo — que é o que o Fred pediu ("como poder
+                # reverter tudo no padrão do sistema").
+                #
+                # A CONTA É DIRETA: o retângulo vem em frações da FACE, e a
+                # face vira uma faixa por escala uniforme — as frações
+                # continuam valendo. A emenda branca de 6 px entra na faixa da
+                # frente (3 px de um lado, 3 do outro), o que desloca o corte
+                # em menos de meio por cento; corrigir isso custaria carregar
+                # a altura de cada face até aqui, para ganhar três pixels.
                 recorte_verso = normalizar(_recorte_do_pedido(request.data.get('recorte_verso')))
-                if recorte:
-                    f = _recortar_enviado(f, recorte)
-                if recorte_verso:
-                    verso = _recortar_enviado(verso, recorte_verso)
-                recorte = {}
                 marca = {}
                 f = juntar_faces(f, verso, guardar_divisao=lambda y: marca.update(y=y))
                 original_name = f.name
                 # A linha onde a frente termina viaja junto: é ela que permite
-                # endireitar um lado só depois, sem quebrar o outro.
+                # endireitar um lado só depois, sem quebrar o outro — e é ela
+                # que diz onde cada faixa começa, na hora de servir.
                 attrs['divisao_y'] = marca.get('y')
+                recorte = normalizar({'frente': recorte, 'verso': recorte_verso})
             # Imagem volta convertida em WebP; PDF volta como veio. O arquivo
             # gravado é o processado — nunca os bytes originais do cliente.
             f = validate_document_file(f)

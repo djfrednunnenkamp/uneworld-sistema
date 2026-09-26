@@ -208,11 +208,15 @@ class RecorteNoEnvioTest(APITestCase):
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(PassengerDocument.objects.get(pk=r.data['id']).recorte, {})
 
-    def test_frente_e_verso_cortam_os_PIXELS_de_cada_face(self):
-        """A exceção da regra, e o motivo dela: as duas faces viram UMA imagem,
-        e um retângulo aponta para uma imagem só. Cortar cada face antes de
-        empilhar é o único jeito de o enquadramento de cada lado sobreviver à
-        emenda — ao preço de ser irreversível."""
+    def test_frente_e_verso_guardam_UM_RETANGULO_POR_LADO(self):
+        """ERA a exceção da regra, e deixou de ser (25/09/2026).
+
+        O motivo de cortar os pixels aqui era real: as duas faces viram UMA
+        imagem, e um retângulo apontava para uma imagem só. Desde que o recorte
+        passou a ter um valor POR LADO, cada face é uma faixa da imagem
+        empilhada e tem o enquadramento dela — então nada mais precisa ser
+        cortado no envio, e o que a pessoa tirou de vista continua no arquivo.
+        """
         r = self.client.post(self.url, {
             'doc_type': 'rg',
             'file': SimpleUploadedFile('f.jpg', _jpeg(400, 200), content_type='image/jpeg'),
@@ -222,10 +226,14 @@ class RecorteNoEnvioTest(APITestCase):
         }, format='multipart')
         self.assertEqual(r.status_code, 201, r.data)
         doc = PassengerDocument.objects.get(pk=r.data['id'])
-        self.assertEqual(doc.recorte, {}, 'não sobra retângulo: o corte já está na imagem')
+        self.assertEqual(doc.recorte['frente']['w'], 0.5)
+        self.assertEqual(doc.recorte['verso']['w'], 0.5)
         largura, altura = self._tamanho(doc)
-        self.assertEqual(largura, 200, 'as duas faces entraram cortadas pela metade')
+        self.assertEqual(largura, 400, 'o ARQUIVO guarda as faces inteiras — o corte é metadado')
         self.assertGreater(altura, 380, 'e empilhadas')
+        # E a prévia sai cortada, que é o que a pessoa pediu ao enquadrar.
+        previa = self.client.get(f"/api/passengers/documents/{doc.id}/preview/")
+        self.assertEqual(Image.open(io.BytesIO(b''.join(previa.streaming_content))).width, 200)
 
     def test_sem_recorte_nada_muda(self):
         r = self.client.post(self.url, {
