@@ -195,6 +195,20 @@ class Command(BaseCommand):
                 self.stdout.write('    (o planeta foi pulado a pedido)')
             return
 
+        # A BARRA DA LATERAL É PARA TRABALHO LONGO — não para a faxina da subida.
+        #
+        # Este comando roda a CADA subida do servidor (`entrypoint.sh`), e numa
+        # subida comum sobram só as etapas rápidas: pôr em português o que
+        # entrou e as três conferências. Publicando o andamento delas, todo
+        # mundo que estivesse com o sistema aberto via uma barra de progresso
+        # aparecer sozinha no canto depois de cada deploy — "Os nomes em
+        # português · 0/4" — sem ter pedido nada (Fred, 25/09/2026).
+        #
+        # Barra é para o que demora e para quem pediu. As etapas que baixam o
+        # mundo levam minutos ou horas e merecem; a faxina não. Sem nenhuma
+        # delas no plano, este comando trabalha calado.
+        self._com_barra = any(nome in self.ETAPAS_LONGAS for nome, _ in etapas)
+
         for i, (nome, fazer) in enumerate(etapas):
             self.stdout.write(self.style.MIGRATE_HEADING(f'→ {nome}'))
             self._na_barra(nome, i, len(etapas))
@@ -219,6 +233,11 @@ class Command(BaseCommand):
     #: fantasmas na tela de quem estivesse com o sistema aberto.
     JOB_ID = 'preparo-do-catalogo'
 
+    #: As etapas que levam MINUTOS OU HORAS (baixam de fora). São as únicas que
+    #: acendem a barra da lateral — ver o comentário em `handle`.
+    ETAPAS_LONGAS = ('os países', 'as cidades que faltam',
+                     'as cidades do mundo inteiro', 'os outros nomes de cada lugar')
+
     def _na_barra(self, etapa, feito, total, status='running'):
         """Põe o andamento na barra da lateral, como em qualquer importação.
 
@@ -228,6 +247,8 @@ class Command(BaseCommand):
 
         Nunca derruba nada: sem Redis (desenvolvimento) ou sem canal, isto é um
         silêncio, e o trabalho segue igual."""
+        if not getattr(self, '_com_barra', False):
+            return
         try:
             from dashboard.jobs import publicar_progresso
             rotulo = etapa[:1].upper() + etapa[1:]
