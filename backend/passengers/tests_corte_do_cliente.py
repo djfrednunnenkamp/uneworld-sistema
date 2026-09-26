@@ -74,3 +74,42 @@ class CorteDoClienteTest(TestCase):
                        format='multipart')
         self.anon.post(self.url('enviar'), {'doc_type': 'passport', 'doc_number': 'AB1'}, format='multipart')
         self.assertEqual(PassengerDocument.objects.get(passenger=self.pax).recorte, {})
+
+
+@override_settings(MEDIA_ROOT=MEDIA_TMP)
+class CantosNoEnvioTest(TestCase):
+    """OS QUATRO CANTOS TAMBÉM CHEGAM PELO ENVIO — pelas duas portas.
+
+    O endireitar nasceu na edição do documento; no ENVIO ele passa pelo mesmo
+    campo (`recorte`), e é ali que a foto torta aparece pela primeira vez.
+    """
+    CANTOS = '{"cantos": [[0.14, 0.11], [0.86, 0.21], [0.8, 0.86], [0.11, 0.75]]}'
+
+    def setUp(self):
+        User = get_user_model()
+        self.u = User.objects.create_user('zzcantos', 'zz@x.com', 'x', is_staff=True, is_superuser=True)
+        self.pax = Passenger.objects.create(first_name='ZZ', last_name='Cantos', birth_date='1990-05-04')
+        self.api = APIClient(); self.api.force_authenticate(self.u)
+
+    def test_a_agencia_envia_com_os_quatro_cantos(self):
+        r = self.api.post(f'/api/passengers/{self.pax.id}/documents/', {
+            'file': _foto(), 'doc_type': 'passport', 'doc_number': 'AB1',
+            'recorte': self.CANTOS}, format='multipart')
+        self.assertIn(r.status_code, (200, 201), r.content[:300])
+        doc = PassengerDocument.objects.get(passenger=self.pax)
+        self.assertIn('cantos', doc.recorte, 'o endireitamento do envio tem de chegar ao documento')
+        self.assertEqual(len(doc.recorte['cantos']), 4)
+
+    def test_o_cliente_envia_com_os_quatro_cantos(self):
+        import datetime
+        from django.utils import timezone
+        pedido = DocumentRequest.objects.create(
+            passenger=self.pax, doc_types=['passport'], created_by=self.u,
+            requires_birth_date=False, token='zz-cantos',
+            expires_at=timezone.now() + datetime.timedelta(days=1))
+        r = APIClient().post(f'/api/passengers/doc/{pedido.token}/enviar/', {
+            'file': _foto(), 'doc_type': 'passport', 'doc_number': 'AB2',
+            'recorte': self.CANTOS}, format='multipart')
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        doc = PassengerDocument.objects.get(passenger=self.pax)
+        self.assertIn('cantos', doc.recorte)
