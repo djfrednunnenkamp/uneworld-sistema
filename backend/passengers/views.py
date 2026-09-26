@@ -999,10 +999,15 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         # outra. Girando UM LADO só, a geometria deixa de ser a da imagem
         # inteira (a metade gira dentro dela), e não há retângulo equivalente:
         # aí o enquadramento é desfeito, com isso dito no log.
-        from core.recorte import girar_recorte
+        from core.recorte import girar_recorte, normalizar as normalizar_recorte, por_lado
         recorte_antes = doc.recorte or {}
         if lado:
-            doc.recorte = {}
+            # O LADO GIRADO PERDE O ENQUADRAMENTO — o outro fica. A metade gira
+            # dentro da imagem e é reescalada para a largura da outra: não há
+            # retângulo equivalente para ela. O outro lado não foi tocado, e
+            # desfazer o corte dele seria apagar trabalho de quem enquadrou.
+            lados = por_lado(normalizar_recorte(recorte_antes))
+            doc.recorte = ({k: v for k, v in lados.items() if k != lado} if lados else {})
         else:
             doc.recorte = girar_recorte(recorte_antes, graus=graus, espelho=espelho)
 
@@ -1087,7 +1092,8 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         if doc.recorte and not inteira and ctype and ctype.startswith('image/'):
             from django.core.files.storage import default_storage
             from core import recorte as recortes
-            cortado = recortes.recorte_em_storage(default_storage, doc.file.name, doc.recorte)
+            cortado = recortes.recorte_em_storage(default_storage, doc.file.name, doc.recorte,
+                                                   divisao=doc.divisao_y)
             if cortado:
                 nome_no_storage = cortado
                 try:
@@ -1194,7 +1200,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         from django.core.files.storage import default_storage
 
         from core.recorte import abrir_como_visto
-        corpo = abrir_como_visto(default_storage, doc.file.name, doc.recorte)
+        corpo = abrir_como_visto(default_storage, doc.file.name, doc.recorte, divisao=doc.divisao_y)
         response = FileResponse(
             corpo,
             as_attachment=True,
