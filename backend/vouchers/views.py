@@ -138,6 +138,21 @@ def _kind_pedido(request):
     return valor if valor in dict(_A.KIND_CHOICES) else _A.VOO
 
 
+def validade_do_combo(fim_da_viagem):
+    """Até quando o link do combo vale: o FIM DO DIA SEGUINTE ao fim da viagem.
+
+    Fim do dia, e não a meia-noite em ponto: quem abre o material às 23h do dia
+    11 ainda está dentro do que foi combinado. Sem data de fim, devolve None —
+    e link sem prazo é o que o Drive sempre fez.
+    """
+    if not fim_da_viagem:
+        return None
+    from datetime import datetime, time, timedelta
+    from django.utils import timezone
+    fim = datetime.combine(fim_da_viagem + timedelta(days=1), time(23, 59, 59))
+    return timezone.make_aware(fim) if timezone.is_naive(fim) else fim
+
+
 class VoucherViewSet(viewsets.ViewSet):
     """Vouchers das listas de passageiros. `pk` = id da Lista de Passageiros
     (cada lista tem exatamente um voucher).
@@ -310,9 +325,39 @@ class VoucherViewSet(viewsets.ViewSet):
             no.file.save(f.name, ContentFile(f.read()), save=True)
             criados.append(no)
 
+        """O LINK VALE ATÉ O DIA SEGUINTE AO FIM DA VIAGEM.
+
+        Pedido do Fred (25/09/2026): *"a viagem termina dia 10, o link fica
+        válido até o dia 11, e depois perde a validade"*. O material é para a
+        viagem: passaporte, visto e aéreo de quarenta pessoas num endereço que
+        qualquer um abre. Ele existir para sempre é o tipo de coisa de que
+        ninguém se lembra até vazar — e um dia de folga depois do fim cobre o
+        atraso do voo de volta e o guia que só vai conferir no dia seguinte.
+
+        Sem data de fim na lista, o link não ganha prazo (o comportamento de
+        sempre): inventar um seria desligar o material de alguém sem aviso.
+        """
         link = next((l for l in pasta.public_links.filter(revoked_at__isnull=True) if l.ativo), None)
         if link is None:
             link = DrivePublicLink.objects.create(node=pasta, created_by=request.user)
+        prazo = validade_do_combo(pl.end_date)
+        senha = (request.data.get('senha') or '').strip()
+        protegido = str(request.data.get('proteger') or '').lower() in ('1', 'true', 'sim')
+        mudou = []
+        if link.expires_at != prazo:
+            link.expires_at = prazo
+            mudou.append('expires_at')
+        # A SENHA SÓ MUDA QUANDO SE PEDE. Gerar o combo de novo (o caminho
+        # normal: alguém acrescentou um passageiro) não pode trocar a senha que
+        # já foi mandada para o guia, nem tirar a proteção sem querer.
+        if protegido and senha:
+            link.definir_senha(senha)
+            mudou.append('senha_hash')
+        elif protegido is False and 'proteger' in request.data and link.exige_senha:
+            link.definir_senha('')
+            mudou.append('senha_hash')
+        if mudou:
+            link.save(update_fields=mudou)
         from drive.views import _url_publica
         log_event('create', model_name='VoucherList', model_label='Voucher',
                   object_id=pl.id, object_repr=pl.name, user=request.user,
@@ -320,6 +365,8 @@ class VoucherViewSet(viewsets.ViewSet):
         return Response({
             'folder_id': pasta.id,
             'url': _url_publica(request, link),
+            'vale_ate': link.expires_at,
+            'protegido': link.exige_senha,
             'itens': [{'id': n.id, 'name': n.name, 'size': n.file_size} for n in criados],
         })
 

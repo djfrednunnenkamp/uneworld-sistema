@@ -461,6 +461,8 @@ REST_FRAMEWORK = {
         'webhook': '60/min',
         # Porta pública do cliente (envio de documento). Ver DocumentRequest:
         # o limite que protege de verdade é o de erros POR PEDIDO (5 queimam).
+        # Tentar a senha de um link público. Ver `LinkPublicoSenhaRateThrottle`.
+        'link_publico_senha': '10/min',
         'doc_request': '20/min',
         'doc_request_submit': '10/hour',
         'doc_request_foto': '40/hour',

@@ -13,12 +13,14 @@ from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import viewsets, status
-from rest_framework.decorators import action, api_view, authentication_classes, permission_classes
+from rest_framework.decorators import (action, api_view, authentication_classes,
+                                       permission_classes, throttle_classes)
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
 from core.file_cleanup import delete_fieldfile
+from core.throttling import LinkPublicoSenhaRateThrottle
 from core.pagination import StandardResultsPagination
 from itineraries import blank_office, onlyoffice
 from users_api.permissions import RequirePermission, has_any_perm
@@ -119,6 +121,62 @@ def _link_publico_ativo(token, pasta=False):
     if node.kind != 'file' or not node.file:
         return None
     return link
+
+
+#: O cookie que diz "esta pessoa já provou a senha DESTE link". Um por link:
+#: provar a senha de um não pode abrir o outro.
+def _nome_do_cookie(token):
+    return f'up_{token[:10]}'
+
+
+#: Quanto tempo a prova vale. Doze horas cobre o dia de trabalho de quem
+#: recebeu o material e evita que um computador emprestado siga aberto amanhã.
+HORAS_DA_PROVA = 12
+
+
+def _assinador():
+    from django.core.signing import TimestampSigner
+    return TimestampSigner(salt='drive.link.publico')
+
+
+def liberou(request, link):
+    """A pessoa já provou a senha deste link?
+
+    Sem senha cadastrada, sim — o link é o que sempre foi. Com senha, só o
+    cookie ASSINADO por nós vale: ele carrega o token, então um cookie forjado
+    (ou copiado de outro link) não abre nada.
+    """
+    if not link.exige_senha:
+        return True
+    from django.core.signing import BadSignature, SignatureExpired
+    bruto = request.COOKIES.get(_nome_do_cookie(link.token)) or ''
+    if not bruto:
+        return False
+    try:
+        valor = _assinador().unsign(bruto, max_age=HORAS_DA_PROVA * 3600)
+    except (BadSignature, SignatureExpired):
+        return False
+    return valor == link.token
+
+
+def _marcar_a_prova(resposta, link):
+    """Grava a prova da senha no navegador de quem acertou."""
+    from django.conf import settings
+    resposta.set_cookie(
+        _nome_do_cookie(link.token), _assinador().sign(link.token),
+        max_age=HORAS_DA_PROVA * 3600, httponly=True, samesite='Lax',
+        secure=not settings.DEBUG, path='/api/drive/p/')
+    return resposta
+
+
+def _pede_senha():
+    """A resposta de quem ainda não provou a senha.
+
+    401 e não 404: aqui o endereço EXISTE e a página precisa saber que o
+    caminho é digitar a senha. O que não se diz é nada sobre o conteúdo — nem
+    o nome da pasta, nem quantos arquivos há dentro.
+    """
+    return Response({'precisa_senha': True}, status=401)
 
 
 def _itens_da_pasta_publica(node):
@@ -1191,6 +1249,8 @@ def drive_public_file(request, token):
     link = _link_publico_ativo(token, pasta=True)
     if link is None:
         raise Http404
+    if not liberou(request, link):
+        return _pede_senha()
     node = link.node
     if node.kind == 'folder':
         # Link de pasta serve UM filho por vez, pelo id que a própria página
@@ -1257,6 +1317,12 @@ def drive_public_info(request, token):
     link = _link_publico_ativo(token, pasta=True)
     if link is None:
         raise Http404
+    # A INFO É A ÚNICA QUE RESPONDE ALGO SEM A SENHA — e o que ela responde é
+    # só "precisa de senha". É o que permite à página desenhar o formulário em
+    # vez de um erro; o nome da pasta e a relação de arquivos ficam do outro
+    # lado da porta.
+    if not liberou(request, link):
+        return _pede_senha()
     node = link.node
     if node.kind == 'folder':
         # PASTA: a página mostra a relação de arquivos, cada um com o seu
@@ -1290,6 +1356,35 @@ def drive_public_info(request, token):
     })
 
 
+@api_view(['POST'])
+@authentication_classes([])          # é público: não há sessão do outro lado
+@permission_classes([AllowAny])
+@throttle_classes([LinkPublicoSenhaRateThrottle])
+def drive_public_entrar(request, token):
+    """A porta da senha: acertou, o navegador leva a prova e o resto abre.
+
+    A prova é um COOKIE ASSINADO por nós, preso a este token e válido por doze
+    horas. Cookie e não "manda a senha em cada pedido" porque os arquivos são
+    baixados por links e pelo zip — em `<a href>` não há como acrescentar
+    cabeçalho, e pôr a senha na URL a deixaria no histórico do navegador, no
+    log do servidor e no aplicativo para onde o endereço for encaminhado.
+
+    Errar responde a MESMA coisa de link sem senha nenhuma (401 pedindo senha):
+    quem está adivinhando não descobre daqui se errou a senha ou se o link não
+    existe mais.
+    """
+    link = _link_publico_ativo(token, pasta=True)
+    if link is None:
+        raise Http404
+    if not link.exige_senha:
+        # Link sem senha não tem porta: responder "entrou" aqui daria a
+        # impressão de proteção onde não há.
+        return Response({'ok': True})
+    if not link.confere_senha(request.data.get('senha')):
+        return _pede_senha()
+    return _marcar_a_prova(Response({'ok': True}), link)
+
+
 @api_view(['GET'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -1306,6 +1401,8 @@ def drive_public_zip(request, token):
     link = _link_publico_ativo(token, pasta=True)
     if link is None or link.node.kind != 'folder':
         raise Http404
+    if not liberou(request, link):
+        return _pede_senha()
     itens = _itens_da_pasta_publica(link.node)
     if not itens:
         raise Http404
@@ -1342,6 +1439,8 @@ def drive_public_thumb(request, token):
     link = _link_publico_ativo(token)
     if link is None or not link.node.thumb:
         raise Http404
+    if not liberou(request, link):
+        return _pede_senha()
     try:
         fh = link.node.thumb.open('rb')
     except Exception:

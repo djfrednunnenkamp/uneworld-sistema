@@ -219,6 +219,19 @@ class DrivePublicLink(models.Model):
     # ao dono perceber que um link vazou mais do que devia.
     opens          = models.PositiveIntegerField('Aberturas', default=0)
     last_opened_at = models.DateTimeField('Última abertura', null=True, blank=True)
+    # SENHA OPCIONAL — guardada como HASH, nunca em claro.
+    #
+    # O link sozinho é "quem tem o endereço, abre", e isso basta para uma foto
+    # que já ia por WhatsApp. Não basta para a pasta da viagem, que leva o
+    # passaporte de quarenta pessoas: um endereço encaminhado por engano abre
+    # tudo. Com senha, o endereço deixa de ser suficiente.
+    #
+    # É HASH pelo motivo de sempre: a senha que a agência escolhe costuma ser
+    # a mesma de outras coisas, e um vazamento do banco não pode entregá-la.
+    # Guardá-la em claro também permitiria mostrá-la depois na tela — e essa
+    # conveniência é exatamente o que não se quer.
+    senha_hash = models.CharField('Senha (hash)', max_length=256, blank=True,
+                                  default='', db_default='')
 
     class Meta:
         ordering = ['-created_at']
@@ -227,6 +240,25 @@ class DrivePublicLink(models.Model):
 
     def __str__(self):
         return f'link de {self.node_id}'
+
+    @property
+    def exige_senha(self):
+        return bool(self.senha_hash)
+
+    def definir_senha(self, texto):
+        """Guarda a senha (ou tira a proteção, com vazio/None)."""
+        from django.contrib.auth.hashers import make_password
+        texto = (texto or '').strip()
+        self.senha_hash = make_password(texto) if texto else ''
+
+    def confere_senha(self, texto):
+        """A senha digitada abre este link?
+
+        Sem senha cadastrada, qualquer chamada aqui é NÃO: quem não exige senha
+        não valida senha nenhuma — e responder "sim" abriria uma porta onde não
+        havia porta."""
+        from django.contrib.auth.hashers import check_password
+        return bool(self.senha_hash) and check_password((texto or '').strip(), self.senha_hash)
 
     @property
     def expirado(self):
