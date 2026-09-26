@@ -49,6 +49,11 @@ novo, com a mesma emenda branca do envio.
 
 A forma antiga — um retângulo solto — continua valendo e é o que um documento
 de um lado só usa.
+
+E O RECORTE DE UM LADO TEM DUAS FORMAS: a MOLDURA (`{x, y, w, h}`, o retângulo
+de sempre) e os CANTOS (`{'cantos': [[x,y] × 4]}`), que endireitam a foto torta
+— ver `core/perspectiva.py`. As duas são frações da imagem e as duas são
+metadado: o arquivo continua inteiro no disco em qualquer uma delas.
 """
 from __future__ import annotations
 
@@ -84,6 +89,31 @@ def _limitar(v, minimo=0.0, maximo=1.0):
 LADOS = ('frente', 'verso')
 
 
+def _normalizar_cantos(dado) -> dict:
+    """Os quatro pontos limpos, ou `{}` — a mesma desconfiança do retângulo.
+
+    Ponto fora da imagem é ACEITO depois de aparado para a borda: quem marca o
+    canto de um documento que sai da foto arrasta para fora de propósito, e
+    recusar o recorte inteiro por isso seria perder o trabalho da pessoa.
+    """
+    pontos = dado.get('cantos') if isinstance(dado, dict) else None
+    if not isinstance(pontos, (list, tuple)) or len(pontos) != 4:
+        return {}
+    limpos = []
+    for p in pontos:
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            return {}
+        try:
+            x, y = float(p[0]), float(p[1])
+        except (TypeError, ValueError):
+            return {}
+        if x != x or y != y:      # NaN
+            return {}
+        limpos.append([round(_limitar(x), CASAS), round(_limitar(y), CASAS)])
+    from core.perspectiva import e_inteiro as cantos_inteiros
+    return {} if cantos_inteiros(limpos) else {'cantos': limpos}
+
+
 def normalizar(dado) -> dict:
     """O recorte limpo — um retângulo, ou um por lado — ou `{}` quando não há.
 
@@ -91,10 +121,14 @@ def normalizar(dado) -> dict:
     mesma limpeza da forma antiga, e lado que ficou inteiro simplesmente sai
     (guardar "a imagem toda" é guardar nada).
     """
+    if isinstance(dado, dict) and 'cantos' in dado:
+        return _normalizar_cantos(dado)
     if isinstance(dado, dict) and any(lado in dado for lado in LADOS):
         saida = {}
         for lado in LADOS:
-            r = _normalizar_retangulo(dado.get(lado))
+            bruto = dado.get(lado)
+            r = (_normalizar_cantos(bruto) if isinstance(bruto, dict) and 'cantos' in bruto
+                 else _normalizar_retangulo(bruto))
             if r:
                 saida[lado] = r
         return saida
@@ -141,6 +175,9 @@ def e_inteiro(r) -> bool:
     lados = por_lado(r)
     if lados is not None:
         return all(e_inteiro(lados.get(lado)) for lado in LADOS)
+    if 'cantos' in r:
+        from core.perspectiva import e_inteiro as cantos_inteiros
+        return cantos_inteiros(r.get('cantos'))
     return (r.get('x', 0) <= 0.001 and r.get('y', 0) <= 0.001
             and r.get('w', 1) >= 0.999 and r.get('h', 1) >= 0.999)
 
@@ -154,11 +191,11 @@ def marca(r) -> str:
     """
     if e_inteiro(r):
         return ''
+    def _so_o_que_conta(um):
+        return {'cantos': um['cantos']} if 'cantos' in um else {k: um[k] for k in ('x', 'y', 'w', 'h')}
     lados = por_lado(r)
-    if lados is not None:
-        alvo = {lado: {k: ret[k] for k in ('x', 'y', 'w', 'h')} for lado, ret in lados.items()}
-    else:
-        alvo = {k: r[k] for k in ('x', 'y', 'w', 'h')}
+    alvo = ({lado: _so_o_que_conta(ret) for lado, ret in lados.items()} if lados is not None
+            else _so_o_que_conta(r))
     texto = json.dumps(alvo, sort_keys=True)
     return hashlib.sha256(texto.encode('utf-8')).hexdigest()[:10]
 
@@ -179,7 +216,7 @@ def girar_recorte(r, *, graus: int = 0, espelho: str = '') -> dict:
     # empilhamento (as faces deixam de estar uma sobre a outra), e não há
     # retângulo equivalente do outro lado dessa conta. Melhor a foto inteira
     # que um corte apontando para o lugar errado.
-    if por_lado(r) is not None:
+    if por_lado(r) is not None or 'cantos' in r:
         return {}
     x, y, w, h = r['x'], r['y'], r['w'], r['h']
 
@@ -213,6 +250,10 @@ EMENDA = 6
 
 
 def _cortar_pil(img, r):
+    """O que a moldura ou os cantos daquele lado fazem com a imagem."""
+    if isinstance(r, dict) and 'cantos' in r:
+        from core.perspectiva import endireitar
+        return endireitar(img, r['cantos'])
     r = _normalizar_retangulo(r)
     return img.crop(em_pixels(r, img.width, img.height)) if r else img
 
@@ -275,7 +316,7 @@ def recortar_bytes(bruto: bytes, r, divisao=None) -> bytes:
             return bruto
         img = cortada
     else:
-        img = img.crop(em_pixels(r, img.width, img.height))
+        img = _cortar_pil(img, r)
 
     saida = io.BytesIO()
     if formato == 'PNG':
