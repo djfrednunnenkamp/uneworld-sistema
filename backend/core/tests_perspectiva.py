@@ -127,3 +127,37 @@ class CantosNoRecorteTest(SimpleTestCase):
         reta = Image.open(io.BytesIO(saida)); reta.load()
         self.assertLess(reta.width, 400, 'o que sai é o documento, não a foto inteira')
         self.assertGreater(reta.getpixel((3, 3))[0], 150, 'o canto tem de ser documento, não mesa')
+
+
+class VoltarAtrasTest(SimpleTestCase):
+    """DESFAZER TEM DE DEVOLVER O ARQUIVO COMO ELE ERA — byte a byte.
+
+    É a promessa que sustenta a ideia toda: os quatro cantos (como o corte) são
+    METADADO, e a foto original nunca sai do disco. Se um dia alguém "otimizar"
+    isso gravando a imagem endireitada por cima, este teste cai — e é para cair.
+    """
+
+    def test_apagar_os_cantos_devolve_a_foto_original(self):
+        from core.recorte import normalizar, recortar_bytes
+        foto = Image.new('RGB', (300, 200), (30, 30, 30))
+        from PIL import ImageDraw
+        ImageDraw.Draw(foto).polygon([(40, 30), (260, 60), (240, 170), (30, 140)], fill=(240, 240, 230))
+        buf = io.BytesIO(); foto.save(buf, format='PNG')
+        original = buf.getvalue()
+
+        cantos = normalizar({'cantos': [[0.13, 0.15], [0.86, 0.3], [0.8, 0.85], [0.1, 0.7]]})
+        endireitada = recortar_bytes(original, cantos)
+        self.assertNotEqual(endireitada, original, 'com os cantos, sai a imagem corrigida')
+
+        # E sem eles — que é o que "desfazer" grava — volta o arquivo de sempre.
+        self.assertEqual(recortar_bytes(original, {}), original)
+        self.assertEqual(recortar_bytes(original, normalizar(None)), original)
+
+    def test_desfazer_um_lado_so_mantem_o_outro(self):
+        """Endireitei a frente e o verso, me arrependi da frente: o verso fica."""
+        from core.recorte import normalizar, por_lado
+        dois = normalizar({'frente': {'cantos': [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]},
+                           'verso': {'x': 0, 'y': 0, 'w': 0.6, 'h': 1}})
+        sem_a_frente = normalizar({'frente': {}, 'verso': por_lado(dois)['verso']})
+        self.assertNotIn('frente', sem_a_frente)
+        self.assertEqual(sem_a_frente['verso']['w'], 0.6)
