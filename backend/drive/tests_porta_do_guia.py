@@ -217,11 +217,32 @@ class PortaDoGuiaTest(TestCase):
         """Descobrir que o guia não tem CPF na ficha no dia da viagem, com ele
         parado no aeroporto, é tarde demais."""
         from drive.identificacao import quem_pode_abrir
-        self.assertEqual(quem_pode_abrir(self.lista), [{'nome': 'MARINA ALVES', 'abre': True, 'falta': []}])
+        self.assertEqual(quem_pode_abrir(self.lista),
+                         [{'nome': 'MARINA ALVES', 'abre': True, 'falta': [],
+                           'email': '', 'celular': ''}])
         self.guia.birth_date = None
         self.guia.save()
         self.assertEqual(quem_pode_abrir(self.lista),
-                         [{'nome': 'MARINA ALVES', 'abre': False, 'falta': ['data de nascimento']}])
+                         [{'nome': 'MARINA ALVES', 'abre': False, 'falta': ['data de nascimento'],
+                           'email': '', 'celular': ''}])
+
+    def test_quem_abre_traz_por_onde_falar_com_o_guia(self):
+        """A tela que gera o combo é a mesma que o manda: com o contato aqui,
+        "mandar para o guia" é um clique em vez de copiar da ficha à mão — que
+        é onde se erra uma letra e o material não chega."""
+        from drive.identificacao import quem_pode_abrir
+        self.guia.email = 'marina@exemplo.com.br'
+        self.guia.mobile = '(48) 99999-1234'
+        self.guia.save()
+        guia = quem_pode_abrir(self.lista)[0]
+        self.assertEqual(guia['email'], 'marina@exemplo.com.br')
+        self.assertEqual(guia['celular'], '(48) 99999-1234')
+
+    def test_guia_sem_contato_nao_inventa_nada(self):
+        from drive.identificacao import quem_pode_abrir
+        guia = quem_pode_abrir(self.lista)[0]
+        self.assertEqual(guia['email'], '')
+        self.assertEqual(guia['celular'], '', 'campo em branco é branco, e a tela decide o que fazer')
 
     def test_lista_sem_guia_nenhum_nao_abre_para_ninguem(self):
         """Fecha por falta, e não por sobra: sem guia definido, ninguém entra

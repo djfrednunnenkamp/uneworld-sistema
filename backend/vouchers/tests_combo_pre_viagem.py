@@ -87,13 +87,15 @@ class ComboPreViagemTest(TestCase):
         link = DrivePublicLink.objects.get(node_id=d['folder_id'], revoked_at__isnull=True)
         self.assertEqual(link.lista_do_guia_id, self.pl.id)
         self.assertTrue(link.exige_identificacao)
-        self.assertEqual(d['quem_abre'], [{'nome': 'MARINA ALVES', 'abre': True, 'falta': []}])
+        self.assertEqual(d['quem_abre'], [{'nome': 'MARINA ALVES', 'abre': True, 'falta': [],
+                                           'email': '', 'celular': ''}])
 
     def test_guia_sem_CPF_no_cadastro_aparece_no_aviso(self):
         self.guia.cpf = ''
         self.guia.save()
         d = self._gerar().json()
-        self.assertEqual(d['quem_abre'], [{'nome': 'MARINA ALVES', 'abre': False, 'falta': ['CPF']}])
+        self.assertEqual(d['quem_abre'], [{'nome': 'MARINA ALVES', 'abre': False, 'falta': ['CPF'],
+                                           'email': '', 'celular': ''}])
 
     def test_gerar_de_novo_substitui_e_mantem_o_endereco(self):
         """O guia não precisa de três versões do mesmo combo — e o link que já

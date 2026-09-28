@@ -47,12 +47,17 @@ def _data(valor):
 
 
 def quem_pode_abrir(lista):
-    """Os guias da lista e se cada um CONSEGUE passar pela porta.
+    """Os guias da lista, se cada um CONSEGUE passar pela porta, e por onde falar com ele.
 
     Quem não tem CPF ou data de nascimento no cadastro não tem como se
     identificar — e é melhor dizer isso na hora de gerar o combo do que
     descobrir pelo guia batendo na porta fechada no aeroporto. Por isso esta
     função devolve também o que falta em cada um.
+
+    O e-mail e o celular vêm junto porque a tela que gera o combo é a mesma
+    que o manda: com eles, "mandar para o guia" é um clique em vez de ir
+    procurar o endereço na ficha e copiar à mão — que é onde se erra uma letra
+    e o material não chega. Só a operadora vê esta resposta.
     """
     from trips.guias import guias_da_lista
     saida = []
@@ -62,7 +67,15 @@ def quem_pode_abrir(lista):
             falta.append('CPF')
         if not p.birth_date:
             falta.append('data de nascimento')
-        saida.append({'nome': p.full_name, 'abre': not falta, 'falta': falta})
+        saida.append({
+            'nome': p.full_name,
+            'abre': not falta,
+            'falta': falta,
+            'email': (p.email or '').strip(),
+            # Celular primeiro: é por onde ele atende (a mesma régua da capa
+            # do voucher).
+            'celular': (p.mobile or p.phone1 or '').strip(),
+        })
     return saida
 
 
