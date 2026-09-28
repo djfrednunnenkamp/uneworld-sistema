@@ -60,6 +60,24 @@ def _ex_convite():
     return caixa
 
 
+def _ex_link_do_material():
+    """O e-mail do combo pré-viagem: o que viaja é o ENDEREÇO da pasta.
+
+    O `aviso` é a linha que prepara quem recebe para a PORTA do outro lado —
+    sem ela a pessoa clica esperando os arquivos, encontra um formulário e
+    conclui que o link veio quebrado.
+    """
+    with _capturar(users_email) as caixa:
+        users_email.send_public_link(
+            'guia@exemplo.com.br', 'Combo pré-viagem — Alpes Europeus',
+            'https://intranet.uneworld.com.br/p/exemplo-do-token',
+            'Segue o material da viagem. Qualquer coisa me chame.',
+            'Maria Souza', 4,
+            'Para abrir, confirme seu CPF e sua data de nascimento '
+            '(os mesmos do seu cadastro na viagem).')
+    return caixa
+
+
 def _ex_senha():
     with _capturar(users_email) as caixa:
         users_email.send_reset_password('ana@exemplo.com.br', 'Ana',
@@ -183,6 +201,19 @@ EMAILS = [
                    'redefinição pela ficha do usuário.',
         'quem_recebe': 'O dono da conta',
         'exemplo': _ex_senha,
+    },
+    {
+        'chave': 'link-do-material',
+        'nome': 'Link de arquivos (combo pré-viagem)',
+        'funcao': 'users_api.email_service.send_public_link',
+        'descricao': 'Manda o ENDEREÇO de uma pasta guardada no sistema, nunca os arquivos: anexo '
+                     'de dez megabytes é recusado por metade dos provedores e não se desliga '
+                     'depois de mandado. Avisa também que haverá porta do outro lado — o material '
+                     'do guia pede CPF e data de nascimento, e a senha, quando existe, NÃO vai '
+                     'neste e-mail.',
+        'disparo': 'Botão "Enviar link por e-mail" do combo pré-viagem (voucher da lista).',
+        'quem_recebe': 'O guia da viagem, e quem mais for escrito no campo de e-mails',
+        'exemplo': _ex_link_do_material,
     },
     {
         'chave': 'resumo-do-dia',
