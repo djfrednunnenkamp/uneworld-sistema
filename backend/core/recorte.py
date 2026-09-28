@@ -182,6 +182,28 @@ def e_inteiro(r) -> bool:
             and r.get('w', 1) >= 0.999 and r.get('h', 1) >= 0.999)
 
 
+def selo_da_previa(nome_do_arquivo: str, r) -> str:
+    """A marca que vai na URL da prévia — do ARQUIVO e do enquadramento.
+
+    O endereço da prévia é FIXO (`/api/.../preview/`), e a resposta fica uma
+    hora no navegador. Então tudo o que pode mudar a imagem precisa mudar o
+    endereço, senão a tela mostra o que já foi trocado.
+
+    Duas coisas mudam a imagem:
+      · o ENQUADRAMENTO (o retângulo guardado) — era o único que contava aqui;
+      · o ARQUIVO, que troca de nome quando alguém GIRA o documento. Girar
+        grava um arquivo novo justamente para não deixar cache servindo a
+        versão torta — e a marca não olhava para ele. Um documento sem corte,
+        girado, mantinha o mesmo endereço: a foto deitada ficava na tela até o
+        prazo vencer.
+
+    Por isso a marca sai dos DOIS. Ela é curta porque só precisa MUDAR quando
+    algo muda — não precisa dizer o que é.
+    """
+    assinatura = f'{nome_do_arquivo or ""}|{marca(r)}'
+    return hashlib.sha256(assinatura.encode('utf-8')).hexdigest()[:12]
+
+
 def marca(r) -> str:
     """Uma marca curta e estável do retângulo, para entrar na URL da prévia.
 

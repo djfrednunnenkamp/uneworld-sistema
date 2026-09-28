@@ -55,7 +55,12 @@ class PreviaDePdfTest(APITestCase):
     def test_documento_em_pdf_tem_endereco_de_previa(self):
         doc = self._doc('rg.pdf', PDF, 'application/pdf')
         url = PassengerDocumentSerializer(doc).data['preview_url']
-        self.assertEqual(url, f'/api/passengers/documents/{doc.id}/preview/')
+        self.assertTrue(url.startswith(f'/api/passengers/documents/{doc.id}/preview/'), url)
+        # A MARCA vai sempre junto: o endereço é fixo e a resposta fica uma
+        # hora no navegador, então tudo o que muda a imagem (o arquivo, o
+        # enquadramento) precisa mudar o endereço. Ver
+        # `tests_trocar_a_foto_troca_o_endereco.py`.
+        self.assertIn('?r=', url)
 
     def test_foto_continua_com_previa(self):
         doc = self._doc('rg.jpg', _jpeg(), 'image/jpeg')
