@@ -16,9 +16,12 @@ Precisa ficar DEPOIS de SessionMiddleware na lista MIDDLEWARE (a fase de
 resposta roda em ordem inversa, então este marca a sessão antes de o
 SessionMiddleware decidir salvar).
 """
+import logging
 import time
 
 from django.middleware.gzip import GZipMiddleware
+
+logger = logging.getLogger(__name__)
 
 
 class TextOnlyGZipMiddleware(GZipMiddleware):
@@ -200,3 +203,84 @@ class TetoDoCorpoNasPortasPublicasMiddleware:
                 from django.http import JsonResponse
                 return JsonResponse({'detail': mensagem}, status=413)
         return self.get_response(request)
+
+
+# ── O BANCO ATRÁS DO CÓDIGO (só em desenvolvimento) ─────────────────────────
+_SINAIS_DE_ESQUEMA = (
+    'no such column', 'no such table',                 # SQLite
+    'does not exist', 'undefinedcolumn', 'undefinedtable',  # PostgreSQL
+)
+
+
+def _migracoes_que_faltam():
+    """As migrações que o código tem e o banco não.
+
+    `migration_plan` devolve pares `(migração, indo_para_trás)` — a MIGRAÇÃO em
+    si, não um nó que a embrulha. A primeira versão disto escreveu
+    `passo.migration`, o `AttributeError` caiu no `except` abaixo e a função
+    respondia "não falta nada" para qualquer banco. Passou nos testes porque
+    eles substituíam justamente esta função; quem pegou foi rodá-la contra o
+    banco de verdade, atrasado, que existia ali do lado.
+    """
+    from django.db import connections, DEFAULT_DB_ALIAS
+    from django.db.migrations.executor import MigrationExecutor
+    try:
+        executor = MigrationExecutor(connections[DEFAULT_DB_ALIAS])
+        alvos = executor.loader.graph.leaf_nodes()
+        return [migracao for migracao, _ in executor.migration_plan(alvos)]
+    except Exception as erro:                                  # noqa: BLE001
+        # Descobrir o motivo não pode virar um SEGUNDO erro por cima do
+        # primeiro — mas também não pode ser silencioso, que foi como o defeito
+        # acima sobreviveu.
+        logger.warning('não consegui conferir as migrações pendentes: %s', erro)
+        return []
+
+
+class BancoAtrasDoCodigoMiddleware:
+    """Traduz "no such column: …" para "rode o migrate" — em desenvolvimento.
+
+    O servidor de desenvolvimento recarrega o CÓDIGO sozinho quando um arquivo
+    muda, mas nunca o BANCO. Quem faz `git pull` (ou tem alguém mexendo nos
+    arquivos) com o servidor de pé fica com um processo que conhece a coluna
+    nova e um banco que não — e o `start.sh`, que aplica as migrações
+    pendentes, já rodou faz horas.
+
+    O aviso existe: o Django o imprime ao recarregar ("You have 7 unapplied
+    migration(s)"). Ele só aparece no lugar errado — no terminal, e não na
+    tela onde o botão acabou de falhar, que devolve uma pilha de execução de
+    trinta linhas dentro de um aviso vermelho. Foi assim que o combo
+    pré-viagem parou em 28/09/2026: `no such column:
+    drive_drivepubliclink.senha_hash`.
+
+    SÓ AFIRMA O QUE PODE PROVAR. A tradução acontece apenas quando há mesmo
+    migração pendente; um defeito de esquema de verdade (nome de coluna errado
+    no código, por exemplo) continua subindo com o erro original, que é o que
+    permite consertá-lo. E nada disso vale em produção, onde o `entrypoint.sh`
+    aplica as migrações antes de servir a primeira requisição.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+
+    def process_exception(self, request, exception):
+        from django.conf import settings
+        from django.db import OperationalError, ProgrammingError
+        if not settings.DEBUG or not isinstance(exception, (OperationalError, ProgrammingError)):
+            return None
+        if not any(s in str(exception).lower() for s in _SINAIS_DE_ESQUEMA):
+            return None
+        faltam = _migracoes_que_faltam()
+        if not faltam:
+            return None
+        apps = sorted({m.app_label for m in faltam})
+        recado = (
+            f'O banco está atrás do código: {len(faltam)} migração(ões) pendente(s) '
+            f'em {", ".join(apps)}. Rode `python manage.py migrate` — o servidor de '
+            'desenvolvimento recarrega o código sozinho, mas não o banco.'
+        )
+        logger.error('%s (erro original: %s)', recado, exception)
+        from django.http import JsonResponse
+        return JsonResponse({'error': recado}, status=500)

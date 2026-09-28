@@ -55,6 +55,16 @@ class TwoFactorManageRateThrottle(_IPScopedThrottle):
     scope = 'twofa_manage'
 
 
+class LinkPublicoSenhaRateThrottle(_IPScopedThrottle):
+    """TENTAR A SENHA de um link público.
+
+    A senha de um link é curta e a porta é aberta ao mundo: sem limite, ela cai
+    por força bruta numa tarde. Dez por minuto por IP deixa quem digitou errado
+    tentar de novo e torna a varredura inviável (o link ainda pode ser
+    desligado a qualquer momento, que é a outra metade da defesa)."""
+    scope = 'link_publico_senha'
+
+
 class PasswordResetRateThrottle(_IPScopedThrottle):
     """PEDIR um link e TROCAR a senha — as ações caras, 5 por hora por IP."""
     scope = 'password_reset'

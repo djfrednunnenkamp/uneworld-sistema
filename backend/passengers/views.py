@@ -1067,11 +1067,24 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             raise Http404
         # Content-Type derivado dos bytes reais (A-10), nunca do mime_type do
         # cliente. Tipo desconhecido → força download (não renderiza inline).
-        from audit.tracking import log_event
-        log_event('download', model_name='PassengerDocument', model_label='Documento',
-                  object_id=doc.id, object_repr=str(doc),
-                  changes={'Visualização': {'antes': '—', 'depois': 'documento aberto/preview'}})
         ctype = _sniff_safe_content_type(file_path)
+
+        # MINIATURA NÃO É "ABRIR O DOCUMENTO", e por isso não entra no
+        # histórico. O registro ficava AQUI, antes de tudo — e uma grade com
+        # trinta documentos escrevia trinta linhas dizendo "documento aberto",
+        # sem ninguém ter aberto nada. Eram 3.459 linhas assim só no banco de
+        # desenvolvimento: ruído que esconde a visita de verdade, e uma escrita
+        # no banco no caminho de CADA imagem da tela (Fred, 28/09/2026: "está
+        # muito devagar para buscar as imagens, os documentos, tudo").
+        #
+        # O registro passou a acontecer depois, no caminho de quem pede o
+        # arquivo INTEIRO — que é o que "abrir o documento" quer dizer.
+        e_miniatura = bool(request.GET.get('w')) and bool(ctype) and ctype.startswith('image/')
+        if not e_miniatura:
+            from audit.tracking import log_event
+            log_event('download', model_name='PassengerDocument', model_label='Documento',
+                      object_id=doc.id, object_repr=str(doc),
+                      changes={'Visualização': {'antes': '—', 'depois': 'documento aberto/preview'}})
 
         # O RECORTE ENTRA AQUI, e não no arquivo (Fred, 24/09/2026: "cortar não
         # pode ser destrutivo"). O documento guarda um retângulo; quem expõe
@@ -1111,7 +1124,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         # Só imagem. PDF continua inteiro — quem desenha a primeira página dele
         # é o pdf.js, no navegador.
         largura = request.GET.get('w')
-        if largura and ctype and ctype.startswith('image/'):
+        if e_miniatura:
             from django.core.files.storage import default_storage
             from core import thumbs
             menor = thumbs.miniatura_em_storage(default_storage, nome_no_storage,
@@ -1135,6 +1148,14 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
             response = FileResponse(corpo)
             response['Content-Type'] = ctype
             response['Content-Disposition'] = 'inline'
+            # O ARQUIVO CHEIO TAMBÉM PODE FICAR NO NAVEGADOR. Só a miniatura
+            # tinha prazo; a foto grande voltava do servidor a cada vez que
+            # alguém abria o mesmo documento, e ela tem até 4000 px de lado.
+            # `private`: no navegador de quem tem acesso, nunca num cache
+            # compartilhado no caminho. O endereço carrega a marca do recorte
+            # (`?r=`), então cortar a foto muda o endereço e o prazo não segura
+            # o enquadramento velho.
+            response['Cache-Control'] = 'private, max-age=3600'
         response['X-Content-Type-Options'] = 'nosniff'
         return response
 
