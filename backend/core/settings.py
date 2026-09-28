@@ -138,6 +138,10 @@ MIDDLEWARE = [
     'audit.middleware.AuditMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Por último (é o mais perto da view, e o primeiro a ver a exceção): em
+    # DESENVOLVIMENTO, traduz "no such column: …" para "rode o migrate" quando
+    # — e só quando — há migração pendente. Em produção não faz nada.
+    'core.middleware.BancoAtrasDoCodigoMiddleware',
 ]
 
 ROOT_URLCONF = 'core.urls'
