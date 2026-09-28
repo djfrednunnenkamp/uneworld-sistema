@@ -258,7 +258,7 @@ def send_invite(email: str, first_name: str, invite_url: str, invited_by: str) -
 
 
 def send_public_link(email: str, titulo: str, url: str, mensagem: str = '',
-                     de_quem: str = '', quantos: int = 0) -> bool:
+                     de_quem: str = '', quantos: int = 0, aviso: str = '') -> bool:
     """MANDA UM ENDEREÇO, NÃO OS ARQUIVOS.
 
     É o que o combo pré-viagem usa: os PDFs da viagem ficam guardados no
@@ -268,10 +268,16 @@ def send_public_link(email: str, titulo: str, url: str, mensagem: str = '',
 
     O texto de quem envia entra ESCAPADO: ele é digitado numa caixa e vai para
     dentro de um HTML.
+
+    `aviso` é a linha que prepara quem recebe para uma PORTA do outro lado (o
+    material do guia pede CPF e data de nascimento). Sem ela, a pessoa clica
+    esperando os arquivos, cai num formulário que não esperava e conclui que o
+    link está com defeito — e liga para perguntar.
     """
     titulo = html.escape(titulo or 'Arquivos da viagem')
     de_quem = html.escape(de_quem or '')
     corpo_livre = html.escape(mensagem or '').replace('\n', '<br>')
+    aviso = html.escape(aviso or '')
     quantos_txt = (f'{quantos} arquivo' + ('s' if quantos != 1 else '')) if quantos else 'Os arquivos'
     body = f"""
       <tr>
@@ -291,6 +297,7 @@ def send_public_link(email: str, titulo: str, url: str, mensagem: str = '',
               </td>
             </tr>
           </table>
+          {f'<p style="margin:0 0 16px;font-size:13px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;line-height:1.6">{aviso}</p>' if aviso else ''}
           <p style="margin:0;font-size:12px;color:#94a3b8;word-break:break-all;text-align:center">{url}</p>
         </td>
       </tr>"""

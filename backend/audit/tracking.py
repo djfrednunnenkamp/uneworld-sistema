@@ -195,6 +195,11 @@ TRACKED_MODELS = {
     'GatewayFee':               'Taxa de cartão',
     'ReservationSettings':      'Config. de reservas',
     'DocumentTemplateConfig':   'Modelo de documento',
+    # O texto que o guia leva impresso para acionar o seguro. Ficou de fora
+    # quando foi criado, junto com o combo pré-viagem: é um texto só para a
+    # operadora inteira, e mudá-lo muda a folha de TODA viagem nova — o tipo
+    # de mudança que alguém precisa conseguir rastrear depois.
+    'InsuranceSteps':           'Acionamento do seguro',
     'PaymentSettings':          'Arredondamento padrão dos pagamentos',
     # ── Faltavam: linhas do negócio que ninguém via mudar ──────────────────
     'ContactDepartment':        'Departamento (contatos)',
