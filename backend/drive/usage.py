@@ -3,7 +3,15 @@
 Soma o tamanho dos ARQUIVOS que o usuário é dono (não as pastas, não a lixeira)
 e classifica por tipo (PDF, Word, Planilha, Apresentação, Imagem, Vídeo, Outros)
 para a visão bonita do consumo. O limite fica em UserPermissions.storage_limit_bytes
-(null = ilimitado)."""
+(null = ilimitado).
+
+O ESPAÇO DA EMPRESA NÃO ENTRA NA CONTA DE NINGUÉM. Pedido do Fred (28/09/2026),
+sobre o combo pré-viagem: *"não são meus documentos e não precisa ficar ocupando
+a minha memória"*. Quem sobe um documento comum continua registrado como dono
+(é ele que responde pelo arquivo e gera o link), mas o arquivo é da casa — e
+fazer a cota pessoal encolher por causa dele castiga justamente quem organiza o
+material de todo mundo. O teto pessoal é sobre o Drive PESSOAL.
+"""
 import os
 
 # key → (rótulo, ícone/emoji, extensões, prefixos de mime)
@@ -55,7 +63,7 @@ def storage_usage(user):
     from users_api.permissions import get_user_permissions
 
     files = DriveNode.objects.filter(
-        owner=user, kind='file', is_deleted=False,
+        owner=user, kind='file', is_deleted=False, scope='pessoal',
     ).values_list('name', 'mime_type', 'file_size')
 
     buckets = {}
@@ -89,7 +97,11 @@ def storage_usage(user):
 
 def would_exceed(user, extra_bytes):
     """True se adicionar `extra_bytes` ultrapassaria o limite do usuário.
-    Sem limite (None) nunca estoura."""
+    Sem limite (None) nunca estoura.
+
+    Vale para o Drive PESSOAL: o que vai para o espaço da empresa não passa por
+    aqui (ver o cabeçalho deste arquivo).
+    """
     from users_api.permissions import get_user_permissions
     limit = get_user_permissions(user).storage_limit_bytes
     if not limit:

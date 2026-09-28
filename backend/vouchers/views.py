@@ -7,7 +7,9 @@ from rest_framework.response import Response
 
 from users_api.permissions import RequirePermission, agency_scope_ids, has_any_perm
 from trips.models import PassengerList, ListEnrollment
-from .models import VoucherList, VoucherTemplate, VoucherFlightConfirmation, VoucherDownload, DEFAULT_VOUCHER_BLOCKS
+from .models import (VoucherList, VoucherTemplate, VoucherFlightConfirmation, VoucherDownload,
+                     ComboPreViagem, DEFAULT_VOUCHER_BLOCKS)
+from .combo import _pecas_recebidas, estado_do_combo, link_do_combo, pasta_do_combo
 from . import build
 from core.diasDoRoteiro import duracao_em_texto
 
@@ -274,20 +276,27 @@ class VoucherViewSet(viewsets.ViewSet):
     #
     # O PORTEIRO É O VOUCHER (`voucher_combo`), e não as permissões do Drive:
     # quem monta o combo trabalha com vouchers e pode nem usar "Meus
-    # Documentos" — mas os arquivos ficam no Drive DELE, e é ele quem responde
-    # pelo link.
-    @action(detail=True, methods=['post'], url_path='combo')
+    # Documentos" — mas é ele quem responde pelo link.
+    #
+    # ELE NÃO MORA EM "MEUS DOCUMENTOS", e sim no espaço DA EMPRESA. Pedido do
+    # Fred (28/09/2026): *"não são meus documentos e não precisa ficar ocupando
+    # a minha memória, esses documentos são da empresa"*. É o material de uma
+    # viagem da casa — quem montou hoje pode estar de férias quando o guia
+    # ligar. No espaço comum ele continua tendo dono (quem gerou responde pelo
+    # link), aparece para quem tem `documentos_empresa_view` e **não consome a
+    # cota pessoal de ninguém** (ver `drive/usage.py`).
+    @action(detail=True, methods=['get', 'post'], url_path='combo')
     def combo(self, request, pk=None):
-        """Recebe os PDFs do combo, guarda numa pasta do Drive e devolve o link.
+        """GET conta o que já existe; POST monta (ou refaz) o combo.
 
-        Gerar de novo SUBSTITUI a pasta anterior (mesmo nome, mesma viagem): o
-        guia não precisa de três versões do mesmo combo, e o link antigo
-        continua valendo, agora apontando para os arquivos novos.
+        Gerar de novo SUBSTITUI a pasta anterior (mesma viagem): o guia não
+        precisa de três versões do mesmo combo, e o ENDEREÇO NÃO MUDA — ele
+        passa a apontar para os arquivos novos. Trocar o token deixaria morto o
+        link que já foi mandado, que é o pior desfecho possível: o guia com um
+        endereço que não abre e ninguém para avisar.
         """
         from django.core.files.base import ContentFile
         from drive.models import DriveNode, DrivePublicLink
-        from drive.identificacao import quem_pode_abrir
-        from drive.usage import would_exceed
         from audit.tracking import log_event
 
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
@@ -297,6 +306,9 @@ class VoucherViewSet(viewsets.ViewSet):
             # O combo é o material da OPERADORA (documentos de todo o grupo).
             return Response({'error': 'Combo indisponível.'}, status=status.HTTP_404_NOT_FOUND)
 
+        if request.method == 'GET':
+            return Response(estado_do_combo(pl, request))
+
         arquivos = request.FILES.getlist('file')
         if not arquivos:
             return Response({'error': 'Nenhum arquivo recebido.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -304,15 +316,13 @@ class VoucherViewSet(viewsets.ViewSet):
             # O combo é feito de PDF. Aceitar outra coisa aqui abriria um upload
             # sem as regras do Drive por uma porta que não é a dele.
             return Response({'error': 'O combo só aceita PDF.'}, status=status.HTTP_400_BAD_REQUEST)
-        total = sum(f.size for f in arquivos)
-        if would_exceed(request.user, total):
-            return Response({'error': 'Sem espaço no seu Drive para guardar o combo.'},
-                            status=status.HTTP_400_BAD_REQUEST)
+        # SEM TETO PESSOAL AQUI, de propósito: o combo vai para o espaço da
+        # empresa, que não consome a cota de ninguém (ver `drive/usage.py`).
+        # Cobrar o teto pessoal de quem monta material da casa bloquearia
+        # justamente quem organiza a viagem de todo mundo — e por um espaço
+        # que o arquivo nem vai ocupar.
 
-        nome_da_pasta = f'Combo pré-viagem — {pl.name}'[:255]
-        pasta = (DriveNode.objects.filter(owner=request.user, kind='folder', parent__isnull=True,
-                                          name=nome_da_pasta, is_deleted=False).first()
-                 or DriveNode.objects.create(owner=request.user, kind='folder', name=nome_da_pasta))
+        pasta = pasta_do_combo(pl, criar_para=request.user)
         # Substitui o combo anterior: os arquivos velhos vão para a lixeira (de
         # onde dá para restaurar por 30 dias), e não somem do banco.
         pasta.children.filter(kind='file', is_deleted=False).update(is_deleted=True,
@@ -321,7 +331,7 @@ class VoucherViewSet(viewsets.ViewSet):
         criados = []
         for f in arquivos:
             no = DriveNode.objects.create(owner=request.user, parent=pasta, kind='file',
-                                          name=f.name, original_name=f.name,
+                                          scope=pasta.scope, name=f.name, original_name=f.name,
                                           file_size=f.size, mime_type='application/pdf')
             no.file.save(f.name, ContentFile(f.read()), save=True)
             criados.append(no)
@@ -338,7 +348,7 @@ class VoucherViewSet(viewsets.ViewSet):
         Sem data de fim na lista, o link não ganha prazo (o comportamento de
         sempre): inventar um seria desligar o material de alguém sem aviso.
         """
-        link = next((l for l in pasta.public_links.filter(revoked_at__isnull=True) if l.ativo), None)
+        link = link_do_combo(pasta)
         if link is None:
             link = DrivePublicLink.objects.create(node=pasta, created_by=request.user)
         prazo = validade_do_combo(pl.end_date)
@@ -368,27 +378,28 @@ class VoucherViewSet(viewsets.ViewSet):
         # já foi mandada para o guia, nem tirar a proteção sem querer.
         if protegido and senha:
             link.definir_senha(senha)
-            mudou.append('senha_hash')
+            mudou.extend(DrivePublicLink.CAMPOS_DA_SENHA)
         elif protegido is False and 'proteger' in request.data and link.exige_senha:
             link.definir_senha('')
-            mudou.append('senha_hash')
+            mudou.extend(DrivePublicLink.CAMPOS_DA_SENHA)
         if mudou:
             link.save(update_fields=mudou)
-        from drive.views import _url_publica
         log_event('create', model_name='VoucherList', model_label='Voucher',
                   object_id=pl.id, object_repr=pl.name, user=request.user,
                   changes={'Combo pré-viagem': f'{len(criados)} arquivo(s)'})
-        return Response({
-            'folder_id': pasta.id,
-            'url': _url_publica(request, link),
-            'vale_ate': link.expires_at,
-            'protegido': link.exige_senha,
-            # QUEM VAI CONSEGUIR ABRIR, pelo nome — e o que falta no cadastro
-            # de quem não vai. Descobrir que o guia não tem CPF na ficha no dia
-            # da viagem, com ele parado no aeroporto, é tarde demais.
-            'quem_abre': quem_pode_abrir(pl),
-            'itens': [{'id': n.id, 'name': n.name, 'size': n.file_size} for n in criados],
-        })
+        # A MEMÓRIA DO QUE FOI MONTADO — é ela que faz o próximo clique mostrar
+        # o combo em vez de refazê-lo. A impressão digital vem do navegador (é
+        # lá que os PDFs são feitos); aqui ela é só guardada.
+        ComboPreViagem.objects.update_or_create(
+            passenger_list=pl,
+            defaults={
+                'folder': pasta,
+                'impressao': (request.data.get('impressao') or '')[:64],
+                'pecas': _pecas_recebidas(request.data.get('pecas')),
+                'gerado_por': request.user,
+            },
+        )
+        return Response(estado_do_combo(pl, request))
 
     @action(detail=True, methods=['post'], url_path='combo/enviar')
     def combo_enviar(self, request, pk=None):
@@ -398,16 +409,17 @@ class VoucherViewSet(viewsets.ViewSet):
         import re as _re
         from django.core.exceptions import ValidationError
         from django.core.validators import validate_email
-        from drive.models import DriveNode
+        # (a pasta e o link vêm de `vouchers/combo.py`)
         from drive.views import _url_publica, _itens_da_pasta_publica
         from users_api.email_service import send_public_link
 
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
-        pasta = DriveNode.objects.filter(owner=request.user, kind='folder', is_deleted=False,
-                                         name=f'Combo pré-viagem — {pl.name}'[:255]).first()
-        link = pasta and next((l for l in pasta.public_links.filter(revoked_at__isnull=True) if l.ativo), None)
+        # A pasta é a MESMA de quem quer que tenha gerado o combo (ela é da
+        # empresa): quem manda o e-mail hoje pode não ser quem montou ontem.
+        pasta = pasta_do_combo(pl)
+        link = link_do_combo(pasta)
         if not link:
             return Response({'error': 'Gere o combo antes de enviar.'}, status=status.HTTP_400_BAD_REQUEST)
 

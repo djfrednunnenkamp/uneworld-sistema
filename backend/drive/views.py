@@ -159,7 +159,18 @@ def liberou(request, link):
     ASSINADO por nós vale: ele carrega o token E o que foi exigido, então um
     cookie forjado, copiado de outro link ou anterior ao aperto da porta não
     abre nada.
+
+    QUEM ESTÁ LOGADO E JÁ PODE VER O ARQUIVO PASSA DIRETO. A porta existe para
+    quem recebeu o endereço por fora — pedir o CPF do guia a quem acabou de
+    montar o combo, dentro do sistema, é pedir o documento de outra pessoa para
+    abrir o próprio arquivo: ninguém consegue, e o "Baixar tudo" simplesmente
+    não funcionava. O teste de quem pode ver é o mesmo do Drive (`can_access`),
+    então isso não abre nada que a pessoa já não pudesse abrir por lá.
     """
+    usuario = getattr(request, 'user', None)
+    if usuario is not None and getattr(usuario, 'is_authenticated', False) \
+            and link.node.can_access(usuario):
+        return True
     exigidas = _exigencias(link)
     if not exigidas:
         return True
