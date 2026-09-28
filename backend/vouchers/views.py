@@ -286,6 +286,7 @@ class VoucherViewSet(viewsets.ViewSet):
         """
         from django.core.files.base import ContentFile
         from drive.models import DriveNode, DrivePublicLink
+        from drive.identificacao import quem_pode_abrir
         from drive.usage import would_exceed
         from audit.tracking import log_event
 
@@ -347,6 +348,21 @@ class VoucherViewSet(viewsets.ViewSet):
         if link.expires_at != prazo:
             link.expires_at = prazo
             mudou.append('expires_at')
+        """A PORTA PEDE QUEM VOCÊ É — sempre, mesmo sem senha.
+
+        Pedido do Fred (26/09/2026): *"mesmo se eu não exigir senha, é
+        obrigatório a pessoa preencher o CPF e a data de nascimento dela, e
+        isso tem que bater com o cadastro dela"*. O material do guia leva
+        passaporte, visto e aéreo de quarenta pessoas; a senha é opcional e
+        viaja na mesma conversa que o link. Amarrar o link à LISTA faz a porta
+        conferir contra o cadastro do guia dela — e amarrar à lista, e não a
+        uma cópia dos CPFs, faz trocar o guia da viagem trocar quem abre.
+
+        Não é caixinha para marcar: é como o combo funciona.
+        """
+        if link.lista_do_guia_id != pl.id:
+            link.lista_do_guia = pl
+            mudou.append('lista_do_guia')
         # A SENHA SÓ MUDA QUANDO SE PEDE. Gerar o combo de novo (o caminho
         # normal: alguém acrescentou um passageiro) não pode trocar a senha que
         # já foi mandada para o guia, nem tirar a proteção sem querer.
@@ -367,6 +383,10 @@ class VoucherViewSet(viewsets.ViewSet):
             'url': _url_publica(request, link),
             'vale_ate': link.expires_at,
             'protegido': link.exige_senha,
+            # QUEM VAI CONSEGUIR ABRIR, pelo nome — e o que falta no cadastro
+            # de quem não vai. Descobrir que o guia não tem CPF na ficha no dia
+            # da viagem, com ele parado no aeroporto, é tarde demais.
+            'quem_abre': quem_pode_abrir(pl),
             'itens': [{'id': n.id, 'name': n.name, 'size': n.file_size} for n in criados],
         })
 
@@ -409,8 +429,19 @@ class VoucherViewSet(viewsets.ViewSet):
         assinatura = (request.user.get_full_name() or request.user.username or '').strip()
         mensagem = str(request.data.get('mensagem') or '')[:2000]
         quantos = len(_itens_da_pasta_publica(pasta))
+        # PREPARA QUEM RECEBE PARA A PORTA. Sem esta linha, o guia clica
+        # esperando os arquivos, encontra um formulário e conclui que o link
+        # veio quebrado — e liga para perguntar.
+        avisos = []
+        if link.exige_identificacao:
+            avisos.append('Para abrir, confirme seu CPF e sua data de nascimento '
+                          '(os mesmos do seu cadastro na viagem).')
+        if link.exige_senha:
+            avisos.append('O material também pede a senha que foi combinada — ela não vai neste e-mail.')
+        aviso = ' '.join(avisos)
         enviados = [e for e in emails
-                    if send_public_link(e, f'Combo pré-viagem — {pl.name}', url, mensagem, assinatura, quantos)]
+                    if send_public_link(e, f'Combo pré-viagem — {pl.name}', url, mensagem,
+                                        assinatura, quantos, aviso)]
         return Response({'ok': bool(enviados), 'enviados': enviados, 'invalidos': invalidos,
                          'falharam': [e for e in emails if e not in enviados], 'url': url})
 

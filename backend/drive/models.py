@@ -233,6 +233,23 @@ class DrivePublicLink(models.Model):
     senha_hash = models.CharField('Senha (hash)', max_length=256, blank=True,
                                   default='', db_default='')
 
+    # QUEM É VOCÊ? — o material do guia pede o CPF e a data de nascimento.
+    #
+    # Preenchido, este link é o de uma lista de viagem e só abre para quem se
+    # identificar como GUIA dela (ver `drive/identificacao.py`). É o material
+    # mais pesado que sai do sistema — passaporte e aéreo de quarenta pessoas
+    # — e a senha, sozinha, viaja na mesma conversa em que o link viaja.
+    #
+    # Guarda-se a LISTA, e não uma cópia dos CPFs: a conferência é contra o
+    # cadastro vivo, então trocar o guia da viagem troca quem abre. Uma cópia
+    # congelada deixaria o guia novo do lado de fora.
+    #
+    # `SET_NULL`: se a lista for apagada, o link não some junto — ele perde a
+    # porta e vira um link comum, que o dono revoga quando quiser.
+    lista_do_guia = models.ForeignKey('trips.PassengerList', null=True, blank=True,
+                                      on_delete=models.SET_NULL, related_name='+',
+                                      verbose_name='Só os guias desta lista abrem')
+
     class Meta:
         ordering = ['-created_at']
         verbose_name = 'Link público de documento'
@@ -244,6 +261,11 @@ class DrivePublicLink(models.Model):
     @property
     def exige_senha(self):
         return bool(self.senha_hash)
+
+    @property
+    def exige_identificacao(self):
+        """Este link pede CPF e data de nascimento do guia?"""
+        return self.lista_do_guia_id is not None
 
     def definir_senha(self, texto):
         """Guarda a senha (ou tira a proteção, com vazio/None)."""

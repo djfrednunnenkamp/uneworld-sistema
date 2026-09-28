@@ -139,14 +139,29 @@ def _assinador():
     return TimestampSigner(salt='drive.link.publico')
 
 
-def liberou(request, link):
-    """A pessoa já provou a senha deste link?
+def _exigencias(link):
+    """O que ESTE link pede na porta, como uma marca curta: 's' de senha, 'i'
+    de identificação do guia, '' quando não pede nada.
 
-    Sem senha cadastrada, sim — o link é o que sempre foi. Com senha, só o
-    cookie ASSINADO por nós vale: ele carrega o token, então um cookie forjado
-    (ou copiado de outro link) não abre nada.
+    A marca entra na prova (o cookie). Assim, quando a porta MUDA — o material
+    do guia passou a pedir CPF, ou alguém pôs senha depois — a prova de ontem
+    deixa de valer sozinha, em vez de continuar abrindo uma porta que hoje é
+    outra. Sem isso, apertar a segurança de um link não teria efeito sobre
+    quem já estava do lado de dentro.
     """
-    if not link.exige_senha:
+    return ('i' if link.exige_identificacao else '') + ('s' if link.exige_senha else '')
+
+
+def liberou(request, link):
+    """A pessoa já passou pela porta deste link?
+
+    Sem porta, sim — o link é o que sempre foi. Com porta, só o cookie
+    ASSINADO por nós vale: ele carrega o token E o que foi exigido, então um
+    cookie forjado, copiado de outro link ou anterior ao aperto da porta não
+    abre nada.
+    """
+    exigidas = _exigencias(link)
+    if not exigidas:
         return True
     from django.core.signing import BadSignature, SignatureExpired
     bruto = request.COOKIES.get(_nome_do_cookie(link.token)) or ''
@@ -156,27 +171,36 @@ def liberou(request, link):
         valor = _assinador().unsign(bruto, max_age=HORAS_DA_PROVA * 3600)
     except (BadSignature, SignatureExpired):
         return False
-    return valor == link.token
+    return valor == f'{link.token}|{exigidas}'
 
 
 def _marcar_a_prova(resposta, link):
-    """Grava a prova da senha no navegador de quem acertou."""
+    """Grava a prova no navegador de quem passou pela porta."""
     from django.conf import settings
     resposta.set_cookie(
-        _nome_do_cookie(link.token), _assinador().sign(link.token),
+        _nome_do_cookie(link.token), _assinador().sign(f'{link.token}|{_exigencias(link)}'),
         max_age=HORAS_DA_PROVA * 3600, httponly=True, samesite='Lax',
         secure=not settings.DEBUG, path='/api/drive/p/')
     return resposta
 
 
-def _pede_senha():
-    """A resposta de quem ainda não provou a senha.
+def _pede_a_porta(link, errou=False):
+    """A resposta de quem ainda não passou pela porta.
 
-    401 e não 404: aqui o endereço EXISTE e a página precisa saber que o
-    caminho é digitar a senha. O que não se diz é nada sobre o conteúdo — nem
-    o nome da pasta, nem quantos arquivos há dentro.
+    401 e não 404: aqui o endereço EXISTE e a página precisa saber o que
+    desenhar — o campo de senha, os campos de CPF e nascimento, ou os dois. O
+    que não se diz é nada sobre o conteúdo: nem o nome da pasta, nem quantos
+    arquivos há dentro, nem de que viagem é.
+
+    `errou` diz apenas que a tentativa que acabou de chegar não passou — nunca
+    QUAL campo não bateu. "O CPF existe, erre só a data" é meio caminho
+    andado para quem está adivinhando.
     """
-    return Response({'precisa_senha': True}, status=401)
+    return Response({
+        'precisa_senha': link.exige_senha,
+        'precisa_identificacao': link.exige_identificacao,
+        'errou': errou,
+    }, status=401)
 
 
 def _itens_da_pasta_publica(node):
@@ -1250,7 +1274,7 @@ def drive_public_file(request, token):
     if link is None:
         raise Http404
     if not liberou(request, link):
-        return _pede_senha()
+        return _pede_a_porta(link)
     node = link.node
     if node.kind == 'folder':
         # Link de pasta serve UM filho por vez, pelo id que a própria página
@@ -1322,7 +1346,7 @@ def drive_public_info(request, token):
     # vez de um erro; o nome da pasta e a relação de arquivos ficam do outro
     # lado da porta.
     if not liberou(request, link):
-        return _pede_senha()
+        return _pede_a_porta(link)
     node = link.node
     if node.kind == 'folder':
         # PASTA: a página mostra a relação de arquivos, cada um com o seu
@@ -1361,28 +1385,49 @@ def drive_public_info(request, token):
 @permission_classes([AllowAny])
 @throttle_classes([LinkPublicoSenhaRateThrottle])
 def drive_public_entrar(request, token):
-    """A porta da senha: acertou, o navegador leva a prova e o resto abre.
+    """A porta: passou, o navegador leva a prova e o resto abre.
 
-    A prova é um COOKIE ASSINADO por nós, preso a este token e válido por doze
-    horas. Cookie e não "manda a senha em cada pedido" porque os arquivos são
-    baixados por links e pelo zip — em `<a href>` não há como acrescentar
-    cabeçalho, e pôr a senha na URL a deixaria no histórico do navegador, no
-    log do servidor e no aplicativo para onde o endereço for encaminhado.
+    Ela pede o que o link exigir — a senha, a identificação do guia (CPF e
+    data de nascimento conferidos contra o cadastro dele) ou as duas coisas —
+    e TUDO na mesma tentativa. Conferir em duas etapas diria a quem está
+    adivinhando qual metade já acertou.
 
-    Errar responde a MESMA coisa de link sem senha nenhuma (401 pedindo senha):
-    quem está adivinhando não descobre daqui se errou a senha ou se o link não
-    existe mais.
+    A prova é um COOKIE ASSINADO por nós, preso a este token e ao que foi
+    exigido, válido por doze horas. Cookie e não "manda a senha em cada
+    pedido" porque os arquivos são baixados por links e pelo zip — em
+    `<a href>` não há como acrescentar cabeçalho, e pôr a senha na URL a
+    deixaria no histórico do navegador, no log do servidor e no aplicativo
+    para onde o endereço for encaminhado.
+
+    Errar responde a mesma coisa para qualquer campo errado: quem está
+    adivinhando não descobre daqui o que acertou.
     """
     link = _link_publico_ativo(token, pasta=True)
     if link is None:
         raise Http404
-    if not link.exige_senha:
-        # Link sem senha não tem porta: responder "entrou" aqui daria a
-        # impressão de proteção onde não há.
+    if not _exigencias(link):
+        # Link sem porta: responder "entrou" aqui daria a impressão de
+        # proteção onde não há.
         return Response({'ok': True})
-    if not link.confere_senha(request.data.get('senha')):
-        return _pede_senha()
-    return _marcar_a_prova(Response({'ok': True}), link)
+
+    if link.exige_senha and not link.confere_senha(request.data.get('senha')):
+        return _pede_a_porta(link, errou=True)
+
+    guia = None
+    if link.exige_identificacao:
+        from drive.identificacao import confere
+        guia = confere(link.lista_do_guia,
+                       request.data.get('cpf'), request.data.get('nascimento'))
+        if guia is None:
+            return _pede_a_porta(link, errou=True)
+        """QUEM ABRIU FICA REGISTRADO. O link conta aberturas, mas um número
+           não diz quem entrou — e num material com o passaporte de quarenta
+           pessoas, é o nome que importa quando alguém precisar perguntar."""
+        from audit.tracking import log_event
+        log_event('view', model_name='DrivePublicLink', model_label='Link público de documento',
+                  object_id=link.id, object_repr=link.node.name, user=link.created_by,
+                  changes={'Material do guia aberto por': guia.full_name})
+    return _marcar_a_prova(Response({'ok': True, 'guia': guia.full_name if guia else ''}), link)
 
 
 @api_view(['GET'])
@@ -1402,7 +1447,7 @@ def drive_public_zip(request, token):
     if link is None or link.node.kind != 'folder':
         raise Http404
     if not liberou(request, link):
-        return _pede_senha()
+        return _pede_a_porta(link)
     itens = _itens_da_pasta_publica(link.node)
     if not itens:
         raise Http404
@@ -1440,7 +1485,7 @@ def drive_public_thumb(request, token):
     if link is None or not link.node.thumb:
         raise Http404
     if not liberou(request, link):
-        return _pede_senha()
+        return _pede_a_porta(link)
     try:
         fh = link.node.thumb.open('rb')
     except Exception:

@@ -49,7 +49,8 @@ class LinkComSenhaTest(TestCase):
     def test_sem_senha_a_pagina_nao_conta_NADA_do_conteudo(self):
         r = self.fora.get(self.url('info/'))
         self.assertEqual(r.status_code, 401)
-        self.assertEqual(r.data, {'precisa_senha': True})
+        self.assertEqual(r.data['precisa_senha'], True)
+        self.assertEqual(r.data['precisa_identificacao'], False)
         corpo = str(r.content)
         self.assertNotIn('Combo da viagem', corpo, 'nem o nome da pasta vaza')
         self.assertNotIn('passaportes', corpo, 'nem a relação de arquivos')
@@ -77,12 +78,17 @@ class LinkComSenhaTest(TestCase):
         link.definir_senha('abc'); link.save()
         self.assertEqual(APIClient().get(f'/api/drive/p/{link.token}/thumb/').status_code, 401)
 
-    def test_senha_errada_nao_abre_e_responde_o_MESMO_que_sem_senha(self):
-        """Quem está adivinhando não descobre daqui se errou a senha ou se o
-        link nem existe mais."""
+    def test_senha_errada_nao_abre_e_nao_conta_mais_do_que_precisa(self):
+        """A resposta de quem errou diz só "não passou" — nunca o que faltou.
+
+        Ela carrega o que a página precisa para se desenhar (quais campos a
+        porta pede) e o aviso de que a tentativa não passou, que quem tentou
+        já sabe. O que ela não diz é QUAL campo não bateu: "a senha está
+        certa, erre só o resto" é meio caminho andado para quem adivinha.
+        """
         r = self.fora.post(self.url('entrar/'), {'senha': 'chute'}, format='json')
         self.assertEqual(r.status_code, 401)
-        self.assertEqual(r.data, {'precisa_senha': True})
+        self.assertEqual(r.data, {'precisa_senha': True, 'precisa_identificacao': False, 'errou': True})
         self.assertEqual(self.fora.get(self.url('info/')).status_code, 401)
 
     def test_a_senha_NAO_aparece_em_lugar_nenhum_da_resposta(self):
