@@ -554,6 +554,22 @@ class UserPermissions(models.Model):
     settings_cost_categories_delete      = models.BooleanField(default=False)
     settings_cost_categories_bulk_import = models.BooleanField(default=False)
     settings_cost_categories_export      = models.BooleanField(default=False)
+
+    # Categorias de treinamento (Treinamentos › cadastro escolhe numa lista).
+    # `db_default` porque coluna NOT NULL nova sem padrão NO BANCO derruba o
+    # INSERT de um servidor que ainda roda o código antigo (regra da casa).
+    settings_training_categories_view        = models.BooleanField(default=False, db_default=False)
+    settings_training_categories_edit        = models.BooleanField(default=False, db_default=False)
+    settings_training_categories_delete      = models.BooleanField(default=False, db_default=False)
+    settings_training_categories_bulk_import = models.BooleanField(default=False, db_default=False)
+    settings_training_categories_export      = models.BooleanField(default=False, db_default=False)
+
+    # Palestrantes (Treinamentos › cadastro escolhe numa lista e pode criar ali).
+    settings_speakers_view        = models.BooleanField(default=False, db_default=False)
+    settings_speakers_edit        = models.BooleanField(default=False, db_default=False)
+    settings_speakers_delete      = models.BooleanField(default=False, db_default=False)
+    settings_speakers_bulk_import = models.BooleanField(default=False, db_default=False)
+    settings_speakers_export      = models.BooleanField(default=False, db_default=False)
     settings_flight_segments_view        = models.BooleanField(default=False)
     settings_flight_segments_edit        = models.BooleanField(default=False)
     settings_flight_segments_delete      = models.BooleanField(default=False)

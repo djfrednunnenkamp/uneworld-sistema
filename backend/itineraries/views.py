@@ -1051,15 +1051,33 @@ def compute_site_order(pool=None):
 
 
 class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
-    queryset         = Itinerary.objects.select_related(
-        'category', 'continent', 'maritime_company', 'pricing',
-    ).prefetch_related(
+    #: A CADEIA DO LUGAR, inteira. Toda cidade que o roteiro mostra é escrita
+    #: como "Cidade · Estado · País · Continente" (`CityMiniSerializer`), e toda
+    #: imagem deriva o continente dela da cidade quando não tem um próprio. Sem
+    #: a cadeia completa no prefetch, cada uma dessas leituras vira uma ida ao
+    #: banco: ABRIR UM ROTEIRO custava 119 consultas, das quais 85 eram
+    #: continente, país, estado e cidade repetidos (medido em 28/09/2026, no
+    #: banco do Fred). Em SQLite isso é lento; em Postgres, onde cada consulta
+    #: é uma ida à rede, é o que fazia a ficha demorar a abrir.
+    _LUGAR = '__city__state__country__continent'
+    #: A imagem também guarda o ROTEIRO a que pertence, e o serializer dela o
+    #: lê — sem isto, cada foto de ponto do mapa recarregava o roteiro inteiro.
+    _PREFETCH_DA_FICHA = (
         'accommodation_lines__accommodation_type',
         'cities__state__country__continent', 'countries__continent', 'airports', 'inclusions',
         'special_dates', 'continents',
         'days__city', 'days__images', 'images', 'shared_agencies', 'map_points__photos',
         'promotions__images', 'promotions__hides_images',
+        'days' + _LUGAR,
+        'images' + _LUGAR, 'images__country__continent', 'images__itinerary',
+        'days__images' + _LUGAR, 'days__images__country__continent', 'days__images__itinerary',
+        'map_points__photos' + _LUGAR, 'map_points__photos__country__continent',
+        'map_points__photos__itinerary',
+        'promotions__images' + _LUGAR, 'promotions__images__country__continent',
     )
+    queryset         = Itinerary.objects.select_related(
+        'category', 'continent', 'maritime_company', 'pricing',
+    ).prefetch_related(*_PREFETCH_DA_FICHA)
     pagination_class = StandardResultsPagination
     # SeletorSearchFilter: o mesmo filtro de sempre, aceitando `?q=` além de
     # `?search=` — é assim que o seletor de roteiro busca no SERVIDOR.

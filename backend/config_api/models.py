@@ -1378,6 +1378,50 @@ class ConfigCostCategory(models.Model):
 
 
 
+class ConfigTrainingCategory(models.Model):
+    """Categoria do treinamento (Treinamentos › cadastro). Cadastrada nas
+    Configurações e escolhida num campo de seleção, como toda lista da casa.
+
+    Pedido do Fred (29/09/2026): *"essa categoria tem que ser gerada lá nas
+    configurações do sistema, e daí aqui vai ser um dropdown no padrão do
+    sistema, que daí eu escolho"*. Era um campo de texto livre — e campo de
+    texto livre vira o que todo campo de texto livre vira: "Vendas", "vendas",
+    "Venda " e "Vendas (2024)" convivendo na mesma lista, sem que a tela do
+    site consiga agrupar nada.
+    """
+    name = models.CharField('Nome', max_length=80, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Categoria de treinamento'
+        verbose_name_plural = 'Categorias de treinamento'
+
+    def __str__(self):
+        return self.name
+
+
+class ConfigSpeaker(models.Model):
+    """Palestrante do treinamento. Mesma história da categoria: era texto livre
+    no cadastro, e a mesma pessoa aparecia como "João Silva", "joão silva" e
+    "Joao Silva" — três palestrantes para quem lê a tela do site.
+
+    Pedido do Fred (29/09/2026): *"o cadastro de palestrantes tem que ser um
+    cadastro também que vem lá nas listas de configurações, só que eu tenho que
+    poder adicionar ele por aqui"*. Daí a lista ser editável TAMBÉM de dentro do
+    formulário do treinamento (é ali, ao procurar e não achar, que se descobre
+    que a pessoa ainda não está cadastrada).
+    """
+    name = models.CharField('Nome', max_length=150, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Palestrante'
+        verbose_name_plural = 'Palestrantes'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigFlightSegment(models.Model):
     """Trecho/tipo de voo do custo aéreo (aba Valores › Aéreo): ex. Voo total,
     Voo do guia, Ida, Volta. Cadastrado nas Configurações."""

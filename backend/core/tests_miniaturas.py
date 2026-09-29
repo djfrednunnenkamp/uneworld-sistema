@@ -9,6 +9,7 @@ amplia imagem pequena). A outra metade é SEGURANÇA, e é a que não pode falha
 este endpoint lê um arquivo a partir de um caminho que veio do cliente.
 """
 import io
+import tempfile
 
 from django.contrib.auth.models import User
 from django.core.files.base import ContentFile
@@ -18,6 +19,15 @@ from rest_framework.test import APIClient
 
 from core import thumbs
 from core.storages import public_media_storage
+
+
+def corpo_da_resposta(r):
+    """Os bytes da resposta, venha ela inteira ou em pedaços.
+
+    A miniatura sai do cache local como uma resposta comum (os bytes já estão
+    na memória); o ORIGINAL, que pode ter megabytes, continua saindo em
+    pedaços. O teste não deve se importar com qual dos dois é."""
+    return b''.join(r.streaming_content) if getattr(r, 'streaming', False) else r.content
 
 
 def _imagem(largura=2000, altura=1200, cor=(200, 60, 40)):
@@ -63,7 +73,12 @@ class CaminhoDaMiniaturaTest(TestCase):
         self.assertEqual(thumbs.largura_valida(None), 320)
 
 
-@override_settings(MEDIA_ROOT='/tmp/uw-test-media')
+#: O cache local das miniaturas é isolado por execução: ele é um arquivo no
+#: disco que SOBREVIVE ao teste, e uma cópia deixada para trás faria a
+#: execução seguinte ler dela em vez de gerar — o teste passaria sem
+#: exercitar nada. (Foi o que aconteceu ao escrever isto.)
+@override_settings(MEDIA_ROOT='/tmp/uw-test-media',
+                   THUMB_CACHE_DIR=tempfile.mkdtemp(prefix='uw-cache-mini-'))
 class EndpointDaMiniaturaTest(TestCase):
     URL = '/api/thumb/'
 
@@ -92,7 +107,7 @@ class EndpointDaMiniaturaTest(TestCase):
     def test_devolve_a_imagem_menor_que_o_original(self):
         r = self._pegar()
         self.assertEqual(r.status_code, 200)
-        miniatura = b''.join(r.streaming_content)
+        miniatura = corpo_da_resposta(r)
         img = Image.open(io.BytesIO(miniatura))
         self.assertEqual(img.width, 320, 'a largura é a pedida')
         original = self.storage.open(self.origem, 'rb').read()
@@ -122,7 +137,7 @@ class EndpointDaMiniaturaTest(TestCase):
         pequena = self.storage.save('itineraries/pequena.webp', ContentFile(_imagem(120, 80)))
         try:
             r = self.cli.get(self.URL, {'src': pequena, 'w': 1280})
-            img = Image.open(io.BytesIO(b''.join(r.streaming_content)))
+            img = Image.open(io.BytesIO(corpo_da_resposta(r)))
             self.assertEqual(img.width, 120)
         finally:
             self.storage.delete(pequena)
@@ -178,13 +193,13 @@ class MiniaturaDeDocumentoTest(TestCase):
         miniatura esticada não se lê."""
         r = self.cli.get(self._url())
         self.assertEqual(r.status_code, 200)
-        inteiro = b''.join(r.streaming_content)
+        inteiro = corpo_da_resposta(r)
         self.assertEqual(len(inteiro), self.doc.file.size)
 
     def test_com_largura_vem_menor(self):
         r = self.cli.get(self._url(), {'w': 320})
         self.assertEqual(r.status_code, 200)
-        menor = b''.join(r.streaming_content)
+        menor = corpo_da_resposta(r)
         img = Image.open(io.BytesIO(menor))
         self.assertEqual(img.width, 320)
         self.assertLess(len(menor), self.doc.file.size / 3)

@@ -56,6 +56,8 @@ SEM_AUDITORIA = {
     'ItineraryDay':        'entra no log do ROTEIRO (o serializer compara o dia-a-dia inteiro num diff só)',
     'ItineraryAccommodationLine': 'entra no log do ROTEIRO (campo "Valores das acomodações")',
     'VoucherDownload':     'marca que um voucher foi baixado; o download em si é logado como evento',
+    'ComboPreViagem':      ('lembra qual pasta guarda o combo e o resumo dos dados de quando ele foi '
+                            'montado; MONTAR o combo já é logado (vouchers/views.py) e é esse o evento'),
 }
 
 

@@ -42,7 +42,7 @@ import posixpath
 import re
 
 from django.core.files.base import ContentFile
-from django.http import FileResponse, Http404, HttpResponseBadRequest, HttpResponseRedirect
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest
 from PIL import Image
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -193,6 +193,53 @@ def _endereco_publico(storage, caminho: str) -> str | None:
     return endereco if isinstance(endereco, str) and endereco.startswith(('http://', 'https://')) else None
 
 
+def _pasta_do_cache() -> str:
+    """Onde ficam as cópias locais das miniaturas.
+
+    É um CACHE: pode ser apagado a qualquer momento sem perder nada — o
+    original e a miniatura continuam no bucket. Por isso fica fora do
+    `MEDIA_ROOT` servido, num diretório só nosso.
+    """
+    from django.conf import settings
+    padrao = os.path.join(str(getattr(settings, 'BASE_DIR', '.')), '.cache-miniaturas')
+    return str(getattr(settings, 'THUMB_CACHE_DIR', padrao))
+
+
+def _arquivo_no_cache(storage, destino: str) -> str:
+    """O nome do arquivo no cache inclui ONDE o original mora.
+
+    Sem isso, dois storages diferentes (o bucket de produção e o disco do
+    desenvolvimento, ou dois prefixos de ambiente) dividiriam a mesma cópia, e
+    um serviria a miniatura do outro. Não é hipótese: a suíte mostrou na
+    primeira versão — cada teste com a sua pasta temporária, todos com o mesmo
+    nome de cache. É a mesma armadilha da lembrança de "já existe".
+    """
+    onde = str(getattr(storage, 'location', '') or getattr(storage, 'bucket_name', '') or '')
+    marca = hashlib.sha256(f'{onde}|{destino}'.encode('utf-8')).hexdigest()[:32]
+    return os.path.join(_pasta_do_cache(), f'{marca}.webp')
+
+
+def _guardar_no_cache(storage, destino: str, dados: bytes) -> None:
+    """Melhor esforço: um cache que falha ao gravar não pode derrubar a foto."""
+    try:
+        caminho = _arquivo_no_cache(storage, destino)
+        os.makedirs(os.path.dirname(caminho), exist_ok=True)
+        provisorio = f'{caminho}.{os.getpid()}.tmp'
+        with open(provisorio, 'wb') as fh:
+            fh.write(dados)
+        os.replace(provisorio, caminho)       # troca atômica: ninguém lê pela metade
+    except Exception:  # pragma: no cover - disco cheio, permissão
+        logger.info('miniatura: não consegui guardar a cópia local de %s', destino, exc_info=True)
+
+
+def ler_do_cache(storage, destino: str) -> bytes | None:
+    try:
+        with open(_arquivo_no_cache(storage, destino), 'rb') as fh:
+            return fh.read()
+    except Exception:
+        return None
+
+
 def miniatura_em_storage(storage, origem: str, largura: int) -> str | None:
     """Gera (se ainda não existe) a miniatura de `origem` DENTRO de `storage`, e
     devolve o caminho dela.
@@ -235,6 +282,8 @@ def miniatura_em_storage(storage, origem: str, largura: int) -> str | None:
         if not storage.exists(destino):
             return None
     _lembrar(storage, destino)
+    # A CÓPIA LOCAL sai de graça aqui: os bytes já estão na memória.
+    _guardar_no_cache(storage, destino, dados)
     return destino
 
 
@@ -257,64 +306,70 @@ def gerar_miniatura(origem: str, largura: int) -> str | None:
 def thumb(request):
     """`GET /api/thumb/?src=itineraries/<arquivo>.webp&w=320`.
 
-    Devolve a imagem no tamanho pedido — e, quando pode, **sai da frente**.
+    Devolve a imagem no tamanho pedido, **do lugar mais perto de quem pediu**.
 
-    O S3 SERVE MELHOR QUE NÓS. A miniatura é um arquivo público e imutável:
-    fazer cada byte dela atravessar o Django significa baixar do S3 e subir de
-    novo para o navegador, com um processo nosso ocupado durante todo o
-    caminho. Numa tela com cinquenta fotos é isso cinquenta vezes, na fila dos
-    mesmos trabalhadores que atendem o resto do sistema — era essa a lentidão
-    ("as fotos demoram um século", Fred, 28/09/2026). Quando dá, respondemos um
-    DESVIO para o endereço do bucket e o navegador busca lá, em paralelo, com o
-    cache dele.
+    ONDE FICA CADA CÓPIA, e por quê (medido em 28/09/2026, da máquina do Fred):
 
-    QUANDO NÃO DÁ: pedido de leitura por `fetch` (o do PDF e do canvas, que
-    precisa dos bytes com permissão de CORS). Ele traz o cabeçalho `Origin`, e
-    é assim que os dois casos se distinguem. Uma `<img src>` comum não manda
-    `Origin` — ela não faz checagem de CORS — e é justamente ela que enche a
-    tela de fotos.
+      · o nosso servidor responde em ~60 ms por pedido;
+      · o bucket, em `us-east-2` (Ohio), em ~198 ms — e 650 ms na PRIMEIRA
+        conexão, porque é um host novo, com o aperto de mão do TLS por cima.
 
-    `Vary: Origin` é obrigatório aqui: sem ele, o navegador guardaria o desvio
-    e o devolveria para o `fetch`, que então falharia por CORS ao seguir para o
-    bucket com credenciais. É a mesma armadilha de cache que o front já
-    documenta em `utils/mediaPolicy.js`.
+    O bucket é três vezes mais longe do que nós. Por isso a miniatura, depois
+    de gerada uma vez, fica também no DISCO DESTE SERVIDOR, e é daí que ela
+    sai: um arquivo de poucos quilobytes, lido do disco, sem ida nenhuma à
+    rede. Uma versão anterior desviava o navegador para o bucket — a ideia
+    (tirar o Django do caminho dos bytes) estava certa, mas a geografia
+    desmentiu: desviar mandava o navegador para o ponto mais LONGE.
+
+    O cache local é um cache de verdade: apagar a pasta não perde nada, porque
+    o original e a miniatura continuam no bucket.
     """
     origem = caminho_de_origem(request.GET.get('src'))
     if not origem:
         return HttpResponseBadRequest('Caminho de imagem inválido.')
     largura = largura_valida(request.GET.get('w'))
+    destino = caminho_da_miniatura(origem, largura)
 
-    destino = gerar_miniatura(origem, largura)
+    def responder(dados: bytes):
+        resp = HttpResponse(dados, content_type='image/webp')
+        resp['Cache-Control'] = 'public, max-age=31536000, immutable'
+        resp['X-Content-Type-Options'] = 'nosniff'
+        return resp
+
+    # 1. A CÓPIA LOCAL — o caminho de quase todos os pedidos.
     storage = public_media_storage()
-    # Não deu para gerar: entrega o original. A tela mostra a foto certa, só
-    # mais pesada — e o log acima registra o que falhou.
-    alvo = destino or origem
+    dados = ler_do_cache(storage, destino)
+    if dados:
+        return responder(dados)
 
-    # A leitura por `fetch` (com Origin) precisa dos bytes daqui; a `<img>`
-    # comum pode ir direto ao bucket.
-    if not request.headers.get('Origin'):
-        publico = _endereco_publico(storage, alvo)
-        if publico:
-            resp = HttpResponseRedirect(publico)
-            resp['Cache-Control'] = 'public, max-age=31536000, immutable'
-            resp['Vary'] = 'Origin'
-            return resp
+    # 2. Não está aqui: gera (ou busca no bucket) e guarda para a próxima.
+    gerado = gerar_miniatura(origem, largura)
+    if gerado:
+        dados = ler_do_cache(storage, destino)
+        if dados:
+            return responder(dados)
+        fh = _abrir(storage, gerado)
+        if fh is not None:
+            with fh:
+                dados = fh.read()
+            _guardar_no_cache(storage, destino, dados)
+            return responder(dados)
+        # A LEMBRANÇA MENTIU (alguém apagou o arquivo do bucket): desfaz a
+        # memória e GERA DE NOVO agora. Cair no original aqui seria devolver
+        # quatro mil pixels para um cartão de poucos centímetros — exatamente
+        # o que este endpoint existe para evitar.
+        _esquecer(storage, gerado)
+        if gerar_miniatura(origem, largura):
+            dados = ler_do_cache(storage, destino)
+            if dados:
+                return responder(dados)
 
-    fh = _abrir(storage, alvo)
-    if fh is None and destino:
-        # A miniatura foi dada como existente e não abriu — alguém a apagou do
-        # bucket, ou a lembrança ficou de uma instalação anterior. Desfaz a
-        # memória e GERA DE NOVO agora: entregar o original no lugar dela seria
-        # devolver quatro mil pixels para um cartão de poucos centímetros,
-        # exatamente o que este endpoint existe para evitar.
-        _esquecer(storage, destino)
-        destino = gerar_miniatura(origem, largura)
-        alvo = destino or origem
-        fh = _abrir(storage, alvo)
+    # 3. Não deu para encolher: entrega o original. A tela mostra a foto certa,
+    #    só mais pesada — e o log acima registra o que falhou.
+    fh = _abrir(storage, origem)
     if fh is None:
         raise Http404
-    resp = FileResponse(fh, content_type='image/webp' if destino else None)
+    resp = FileResponse(fh)
     resp['Cache-Control'] = 'public, max-age=31536000, immutable'
-    resp['Vary'] = 'Origin'
     resp['X-Content-Type-Options'] = 'nosniff'
     return resp

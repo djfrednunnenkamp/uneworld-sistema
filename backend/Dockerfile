@@ -30,9 +30,15 @@ COPY . .
 # A-15: roda como usuário NÃO-root. Cria appuser, garante que os diretórios que
 # o entrypoint escreve (staticfiles/media do collectstatic, sqlite em dev) sejam
 # dele, e torna o entrypoint executável ANTES de trocar de usuário.
+#
+# `.cache-miniaturas` entra aqui porque é escrito em tempo de execução: são as
+# cópias locais das miniaturas (core/thumbs.py), que existem para não buscar
+# no bucket — que fica em Ohio, três vezes mais longe do que este servidor.
+# Ele se perde a cada deploy, e tudo bem: é um cache, e se refaz sozinho na
+# primeira visita. Montá-lo num volume o faria sobreviver, se um dia valer.
 RUN chmod +x entrypoint.sh \
     && adduser --disabled-password --gecos '' appuser \
-    && mkdir -p /app/staticfiles /app/media \
+    && mkdir -p /app/staticfiles /app/media /app/.cache-miniaturas \
     && chown -R appuser:appuser /app
 
 USER appuser

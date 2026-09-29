@@ -287,14 +287,20 @@ class PassengerDocument(models.Model):
         Vive aqui porque quem mostra o documento é mais de um lugar (a ficha do
         passageiro e a lista de passageiros), e a regra tem de ser a mesma."""
         if (self.mime_type or '').startswith(self.PREVIA_SERVIVEL):
-            # A MARCA DO RECORTE VAI NA URL. O endereço da prévia é fixo, e a
-            # miniatura dela fica uma hora no navegador: sem a marca, cortar a
-            # foto não mudaria endereço nenhum e a tela seguiria mostrando o
-            # enquadramento velho — quem acabou de cortar juraria que o botão
-            # não funcionou.
-            from core.recorte import marca
-            m = marca(self.recorte)
-            return f'/api/passengers/documents/{self.id}/preview/' + (f'?r={m}' if m else '')
+            # A MARCA VAI NA URL, e ela conta o ARQUIVO E O ENQUADRAMENTO.
+            #
+            # O endereço da prévia é fixo e a resposta fica uma hora no
+            # navegador — então tudo o que muda a imagem precisa mudar o
+            # endereço, senão a tela mostra o que já foi trocado.
+            #
+            # A marca só olhava o recorte. Um documento SEM corte, girado,
+            # mantinha o mesmo endereço: girar grava um arquivo novo (de
+            # propósito, para não deixar cache servindo a versão torta) e a
+            # marca não via isso. A foto deitada ficava na tela até o prazo
+            # vencer. Agora ela sai dos dois — ver `core/recorte.selo_da_previa`.
+            from core.recorte import selo_da_previa
+            return (f'/api/passengers/documents/{self.id}/preview/'
+                    f'?r={selo_da_previa(self.file.name if self.file else "", self.recorte)}')
         return None
 
     # ── De onde veio, e se já foi conferido ──────────────────────────────────
