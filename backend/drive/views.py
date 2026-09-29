@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.utils.crypto import get_random_string
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import viewsets, status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import (action, api_view, authentication_classes,
                                        permission_classes, throttle_classes)
 from rest_framework.permissions import IsAuthenticated, AllowAny
@@ -163,9 +164,18 @@ def liberou(request, link):
     QUEM ESTÁ LOGADO E JÁ PODE VER O ARQUIVO PASSA DIRETO. A porta existe para
     quem recebeu o endereço por fora — pedir o CPF do guia a quem acabou de
     montar o combo, dentro do sistema, é pedir o documento de outra pessoa para
-    abrir o próprio arquivo: ninguém consegue, e o "Baixar tudo" simplesmente
-    não funcionava. O teste de quem pode ver é o mesmo do Drive (`can_access`),
-    então isso não abre nada que a pessoa já não pudesse abrir por lá.
+    abrir o próprio arquivo: ninguém consegue. O teste de quem pode ver é o
+    mesmo do Drive (`can_access`), então isso não abre nada que a pessoa já não
+    pudesse abrir por lá.
+
+    PARA ISTO FUNCIONAR, as rotas públicas de LEITURA declaram
+    `SessionAuthentication` em vez de lista vazia. Com a lista vazia o DRF nem
+    olha o cookie e `request.user` é sempre anônimo — a exceção acima existia
+    no código e nunca acontecia no navegador. Só acontecia nos TESTES, que
+    empurram o usuário com `force_authenticate` e por isso davam verde sobre um
+    caminho que não existia (foi assim que o "Baixar tudo" chegou quebrado ao
+    Fred, em 28/09/2026). São rotas GET: não há CSRF a cumprir, e quem chega
+    sem sessão continua caindo na porta, como sempre.
     """
     usuario = getattr(request, 'user', None)
     if usuario is not None and getattr(usuario, 'is_authenticated', False) \
@@ -221,6 +231,45 @@ def _itens_da_pasta_publica(node):
     quem criou o link viu na tela."""
     return [c for c in node.children.filter(kind='file', is_deleted=False).order_by('name')
             if c.file]
+
+
+def zip_dos_arquivos_da_pasta(node):
+    """Os arquivos de uma pasta num .zip, ou None quando não há nenhum.
+
+    Mora aqui porque o Drive é o dono dos arquivos, e é usada por DOIS
+    caminhos: o link público (o guia, que recebeu o endereço) e o botão "Baixar
+    tudo" do combo (quem montou, que entra pela porta do voucher e pode nem ter
+    permissão de Documentos). Duas montagens do mesmo zip acabariam divergindo
+    — e a diferença só apareceria na mão de quem está viajando.
+
+    Só os filhos DIRETOS, os mesmos que a tela lista: descer a árvore
+    entregaria mais do que quem criou o link viu.
+    """
+    from urllib.parse import quote
+
+    itens = _itens_da_pasta_publica(node)
+    if not itens:
+        return None
+    buf = io.BytesIO()
+    usados = set()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for c in itens:
+            nome = _safe(c.original_name or c.name)
+            final, i = nome, 1
+            while final in usados:
+                base, ext = os.path.splitext(nome)
+                final = f'{base} ({i}){ext}'; i += 1
+            usados.add(final)
+            try:
+                with c.file.open('rb') as fh:
+                    z.writestr(final, fh.read())
+            except Exception:                                   # noqa: BLE001
+                # Um arquivo ilegível não pode levar os outros cinco junto.
+                continue
+    buf.seek(0)
+    resp = FileResponse(buf, as_attachment=True, content_type='application/zip')
+    resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote((node.name or 'arquivos') + '.zip')}"
+    return resp
 
 
 def _safe(name):
@@ -1264,7 +1313,7 @@ def drive_document_callback(request, pk):
 
 
 @api_view(['GET'])
-@authentication_classes([])          # é público: não há sessão do outro lado
+@authentication_classes([SessionAuthentication])   # ver `liberou`: usa a sessão, quando há
 @permission_classes([AllowAny])
 def drive_public_file(request, token):
     """Entrega um arquivo do Drive por um link público, sem login.
@@ -1337,7 +1386,7 @@ def drive_public_file(request, token):
 
 
 @api_view(['GET'])
-@authentication_classes([])
+@authentication_classes([SessionAuthentication])   # ver `liberou`: usa a sessão, quando há
 @permission_classes([AllowAny])
 def drive_public_info(request, token):
     """O que a página do link público precisa saber para se montar.
@@ -1442,7 +1491,7 @@ def drive_public_entrar(request, token):
 
 
 @api_view(['GET'])
-@authentication_classes([])
+@authentication_classes([SessionAuthentication])   # ver `liberou`: usa a sessão, quando há
 @permission_classes([AllowAny])
 def drive_public_zip(request, token):
     """Os arquivos de um link de PASTA, num .zip.
@@ -1452,40 +1501,19 @@ def drive_public_zip(request, token):
     metade. Só os filhos diretos, os mesmos que a página lista — nada de descer
     a árvore por um endereço sem login.
     """
-    from urllib.parse import quote
-
     link = _link_publico_ativo(token, pasta=True)
     if link is None or link.node.kind != 'folder':
         raise Http404
     if not liberou(request, link):
         return _pede_a_porta(link)
-    itens = _itens_da_pasta_publica(link.node)
-    if not itens:
+    resposta = zip_dos_arquivos_da_pasta(link.node)
+    if resposta is None:
         raise Http404
-
-    buf = io.BytesIO()
-    usados = set()
-    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
-        for c in itens:
-            nome = _safe(c.original_name or c.name)
-            final, i = nome, 1
-            while final in usados:
-                base, ext = os.path.splitext(nome)
-                final = f'{base} ({i}){ext}'; i += 1
-            usados.add(final)
-            try:
-                with c.file.open('rb') as fh:
-                    z.writestr(final, fh.read())
-            except Exception:
-                continue
-    buf.seek(0)
-    resp = FileResponse(buf, as_attachment=True, content_type='application/zip')
-    resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote((link.node.name or 'arquivos') + '.zip')}"
-    return resp
+    return resposta
 
 
 @api_view(['GET'])
-@authentication_classes([])
+@authentication_classes([SessionAuthentication])   # ver `liberou`: usa a sessão, quando há
 @permission_classes([AllowAny])
 def drive_public_thumb(request, token):
     """A miniatura (1ª página) do documento, para a página mostrar uma prévia.

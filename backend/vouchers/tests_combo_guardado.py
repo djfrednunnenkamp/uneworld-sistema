@@ -189,10 +189,53 @@ class ComboGuardadoTest(BaseDoCombo):
     def test_quem_montou_baixa_o_zip_sem_se_identificar(self):
         """A porta existe para quem recebeu o endereço por fora. Pedir o CPF do
         guia a quem acabou de montar o combo é pedir o documento de OUTRA
-        pessoa — ninguém consegue, e o "Baixar tudo" não funcionava."""
+        pessoa — ninguém consegue.
+
+        COM LOGIN DE VERDADE, de propósito. A primeira versão deste teste usava
+        `force_authenticate`, que empurra o usuário para dentro da view sem
+        passar pela autenticação — e por isso dava verde sobre um caminho que
+        NÃO EXISTIA: as rotas públicas declaravam `authentication_classes([])`,
+        o DRF nem olhava o cookie, e no navegador `request.user` era sempre
+        anônimo. O "Baixar tudo" chegou quebrado ao Fred com este teste verde
+        (28/09/2026). Teste de porta se faz batendo na porta.
+        """
         token = self._gerar().json()['url'].rsplit('/', 1)[-1]
-        self.assertEqual(self.client.get(f'/api/drive/p/{token}/zip/').status_code, 200)
-        self.assertEqual(self.client.get(f'/api/drive/p/{token}/info/').status_code, 200)
+        logado = APIClient()
+        self.assertTrue(logado.login(username='op', password='pw12345678'))
+        self.assertEqual(logado.get(f'/api/drive/p/{token}/zip/').status_code, 200)
+        self.assertEqual(logado.get(f'/api/drive/p/{token}/info/').status_code, 200)
+
+    def test_o_zip_sai_pela_porta_do_VOUCHER(self):
+        """É por aqui que o botão "Baixar tudo (.zip)" passa.
+
+        Não pelo link público (que tem a porta do guia) nem pela porta do Drive
+        (que pede permissão de Documentos — quem trabalha com vouchers pode não
+        ter nenhuma). O porteiro do combo é o voucher, do começo ao fim.
+        """
+        self._gerar()
+        r = self.client.get(f'/api/vouchers/{self.pl.id}/combo/zip/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r['Content-Type'], 'application/zip')
+        corpo = b''.join(r.streaming_content) if getattr(r, 'streaming', False) else r.content
+        self.assertTrue(corpo.startswith(b'PK'), 'é um zip de verdade')
+        self.assertIn('attachment', r['Content-Disposition'])
+
+    def test_quem_trabalha_com_vouchers_e_NAO_usa_o_drive_baixa_igual(self):
+        """O caso que derrubaria a primeira correção: o zip pela porta do Drive
+        respondia 403 para quem só tem `voucher_combo`."""
+        self._gerar()
+        perm = UserPermissions.objects.get(user=self.u)
+        for campo in [f.name for f in UserPermissions._meta.get_fields()
+                      if f.name.startswith('documentos_')]:
+            setattr(perm, campo, False)
+        perm.save()
+        cli = APIClient()
+        cli.force_authenticate(User.objects.get(pk=self.u.pk))
+        self.assertEqual(cli.get(f'/api/vouchers/{self.pl.id}/combo/zip/').status_code, 200)
+
+    def test_sem_combo_montado_nao_ha_zip(self):
+        r = self.client.get(f'/api/vouchers/{self.pl.id}/combo/zip/')
+        self.assertEqual(r.status_code, 404)
 
     def test_quem_nao_pode_ver_continua_batendo_na_porta(self):
         """A exceção é "já podia abrir isso", não "está logado"."""

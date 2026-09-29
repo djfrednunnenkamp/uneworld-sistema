@@ -178,7 +178,7 @@ class VoucherViewSet(viewsets.ViewSet):
             return [IsAuthenticated(), RequirePermission('voucher_edit')()]
         if self.action == 'kit_labels':
             return [IsAuthenticated(), RequirePermission('voucher_labels')()]
-        if self.action in ('combo', 'combo_enviar'):
+        if self.action in ('combo', 'combo_zip', 'combo_enviar'):
             return [IsAuthenticated(), RequirePermission('voucher_combo')()]
         return [IsAuthenticated(), RequirePermission('voucher_view', 'voucher_agency')()]
 
@@ -400,6 +400,36 @@ class VoucherViewSet(viewsets.ViewSet):
             },
         )
         return Response(estado_do_combo(pl, request))
+
+    @action(detail=True, methods=['get'], url_path='combo/zip')
+    def combo_zip(self, request, pk=None):
+        """O "Baixar tudo (.zip)" de quem MONTOU o combo.
+
+        Ele existe separado do zip do link público por causa de quem passa por
+        cada um. O link público tem PORTA: pede o CPF e a data de nascimento do
+        GUIA. Quem montou o material não tem como passar por ali — é o
+        documento de outra pessoa —, e era por isso que o botão não funcionava
+        (Fred, 28/09/2026): a aba inteira saía do sistema para mostrar um 401.
+
+        E também não dá para mandar essa pessoa pela porta do Drive: o porteiro
+        do combo é o VOUCHER (`voucher_combo`), e quem trabalha com vouchers
+        pode não ter permissão nenhuma de Documentos — pedir uma para baixar o
+        próprio combo seria inventar uma exigência que o resto da tela não faz.
+        O zip em si é montado pelo Drive, que é o dono dos arquivos.
+        """
+        from drive.views import zip_dos_arquivos_da_pasta
+
+        pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
+        if not pl:
+            return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
+        if agency_scope_ids(request.user) is not None:
+            return Response({'error': 'Combo indisponível.'}, status=status.HTTP_404_NOT_FOUND)
+        pasta = pasta_do_combo(pl)
+        resposta = pasta and zip_dos_arquivos_da_pasta(pasta)
+        if not resposta:
+            return Response({'error': 'Não há combo montado para esta viagem.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        return resposta
 
     @action(detail=True, methods=['post'], url_path='combo/enviar')
     def combo_enviar(self, request, pk=None):
