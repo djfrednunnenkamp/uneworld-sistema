@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from users_api.permissions import has_any_perm
 
 from .models import HomeContent, HomeDestinationCard, SiteContent
+from .andamento import AndamentoIndisponivel, andamento
 from .publicacao import FalhaNaPublicacao, PublicacaoNaoConfigurada, disparar_build_do_site
 from .serializers import HomeContentSerializer, HomeDestinationCardSerializer, SiteContentSerializer
 
@@ -100,3 +101,22 @@ def publish_site(request):
         return Response({'detail': str(e)}, status=status.HTTP_502_BAD_GATEWAY)
 
     return Response({'detail': 'Publicação disparada. Pode levar alguns minutos até aparecer no site.'})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def publish_status(request):
+    """Em que ponto está a publicação do site — a barra de progresso da
+    intranet consulta isto enquanto o build roda. Ver `sitecontent/andamento.py`.
+
+    Mesma permissão de quem pode disparar a publicação. Sem o token do GitHub
+    configurado responde 501, e a barra não aparece."""
+    if not has_any_perm(request.user, 'home_content_edit', 'roteiros_publish'):
+        return Response({'detail': 'Sem permissão.'}, status=status.HTTP_403_FORBIDDEN)
+    try:
+        return Response(andamento())
+    except AndamentoIndisponivel:
+        return Response({'detail': 'Publicação automática não configurada.'}, status=status.HTTP_501_NOT_IMPLEMENTED)
+    except Exception:  # noqa: BLE001 — GitHub fora do ar não pode quebrar a tela
+        logger.exception('[PUBLICAR SITE] falha ao consultar o andamento')
+        return Response({'detail': 'Não foi possível consultar o andamento agora.'}, status=status.HTTP_502_BAD_GATEWAY)
