@@ -733,6 +733,18 @@ class UserPermissions(models.Model):
     is_deleted = models.BooleanField('Excluído', default=False, db_index=True)
     deleted_at = models.DateTimeField('Excluído em', null=True, blank=True)
 
+    # O QUE A AGÊNCIA FEZ COM ESTE ACESSO. Existe para o caminho de VOLTA:
+    # quando a agência reativa, só desfaz o que ELA fez. Sem essas marcas,
+    # reativar uma agência devolveria acesso a quem foi bloqueado
+    # individualmente, por outro motivo, e ninguém perceberia.
+    #
+    # São DUAS marcas, e não uma, porque são duas decisões independentes: dá
+    # para estar bloqueado à mão E excluído pela agência ao mesmo tempo. Com um
+    # campo só, restaurar a agência reativava quem você tinha tirado do ar — foi
+    # o que o teste mostrou. Ver `agencies/cascata.py`.
+    bloqueio_da_agencia = models.BooleanField('Bloqueado pela agência', default=False, db_default=False)
+    exclusao_da_agencia = models.BooleanField('Excluído pela agência', default=False, db_default=False)
+
     # ── Identidade da pessoa ──────────────────────────────────────────────────
     # Na operadora o E-MAIL É DO CARGO, não da pessoa: quem sai leva o crachá,
     # não o endereço — operacional02@ passa para quem assumir a vaga. Então o

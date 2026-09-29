@@ -87,12 +87,16 @@ class FormatoDaRespostaTest(APITestCase):
         self.assertEqual(set(corpo), {'count', 'results'})
         self.assertIsInstance(corpo['count'], int)
 
-    def test_a_linha_tem_so_os_quatro_campos_do_seletor(self):
+    def test_a_linha_tem_so_os_campos_do_seletor(self):
+        """Foto, nome, e-mail — e DE ONDE a pessoa é. Nada de permissões, CPF
+        ou datas: colunas que ninguém lê num menu e que engordam a resposta."""
         linha = next(u for u in self.client.get(URL).json()['results'] if u['id'] == self.ana.id)
-        self.assertEqual(set(linha), {'id', 'full_name', 'email', 'avatar_url'})
+        self.assertEqual(set(linha), {'id', 'full_name', 'email', 'avatar_url', 'operadora', 'agencia'})
         self.assertEqual(linha['full_name'], 'Ana Souza')
         self.assertEqual(linha['email'], 'ana@uneworld.com')
         self.assertIsNone(linha['avatar_url'])
+        self.assertTrue(linha['operadora'], 'sem vínculo de agência é gente da casa')
+        self.assertEqual(linha['agencia'], '')
 
     def test_sem_nome_cadastrado_o_rotulo_e_o_username(self):
         sem_nome = criar('semnome')
@@ -251,3 +255,74 @@ class EscopoDeAgenciaTest(APITestCase):
         self.client.force_authenticate(self.usuario)
         corpo = self.client.get(URL, {'ids': str(self.de_fora.id)}).json()
         self.assertEqual(corpo['results'], [])
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class OperadoraVemPrimeiroTest(APITestCase):
+    """A EQUIPE DA CASA ABRE A LISTA.
+
+    Pedido do Fred (29/09/2026), no filtro de usuário do Log: *"quero diferença
+    entre os usuários da operadora e os de agência; as primeiras opções são
+    sempre os da operadora"*. E é assim que se procura: quem fez alguma coisa
+    no sistema é, quase sempre, alguém de dentro — mas a ordem alfabética punha
+    duas mil contas de agência na frente e a primeira página não tinha ninguém
+    da casa.
+    """
+
+    def setUp(self):
+        self.agencia = Agency.objects.create(name='Deparis Turismo')
+        # Nomes escolhidos para que a ordem alfabética CONTRARIE a desejada.
+        self.de_agencia = criar('ana_ag', 'ana@deparistur.com.br', first_name='Ana', last_name='Alves')
+        AgencyMember.objects.create(user=self.de_agencia, agency=self.agencia)
+        self.da_casa = criar('zeca', 'zeca@uneworld.com.br', first_name='Zeca', last_name='Zarpa')
+        self.client.force_authenticate(com_permissoes('admin', users_view=True))
+
+    def _lista(self, **params):
+        return self.client.get(URL, params).json()['results']
+
+    def test_quem_e_da_casa_vem_antes_de_quem_e_de_agencia(self):
+        nomes = [u['full_name'] for u in self._lista()]
+        self.assertLess(nomes.index('Zeca Zarpa'), nomes.index('Ana Alves'),
+                        'alfabeticamente a de agência viria primeiro — e é isso que não pode')
+
+    def test_cada_linha_diz_de_onde_a_pessoa_e(self):
+        """Sem o rótulo, dois nomes parecidos dos dois lados do balcão ficam
+        indistinguíveis na lista."""
+        por_nome = {u['full_name']: u for u in self._lista()}
+        self.assertTrue(por_nome['Zeca Zarpa']['operadora'])
+        self.assertEqual(por_nome['Zeca Zarpa']['agencia'], '')
+        self.assertFalse(por_nome['Ana Alves']['operadora'])
+        self.assertEqual(por_nome['Ana Alves']['agencia'], 'Deparis Turismo')
+
+    def test_staff_com_vinculo_de_agencia_continua_sendo_da_casa(self):
+        """É a mesma regra de `equipe_interna`: quem é staff/superusuário é da
+        casa mesmo tendo um vínculo (acontece com quem administra a agência)."""
+        chefe = criar('chefe', 'chefe@uneworld.com.br', first_name='Bia', last_name='Bastos', is_staff=True)
+        AgencyMember.objects.create(user=chefe, agency=self.agencia)
+        por_nome = {u['full_name']: u for u in self._lista()}
+        self.assertTrue(por_nome['Bia Bastos']['operadora'])
+
+    def test_a_busca_tambem_traz_a_casa_primeiro(self):
+        """Procurar por um termo que casa dos dois lados não pode inverter a
+        ordem — quem procura continua querendo a equipe primeiro."""
+        criar('aninha_casa', 'aninha@uneworld.com.br', first_name='Ana', last_name='Nunes')
+        nomes = [u['full_name'] for u in self._lista(q='ana')]
+        self.assertEqual(nomes[0], 'Ana Nunes')
+        self.assertIn('Ana Alves', nomes)
+
+    def test_uma_consulta_so_para_os_nomes_das_agencias(self):
+        """Vinte linhas por abertura de menu não podem virar vinte consultas."""
+        for i in range(6):
+            u = criar(f'ag{i}', f'ag{i}@x.com', first_name=f'Ag{i}', last_name='Silva')
+            AgencyMember.objects.create(user=u, agency=self.agencia)
+        with self.assertNumQueries(4):
+            self.client.get(URL)
+
+    def test_quem_atende_por_DUAS_agencias_aparece_UMA_vez(self):
+        """A pergunta "é da casa?" olha os vínculos, e olhar vínculo junta
+        tabela: sem cuidado, quem tem dois vínculos vira duas linhas na lista —
+        e escolher qualquer uma das duas filtra a mesma pessoa."""
+        outra = Agency.objects.create(name='Segunda Agência')
+        AgencyMember.objects.create(user=self.de_agencia, agency=outra)
+        nomes = [u['full_name'] for u in self._lista()]
+        self.assertEqual(nomes.count('Ana Alves'), 1, nomes)

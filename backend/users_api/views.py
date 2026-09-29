@@ -492,9 +492,36 @@ def login_view(request):
 
     user = authenticate(request, username=user_obj.username, password=password)
     if user is None:
+        """SENHA CERTA E CONTA FECHADA NÃO É "SENHA ERRADA".
+
+        `authenticate` recusa conta inativa ANTES de chegar aqui, então quem foi
+        bloqueado recebia "e-mail ou senha inválidos" e ia procurar a senha que
+        não tinha esquecido. Conferindo a senha por conta própria dá para
+        separar os dois casos — e dizer o motivo só a quem PROVOU saber a senha
+        não conta nada a quem está adivinhando.
+        """
+        if user_obj.check_password(password):
+            from agencies.cascata import porque_nao_entra
+            return Response({'error': porque_nao_entra(user_obj) or 'Usuário desativado.'}, status=400)
         return Response({'error': 'E-mail ou senha inválidos.'}, status=400)
     if not user.is_active:
-        return Response({'error': 'Usuário desativado.'}, status=400)
+        """A SEGUNDA CONFERÊNCIA DA PORTA DA AGÊNCIA.
+
+        A conta já sai bloqueada pelo sinal (`agencies/cascata.py`), então este
+        `if` normalmente basta. O que se acrescenta aqui é o MOTIVO: "usuário
+        desativado" faz a pessoa ligar para a operadora perguntando o que houve
+        com a conta dela, quando o que houve foi com a agência. E, se algum dia
+        uma linha escapar por um caminho novo, é aqui que a porta continua
+        fechada — a regra vale mesmo que o dado esteja errado.
+        """
+        from agencies.cascata import porque_nao_entra
+        recado = porque_nao_entra(user)
+        return Response({'error': recado or 'Usuário desativado.'}, status=400)
+    from agencies.cascata import situacao_que_a_agencia_manda, porque_nao_entra as _porque
+    if situacao_que_a_agencia_manda(user) != '':
+        # Conta ativa mas agência fora do ar: o dado ficou para trás em algum
+        # caminho que não passou pelo sinal. A porta fecha assim mesmo.
+        return Response({'error': _porque(user)}, status=400)
 
     # ── Segunda etapa, quando a conta tem 2FA ativo ──────────────────────────
     # A senha certa NÃO cria sessão aqui: sai apenas um desafio de vida curta,
@@ -811,8 +838,9 @@ SELETOR_PAGE_SIZE     = 20    # o que cabe numa lista suspensa sem rolar até o 
 SELETOR_PAGE_SIZE_MAX = 50    # teto: ninguém usa o seletor para baixar a base
 SELETOR_MAX_IDS       = 50    # rótulos já escolhidos em UMA tela
 
-# O seletor desenha foto + nome + e-mail. Nada de permissões, agências, CPF nem
-# datas: são colunas que ninguém lê ali e que fazem a resposta crescer.
+# O seletor desenha foto + nome + e-mail — e DE ONDE a pessoa é. Nada de
+# permissões, CPF nem datas: colunas que ninguém lê ali e que fazem a resposta
+# crescer.
 CAMPOS_DO_SELETOR_ENXUTO = ('id', 'first_name', 'last_name', 'username', 'email',
                             'permissions__avatar')
 
@@ -922,11 +950,38 @@ def user_seletor(request):
         tamanho = _page_size_do_seletor(request.query_params.get('page_size'))
 
     from django.core.paginator import Paginator
+    from .equipe import e_da_operadora
+
+    """A OPERADORA VEM PRIMEIRO, sempre.
+
+    Pedido do Fred (29/09/2026), no filtro de usuário do Log: *"quero diferença
+    entre os usuários da operadora e os de agência; as primeiras opções são
+    sempre os da operadora"*. E é a casa dele: procurar quem fez alguma coisa
+    começa pela equipe — só que a ordem alfabética punha duas mil contas de
+    agência na frente, e a primeira página não tinha ninguém de dentro.
+
+    A ordem é `operadora primeiro, depois nome`, e vai junto DE ONDE a pessoa é
+    (`agencia`): sem o rótulo, dois nomes iguais em lados diferentes do balcão
+    ficam indistinguíveis na lista.
+    """
     # `.values()` em vez de instanciar User: o seletor lê cinco colunas, e é a
     # mesma economia da listagem (nada de UserPermissions com 465 campos).
-    pagina = Paginator(users.order_by('first_name', 'last_name', 'username')
-                            .values(*CAMPOS_DO_SELETOR_ENXUTO), tamanho)
+    users = users.annotate(e_da_operadora=e_da_operadora())
+    ordenado = (users.order_by('-e_da_operadora', 'first_name', 'last_name', 'username')
+                     .values(*CAMPOS_DO_SELETOR_ENXUTO, 'e_da_operadora'))
+    pagina = Paginator(ordenado, tamanho)
     atual = pagina.get_page(request.query_params.get('page'))   # trata página inválida
+    # O nome da agência vem em UMA consulta para a página inteira: uma por linha
+    # seria o N+1 de sempre, e são vinte linhas por abertura de menu.
+    de_agencia = [r['id'] for r in atual if not r['e_da_operadora']]
+    agencias = {}
+    if de_agencia:
+        from agencies.models import AgencyMember
+        for vinculo in (AgencyMember.objects
+                        .filter(user_id__in=de_agencia)
+                        .select_related('agency')
+                        .order_by('id')):
+            agencias.setdefault(vinculo.user_id, vinculo.agency.name if vinculo.agency else '')
     return Response({
         'count': pagina.count,
         'results': [{
@@ -934,6 +989,8 @@ def user_seletor(request):
             'full_name':  f"{r['first_name']} {r['last_name']}".strip() or r['username'],
             'email':      r['email'],
             'avatar_url': _url_do_avatar(r['permissions__avatar']),
+            'operadora':  bool(r['e_da_operadora']),
+            'agencia':    agencias.get(r['id'], ''),
         } for r in atual],
     })
 
