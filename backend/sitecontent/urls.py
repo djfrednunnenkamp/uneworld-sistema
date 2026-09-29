@@ -7,4 +7,5 @@ urlpatterns = [
     path('home/cards/<str:slug>/', views.home_destination_card, name='sitecontent-home-card'),
     path('site/', views.site_content, name='sitecontent-site'),
     path('publish/', views.publish_site, name='sitecontent-publish'),
+    path('publish/status/', views.publish_status, name='sitecontent-publish-status'),
 ]
