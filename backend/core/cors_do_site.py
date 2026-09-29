@@ -17,6 +17,8 @@ from django.conf import settings
 PORTAS_PUBLICAS = frozenset({
     '/api/leads/capturar/',
     '/api/curriculos/enviar/',
+    # Prévia do roteiro no site: sem sessão, protegida pelo token assinado.
+    '/api/itineraries/site-preview-data/',
 })
 
 
