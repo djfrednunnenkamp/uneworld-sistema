@@ -1480,6 +1480,13 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return ItineraryListSerializer if self.action == 'list' else ItinerarySerializer
 
     def get_permissions(self):
+        if self.action == 'site_preview_data':
+            # Porta pública da prévia no site: quem vale é o token assinado
+            # (ver `itineraries/previa_no_site.py`), não a sessão.
+            return [AllowAny()]
+        if self.action == 'site_preview':
+            return [RequirePermission('roteiros_view', 'roteiros_open', 'roteiros_edit',
+                                      'roteiros_create', 'roteiros_publish')()]
         if self.action == 'destroy':
             # Excluir exige 'roteiros_delete' — MAS o dono pode excluir o próprio
             # rascunho mesmo sem essa permissão (checado no destroy()). Por isso o
@@ -1620,6 +1627,23 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     # ── Publicação: tira a FOTO do estado atual (published_data) e liga is_published.
     # É o que o site público mostra; editar depois não muda a foto até republicar. ──
+    # ── PRÉVIA NO SITE (29/09): o link que abre o roteiro como ele vai ficar no
+    # site, com os dados de agora — ver `itineraries/previa_no_site.py`. ──
+    @action(detail=True, methods=['post'], url_path='site-preview')
+    def site_preview(self, request, pk=None):
+        from .previa_no_site import gerar_link
+        obj = self.get_object()   # quem não vê o roteiro não gera prévia dele
+        return Response(gerar_link(obj.pk, request.user))
+
+    @action(detail=False, methods=['get'], url_path='site-preview-data',
+            permission_classes=[AllowAny], authentication_classes=[])
+    def site_preview_data(self, request):
+        from .previa_no_site import LinkInvalido, dados_da_previa
+        try:
+            return Response(dados_da_previa(request.query_params.get('t', '')))
+        except LinkInvalido as e:
+            return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
+
     @action(detail=True, methods=['post'])
     def publish(self, request, pk=None):
         obj = self.get_object()
