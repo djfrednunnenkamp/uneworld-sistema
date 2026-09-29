@@ -1,11 +1,11 @@
 """Prévia do roteiro no site (29/09/2026) — `itineraries/previa_no_site.py`."""
 from django.contrib.auth.models import User
 from django.core import signing
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from itineraries.models import Itinerary
-from itineraries.previa_no_site import SAL
+from itineraries.previa_no_site import SAL, gerar_link
 from users_api.models import UserPermissions
 
 SITE = 'https://d1c8czizd18mlr.cloudfront.net'
@@ -39,6 +39,17 @@ class PreviaNoSiteTest(TestCase):
         for chave in ('hoteis', 'saidas', 'voosPorSaida', 'documentos', 'barcos', 'terrestres', 'pernasPorSaida', 'cambio', 'site'):
             self.assertIn(chave, r.data)
         self.assertEqual(r['Access-Control-Allow-Origin'], SITE)
+
+    @override_settings(ALLOWED_HOSTS=['api.exemplo.com'])
+    def test_chamadas_internas_usam_o_host_de_verdade(self):
+        """Em produção o `ALLOWED_HOSTS` não tem o `testserver` do
+        APIRequestFactory: as chamadas internas estouravam DisallowedHost e a
+        prévia voltava 400 (29/09)."""
+        t = gerar_link(self.rot.id, self.u)['token']
+        r = APIClient().get('/api/itineraries/site-preview-data/', {'t': t},
+                            HTTP_HOST='api.exemplo.com', HTTP_ORIGIN=SITE, secure=True)
+        self.assertEqual(r.status_code, 200, getattr(r, 'data', r.content[:200]))
+        self.assertEqual(r.data['detalhe']['name'].upper(), 'ROTEIRO VIVO')
 
     def test_sem_token_adulterado_ou_vencido_nao_sai_nada(self):
         c = APIClient()
