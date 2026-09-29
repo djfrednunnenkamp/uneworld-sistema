@@ -1640,7 +1640,7 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def site_preview_data(self, request):
         from .previa_no_site import LinkInvalido, dados_da_previa
         try:
-            return Response(dados_da_previa(request.query_params.get('t', '')))
+            return Response(dados_da_previa(request.query_params.get('t', ''), request))
         except LinkInvalido as e:
             return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
 
