@@ -53,8 +53,16 @@ def _ler_token(token):
     return int(dados['i']), user
 
 
-def _chamar(view, user, params=None, **kwargs):
-    req = APIRequestFactory().get('/', params or {})
+# O que a chamada interna herda da requisição de verdade. Sem isto o
+# APIRequestFactory usa o host `testserver`, que o `ALLOWED_HOSTS` de produção
+# recusa (DisallowedHost → 400), e os endereços absolutos sairiam errados.
+_HERDADOS = ('HTTP_HOST', 'HTTP_X_FORWARDED_HOST', 'HTTP_X_FORWARDED_PROTO', 'HTTP_X_FORWARDED_PORT',
+             'SERVER_NAME', 'SERVER_PORT', 'wsgi.url_scheme')
+
+
+def _chamar(view, user, params=None, origem=None, **kwargs):
+    extra = {k: origem.META[k] for k in _HERDADOS if origem is not None and k in origem.META}
+    req = APIRequestFactory().get('/', params or {}, **extra)
     force_authenticate(req, user=user)
     resp = view(req, **kwargs)
     if resp.status_code >= 400:
@@ -66,7 +74,7 @@ def _chamar(view, user, params=None, **kwargs):
     return dados
 
 
-def dados_da_previa(token):
+def dados_da_previa(token, origem=None):
     """O pacote que o site precisa para montar o roteiro — o mesmo formato que o
     `carregarCru` do site monta no build."""
     from config_api.views import ExchangeRateViewSet
@@ -75,13 +83,13 @@ def dados_da_previa(token):
 
     itinerary_id, user = _ler_token(token)
 
-    detalhe = _chamar(v.ItineraryViewSet.as_view({'get': 'retrieve'}), user, pk=itinerary_id)
+    detalhe = _chamar(v.ItineraryViewSet.as_view({'get': 'retrieve'}), user, origem=origem, pk=itinerary_id)
     if detalhe is None:
         raise LinkInvalido('Roteiro não encontrado.')
     detalhe = dict(detalhe)
     detalhe.pop('published_data', None)
 
-    lista = lambda vs, params: _chamar(vs.as_view({'get': 'list'}), user, params) or []  # noqa: E731
+    lista = lambda vs, params: _chamar(vs.as_view({'get': 'list'}), user, params, origem) or []  # noqa: E731
     por_roteiro = {'itinerary': str(itinerary_id)}
     saidas = lista(v.ItineraryDepartureViewSet, por_roteiro)
     terrestres = lista(v.ItineraryTerrestreDepartureViewSet, por_roteiro)
@@ -97,5 +105,5 @@ def dados_da_previa(token):
         # O que a página do roteiro lê de fora do roteiro: a cotação do dia e o
         # estilo de mapa padrão do site.
         'cambio': lista(ExchangeRateViewSet, {}),
-        'site': _chamar(site_content, user) or {},
+        'site': _chamar(site_content, user, origem=origem) or {},
     }
