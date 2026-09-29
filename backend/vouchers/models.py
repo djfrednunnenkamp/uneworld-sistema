@@ -136,3 +136,47 @@ class VoucherTemplate(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class ComboPreViagem(models.Model):
+    """O COMBO JÁ MONTADO de uma lista — para não montar de novo a cada clique.
+
+    Pedido do Fred (28/09/2026): *"toda vez que eu clico ali no botão ele tá
+    regenerando os combos, mas eu geralmente só vou fazer isso uma vez"*. Montar
+    o combo é caro (uma dúzia de PDFs desenhados no navegador, com foto), e o
+    resultado é sempre o mesmo enquanto a viagem não muda — enquanto isso, o
+    guia já está com o endereço na mão.
+
+    Esta linha é a MEMÓRIA do que foi montado: qual pasta guarda os arquivos,
+    QUAIS PEÇAS foram escolhidas e a IMPRESSÃO DIGITAL dos dados que entraram
+    (passageiros, hotéis, roteiro, texto do seguro). A impressão é calculada no
+    navegador — é lá que os PDFs são feitos, e portanto é lá que se sabe o que
+    entra neles — e aqui ela é só guardada. Quando a pessoa abre o pop-up, o
+    navegador recalcula a impressão com os dados de agora e compara: igual,
+    mostra o combo que existe; diferente, avisa que a viagem mudou e oferece
+    refazer.
+
+    Os ARQUIVOS continuam no Drive (dono, lixeira, auditoria, link que se
+    desliga, contagem de aberturas). Esta tabela não guarda arquivo nenhum.
+    """
+    passenger_list = models.OneToOneField('trips.PassengerList', on_delete=models.CASCADE,
+                                          related_name='combo_pre_viagem',
+                                          verbose_name='Lista')
+    # A pasta some quando alguém a exclui de vez pelo Drive; a memória fica sem
+    # pasta e o pop-up trata como "não há combo" — em vez de estourar.
+    folder     = models.ForeignKey('drive.DriveNode', null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name='+',
+                                   verbose_name='Pasta no Drive')
+    impressao  = models.CharField('Impressão digital dos dados', max_length=64, blank=True, default='')
+    pecas      = models.JSONField('Peças escolhidas', default=dict, blank=True)
+    gerado_em  = models.DateTimeField('Gerado em', auto_now=True)
+    gerado_por = models.ForeignKey('auth.User', null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name='+',
+                                   verbose_name='Gerado por')
+
+    class Meta:
+        verbose_name = 'Combo pré-viagem'
+        verbose_name_plural = 'Combos pré-viagem'
+
+    def __str__(self):
+        return f'Combo: {self.passenger_list.name}'

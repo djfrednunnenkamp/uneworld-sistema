@@ -226,12 +226,25 @@ class DrivePublicLink(models.Model):
     # passaporte de quarenta pessoas: um endereço encaminhado por engano abre
     # tudo. Com senha, o endereço deixa de ser suficiente.
     #
-    # É HASH pelo motivo de sempre: a senha que a agência escolhe costuma ser
-    # a mesma de outras coisas, e um vazamento do banco não pode entregá-la.
-    # Guardá-la em claro também permitiria mostrá-la depois na tela — e essa
-    # conveniência é exatamente o que não se quer.
+    # É HASH pelo motivo de sempre: um vazamento do banco não pode entregar a
+    # senha. É o `senha_hash` que CONFERE quem digita, e ele não mudou.
     senha_hash = models.CharField('Senha (hash)', max_length=256, blank=True,
                                   default='', db_default='')
+    # ...E UMA CÓPIA QUE DÁ PARA LER DE VOLTA, cifrada (ver `core/segredo.py`).
+    #
+    # Aqui a casa abriu uma exceção, pedida pelo Fred (28/09/2026): *"se eu já
+    # gerei a senha do link, ela tem que aparecer, para não precisar ficar
+    # regenerando o link toda hora que eu esqueci a senha"*. A senha do link não
+    # é credencial de ninguém — é uma palavra combinada entre a operadora e o
+    # guia, gerada pelo sistema, que viaja por um caminho diferente do endereço.
+    # Quem a definiu precisa repeti-la ao telefone três dias depois; não poder
+    # lê-la fazia TROCAR a senha (e avisar o guia de novo) a cada esquecimento.
+    #
+    # Cifrada com chave derivada da SECRET_KEY: o banco sozinho não entrega. E
+    # ela é só para MOSTRAR a quem já pode mandar o link — a porta continua
+    # conferindo pelo hash.
+    senha_guardada = models.TextField('Senha (cifrada, para mostrar ao dono)',
+                                      blank=True, default='', db_default='')
 
     # QUEM É VOCÊ? — o material do guia pede o CPF e a data de nascimento.
     #
@@ -267,11 +280,29 @@ class DrivePublicLink(models.Model):
         """Este link pede CPF e data de nascimento do guia?"""
         return self.lista_do_guia_id is not None
 
+    # Os dois campos da senha andam SEMPRE juntos — quem salva um salva o
+    # outro, senão o que se mostra na tela deixa de ser o que a porta confere.
+    CAMPOS_DA_SENHA = ['senha_hash', 'senha_guardada']
+
     def definir_senha(self, texto):
         """Guarda a senha (ou tira a proteção, com vazio/None)."""
         from django.contrib.auth.hashers import make_password
+        from core.segredo import guardar_segredo
         texto = (texto or '').strip()
         self.senha_hash = make_password(texto) if texto else ''
+        self.senha_guardada = guardar_segredo(texto)
+
+    @property
+    def senha_visivel(self):
+        """A senha em texto, para mostrar a quem PODE mandar o link.
+
+        Vazio quando não há senha — e também quando a cópia cifrada não abre
+        (link de antes desta cópia existir, ou SECRET_KEY trocada). Aí a tela
+        diz que há senha e que ela não pode mais ser lida, em vez de mentir
+        dizendo que não há.
+        """
+        from core.segredo import ler_segredo
+        return ler_segredo(self.senha_guardada)
 
     def confere_senha(self, texto):
         """A senha digitada abre este link?

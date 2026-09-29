@@ -177,6 +177,8 @@ TRACKED_MODELS = {
     'VoucherTemplate':          'Template de voucher',
     'ConfigSpecialNeed':        'Necessidade especial',
     'ConfigCostCategory':       'Categoria de custo',
+    'ConfigTrainingCategory':   'Categoria de treinamento',
+    'ConfigSpeaker':            'Palestrante',
     'ConfigPricingSkeleton':    'Esqueleto de valores',
     'ConfigPricingSkeletonItem': 'Linha do esqueleto de valores',
     'ConfigFlightSegment':      'Segmento de voo (custo)',

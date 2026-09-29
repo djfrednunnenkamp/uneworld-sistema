@@ -38,6 +38,8 @@ router.register('banks',                views.BankViewSet,               basenam
 router.register('ai-prompts',            views.AIPromptViewSet,           basename='ai-prompt')
 router.register('bank-account-types',   views.BankAccountTypeViewSet,    basename='bank-account-type')
 router.register('cost-categories',       views.CostCategoryViewSet,       basename='cost-category')
+router.register('training-categories',   views.TrainingCategoryViewSet,   basename='training-category')
+router.register('speakers',              views.SpeakerViewSet,            basename='speaker')
 router.register('pricing-skeletons',     views.PricingSkeletonViewSet,    basename='pricing-skeleton')
 router.register('job-roles',             views.JobRoleViewSet,            basename='job-role')
 router.register('teams',                 views.TeamViewSet,               basename='team')

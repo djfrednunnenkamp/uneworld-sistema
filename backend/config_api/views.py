@@ -33,6 +33,7 @@ from .models import (ConfigProfession, ConfigSpecialNeed, ConfigLanguage, Config
                      ConfigTerrestreCompany, DocumentTemplateConfig, ConfigJobRole, ConfigTeam,
                      ReservationSettings, PaymentSettings, AIConnector,
                      CardBrand, PaymentGateway, GatewayFee,
+    ConfigTrainingCategory, ConfigSpeaker,
 )
 from config_api.nomesDeLugar import ids_com_nome_exato, ids_que_casam
 from users_api.permissions import IsSuperUser, RequirePermission
@@ -1021,6 +1022,80 @@ class CostCategoryViewSet(viewsets.ModelViewSet):
         qs = ConfigCostCategory.objects.all()
         q = self.request.query_params.get('q', '').strip()
         return qs.filter(name__icontains=q) if q else qs
+
+
+class TrainingCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigTrainingCategory
+        fields = ['id', 'name']
+
+
+class TrainingCategoryViewSet(viewsets.ModelViewSet):
+    """As categorias que o cadastro de treinamento oferece no campo de seleção.
+
+    LER é de quem está logado, como em toda lista de Configurações que alimenta
+    um formulário: quem cadastra um treinamento precisa ver a lista para
+    escolher, e pode não ter permissão nenhuma de Configurações. ESCREVER é de
+    Configurações (`settings_training_categories`).
+    """
+    serializer_class = TrainingCategorySerializer
+    pagination_class = None
+    get_permissions = _settings_perm('settings_training_categories')
+
+    def get_queryset(self):
+        qs = ConfigTrainingCategory.objects.all()
+        q = self.request.query_params.get('q', '').strip()
+        return qs.filter(name__icontains=q) if q else qs
+
+
+class SpeakerSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ConfigSpeaker
+        fields = ['id', 'name']
+
+
+class SpeakerViewSet(viewsets.ModelViewSet):
+    """Os palestrantes que o cadastro de treinamento oferece.
+
+    ESCREVER AQUI TAMBÉM É DE QUEM CADASTRA TREINAMENTO, e essa é a diferença
+    para as outras listas de Configurações. O pedido do Fred foi explícito:
+    *"tem que ter um botãozinho adicionar palestrante… ele já vai lá pras
+    configurações e automaticamente é selecionado"*. Quem está montando o
+    treinamento descobre ali, procurando e não achando, que a pessoa ainda não
+    existe — mandá-la a Configurações (onde pode nem ter permissão) para digitar
+    um nome é o tipo de volta que faz alguém desistir e escrever livre de novo.
+
+    Continua valendo a régua de Configurações para quem cuida da lista lá
+    (`settings_speakers`): o que se acrescenta aqui é a permissão de
+    treinamento, e só para CRIAR — editar e apagar seguem sendo de lá, porque
+    mexem no que já está escolhido em outros treinamentos.
+    """
+    serializer_class = SpeakerSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = ConfigSpeaker.objects.all()
+        q = self.request.query_params.get('q', '').strip()
+        return qs.filter(name__icontains=q) if q else qs
+
+    def get_permissions(self):
+        """O mesmo desenho de `_settings_perm`, com UMA porta a mais no criar.
+
+        Editar e apagar continuam sendo de Configurações: eles mexem no nome que
+        outros treinamentos já escolheram. Criar é a exceção pedida — e criar um
+        palestrante a mais não estraga nada de ninguém.
+        """
+        if self.action == 'create':
+            return [RequirePermission('manage_settings', 'settings_speakers',
+                                      'settings_speakers_edit',
+                                      'trainings_create', 'trainings_edit')()]
+        if self.action == 'destroy':
+            return [RequirePermission('manage_settings', 'settings_speakers',
+                                      'settings_speakers_delete')()]
+        if self.action in ('update', 'partial_update'):
+            return [RequirePermission('manage_settings', 'settings_speakers',
+                                      'settings_speakers_edit')()]
+        return [IsAuthenticated()]
 
 
 class FlightSegmentSerializer(serializers.ModelSerializer):

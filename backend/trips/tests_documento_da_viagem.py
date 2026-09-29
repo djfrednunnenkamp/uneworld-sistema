@@ -210,7 +210,11 @@ class EscolhaNaListaTest(APITestCase):
         e = ListEnrollment.objects.create(passenger_list=self.internacional, passenger=self.pax)
         dados = ListEnrollmentSerializer(e).data['selected_passport_data']
         self.assertIn('preview_url', dados)
-        self.assertTrue(dados['preview_url'].endswith('/preview/'))
+        # O endereço leva o SELO de frescor (`?r=`): ele muda quando o arquivo,
+        # o corte ou o giro mudam, e é o que faz o navegador largar a cópia
+        # velha — a prévia é servida com cache de uma hora. Ver core/recorte.py.
+        self.assertIn('/preview/', dados['preview_url'])
+        self.assertRegex(dados['preview_url'], r'/preview/\?r=[0-9a-f]{12}$')
         self.assertEqual(dados['mime_type'], 'image/jpeg')
 
 

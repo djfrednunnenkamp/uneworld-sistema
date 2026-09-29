@@ -23,3 +23,8 @@ Thumbs.db
 
 # Configuração local do Claude Code
 .claude/
+
+# Cópias locais das miniaturas (core/thumbs.py). É um CACHE: apagar não perde
+# nada, porque o original e a miniatura continuam no bucket.
+.cache-miniaturas/
+backend/.cache-miniaturas/
