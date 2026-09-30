@@ -73,13 +73,41 @@ class ContactPersonSerializer(serializers.ModelSerializer):
     def get_photo_url(self, obj):
         """A foto que o site mostra: a da pessoa, se alguém subiu uma aqui;
         senão a do usuário. Hoje `photo` está vazia nas 20 pessoas e o avatar
-        existe em 18 delas — na prática, quem responde é o usuário."""
+        existe em 18 delas — na prática, quem responde é o usuário.
+
+        Quem desmarcou "foto" no cadastro não manda foto nenhuma: nem a do
+        usuário, nem a gravada aqui. Ver `to_representation`."""
+        perms = self._perms(obj)
+        if perms is not None and not perms.site_show_photo:
+            return ''
         if obj.photo:
             return obj.photo.url
-        perms = self._perms(obj)
         if perms and perms.avatar:
             return perms.avatar.url
         return ''
+
+    def to_representation(self, obj):
+        """O QUE ESTÁ DESMARCADO NÃO SAI DAQUI — não sai vazio na página, some
+        do payload (pedido do Fred, 30/09/2026: o dropdown ao lado do "aparecer
+        no site", com telefone, e-mail e foto).
+
+        Some de verdade, em vez de ir e o site esconder: este endpoint é o que o
+        build do site lê, e um telefone que ninguém quer publicado não tem por
+        que atravessar a rede. Os campos continuam GRAVÁVEIS — só a leitura
+        respeita a escolha —, para o dado não se perder ao religar a opção."""
+        d = super().to_representation(obj)
+        perms = self._perms(obj)
+        if perms is None:
+            return d
+        if not perms.site_show_phone:
+            d['phone'] = ''
+            d['whatsapp_number'] = ''
+        if not perms.site_show_email:
+            d['email'] = ''
+        if not perms.site_show_photo:
+            d['photo'] = None
+            d['photo_url'] = ''
+        return d
 
     def get_role_effective(self, obj):
         """O cargo: o do cadastro de Usuários manda. Sem usuário (ou sem cargo

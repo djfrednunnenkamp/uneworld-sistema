@@ -19,35 +19,94 @@ Duas regras moram aqui, as duas pedidas pelo Fred em 28/09/2026.
 from .models import ComboPreViagem
 
 
+#: A pasta que GUARDA as pastas dos combos.
+#:
+#: Pedido do Fred (29/09/2026): *"ele vai gerar uma pasta pra cada voucher; faz
+#: uma pasta e bota todas as subpastas dentro dela"*. Cada viagem vira uma
+#: pasta, e num ano isso são dezenas delas soltas na raiz dos Documentos da
+#: empresa — onde moram também os documentos que não têm nada a ver com combo.
+#: Juntas num lugar só, elas viram UMA linha na raiz.
+NOME_DA_PASTA_MAE = 'Combos pré-viagem'
+
+
 def nome_da_pasta(pl):
     return f'Combo pré-viagem — {pl.name}'[:255]
+
+
+def pasta_mae(criar_para=None):
+    """A pasta que guarda os combos — achada de três jeitos, nesta ordem.
+
+    1. O PAI DE UM COMBO QUE JÁ EXISTE. É o que faz a pasta continuar sendo a
+       mesma depois de alguém renomeá-la na tela: procurar só pelo nome criaria
+       uma segunda pasta no dia em que "Combos pré-viagem" virasse "Combos".
+    2. Uma pasta com o nome padrão, na raiz da empresa.
+    3. Não achou e pode criar? Cria.
+    """
+    from drive.models import DriveNode
+
+    de_um_combo = (ComboPreViagem.objects
+                   .exclude(folder__isnull=True)
+                   .exclude(folder__parent__isnull=True)
+                   .filter(folder__is_deleted=False, folder__parent__is_deleted=False)
+                   .select_related('folder__parent')
+                   .order_by('-gerado_em')
+                   .first())
+    if de_um_combo:
+        return _para_a_empresa(de_um_combo.folder.parent)
+
+    achada = DriveNode.objects.filter(kind='folder', parent__isnull=True, scope='empresa',
+                                      name=NOME_DA_PASTA_MAE, is_deleted=False).first()
+    if achada:
+        return achada
+    if criar_para is None:
+        return None
+    return DriveNode.objects.create(owner=criar_para, kind='folder',
+                                    name=NOME_DA_PASTA_MAE, scope='empresa')
 
 
 def pasta_do_combo(pl, criar_para=None):
     """A pasta desta viagem no Drive, no espaço da empresa.
 
-    Procura em três lugares, nesta ordem: a memória do combo, uma pasta da
-    empresa com o nome da viagem e — para os combos feitos antes desta regra —
-    uma pasta PESSOAL com o mesmo nome, que é então mudada de espaço. Esse
-    último caso é o do Fred: o combo que já estava em "Meus Documentos" muda de
-    lugar sozinho no primeiro uso, sem virar uma segunda pasta com o mesmo nome.
+    Ela vive DENTRO da pasta-mãe (ver `pasta_mae`). Procura em três lugares,
+    nesta ordem: a memória do combo, uma pasta com o nome da viagem (na mãe ou
+    na raiz) e — para os combos feitos antes desta regra — uma pasta PESSOAL com
+    o mesmo nome. Nos dois últimos casos ela é mudada de lugar, em vez de virar
+    uma segunda pasta com o mesmo nome: criar outra mataria o link que já foi
+    mandado ao guia.
     """
     from drive.models import DriveNode
 
     memoria = ComboPreViagem.objects.filter(passenger_list=pl).select_related('folder').first()
     if memoria and memoria.folder and not memoria.folder.is_deleted:
-        return _para_a_empresa(memoria.folder)
+        return _arrumar(memoria.folder, criar_para)
 
     nome = nome_da_pasta(pl)
-    achada = (DriveNode.objects.filter(kind='folder', parent__isnull=True, name=nome,
-                                       is_deleted=False, scope='empresa').first()
-              or DriveNode.objects.filter(kind='folder', parent__isnull=True, name=nome,
-                                          is_deleted=False).first())
+    achada = (DriveNode.objects.filter(kind='folder', name=nome, is_deleted=False,
+                                       scope='empresa').first()
+              or DriveNode.objects.filter(kind='folder', name=nome, is_deleted=False).first())
     if achada:
-        return _para_a_empresa(achada)
+        return _arrumar(achada, criar_para)
     if criar_para is None:
         return None
-    return DriveNode.objects.create(owner=criar_para, kind='folder', name=nome, scope='empresa')
+    return DriveNode.objects.create(owner=criar_para, kind='folder', name=nome, scope='empresa',
+                                    parent=pasta_mae(criar_para))
+
+
+def _arrumar(pasta, criar_para=None):
+    """Põe uma pasta de combo no espaço e no lugar certos, sem recriá-la.
+
+    Os combos feitos antes desta regra estão na raiz (ou no Drive pessoal de
+    quem gerou). Movê-los é o que faz a arrumação valer também para o que já
+    existe — e mover não mexe no link: ele aponta para a pasta, não para o
+    caminho dela.
+    """
+    pasta = _para_a_empresa(pasta)
+    if pasta.parent_id is None:
+        mae = pasta_mae(criar_para or pasta.owner)
+        if mae is not None and mae.pk != pasta.pk:
+            pasta.parent = mae
+            pasta.save(update_fields=['parent'])
+    return pasta
 
 
 def _para_a_empresa(pasta):

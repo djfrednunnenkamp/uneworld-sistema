@@ -167,6 +167,8 @@ class ListaSoComOQueATelaDesenhaTest(APITestCase):
     DO_CADASTRO = {
         'avatar_original_url', 'avatar_crop', 'lock_photo', 'lock_profile',
         'storage_limit_bytes', 'require_two_factor', 'show_on_site', 'job_role',
+        # O que, dentro do "aparece no site", o site mostra desta pessoa.
+        'site_show_phone', 'site_show_email', 'site_show_photo',
         'job_role_por_regiao',
         'seller_commission_percent', 'two_factor_enabled', 'needs_terms_acceptance',
         'permissions',

@@ -71,6 +71,14 @@ def _data_de_aniversario(valor):
         return None, 'Data de aniversário inválida. Use o formato AAAA-MM-DD.'
 
 
+# O QUE, dentro do "aparece no site", o site mostra da pessoa. Vive numa
+# constante porque aparece em três lugares — o payload, os dois caminhos de
+# gravação e os GUARDAS que decidem se a linha de permissões é tocada. Campo
+# novo esquecido no guarda é gravado só quando outro campo vem junto, e some
+# sozinho quando vem sozinho: foi o que o teste pegou em 30/09/2026.
+MARCAS_DO_SITE = ('site_show_phone', 'site_show_email', 'site_show_photo')
+
+
 def _estados_do_cargo(job_role_id, valor):
     """OS ESTADOS DESTA PESSOA — e quando eles valem.
 
@@ -407,6 +415,10 @@ def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
         'team':          perms.team_id,
         'team_name':     perms.team.name if perms.team_id else None,
         'show_on_site':  perms.show_on_site,
+        # O que, dentro do "aparece no site", o site mostra desta pessoa.
+        'site_show_phone': perms.site_show_phone,
+        'site_show_email': perms.site_show_email,
+        'site_show_photo': perms.site_show_photo,
         'avatar_url':   perms.avatar.url if perms.avatar else None,
         'avatar_original_url': perms.avatar_original.url if perms.avatar_original else None,
         'avatar_crop':  perms.avatar_crop or {},
@@ -492,9 +504,36 @@ def login_view(request):
 
     user = authenticate(request, username=user_obj.username, password=password)
     if user is None:
+        """SENHA CERTA E CONTA FECHADA NÃO É "SENHA ERRADA".
+
+        `authenticate` recusa conta inativa ANTES de chegar aqui, então quem foi
+        bloqueado recebia "e-mail ou senha inválidos" e ia procurar a senha que
+        não tinha esquecido. Conferindo a senha por conta própria dá para
+        separar os dois casos — e dizer o motivo só a quem PROVOU saber a senha
+        não conta nada a quem está adivinhando.
+        """
+        if user_obj.check_password(password):
+            from agencies.cascata import porque_nao_entra
+            return Response({'error': porque_nao_entra(user_obj) or 'Usuário desativado.'}, status=400)
         return Response({'error': 'E-mail ou senha inválidos.'}, status=400)
     if not user.is_active:
-        return Response({'error': 'Usuário desativado.'}, status=400)
+        """A SEGUNDA CONFERÊNCIA DA PORTA DA AGÊNCIA.
+
+        A conta já sai bloqueada pelo sinal (`agencies/cascata.py`), então este
+        `if` normalmente basta. O que se acrescenta aqui é o MOTIVO: "usuário
+        desativado" faz a pessoa ligar para a operadora perguntando o que houve
+        com a conta dela, quando o que houve foi com a agência. E, se algum dia
+        uma linha escapar por um caminho novo, é aqui que a porta continua
+        fechada — a regra vale mesmo que o dado esteja errado.
+        """
+        from agencies.cascata import porque_nao_entra
+        recado = porque_nao_entra(user)
+        return Response({'error': recado or 'Usuário desativado.'}, status=400)
+    from agencies.cascata import situacao_que_a_agencia_manda, porque_nao_entra as _porque
+    if situacao_que_a_agencia_manda(user) != '':
+        # Conta ativa mas agência fora do ar: o dado ficou para trás em algum
+        # caminho que não passou pelo sinal. A porta fecha assim mesmo.
+        return Response({'error': _porque(user)}, status=400)
 
     # ── Segunda etapa, quando a conta tem 2FA ativo ──────────────────────────
     # A senha certa NÃO cria sessão aqui: sai apenas um desafio de vida curta,
@@ -811,8 +850,9 @@ SELETOR_PAGE_SIZE     = 20    # o que cabe numa lista suspensa sem rolar até o 
 SELETOR_PAGE_SIZE_MAX = 50    # teto: ninguém usa o seletor para baixar a base
 SELETOR_MAX_IDS       = 50    # rótulos já escolhidos em UMA tela
 
-# O seletor desenha foto + nome + e-mail. Nada de permissões, agências, CPF nem
-# datas: são colunas que ninguém lê ali e que fazem a resposta crescer.
+# O seletor desenha foto + nome + e-mail — e DE ONDE a pessoa é. Nada de
+# permissões, CPF nem datas: colunas que ninguém lê ali e que fazem a resposta
+# crescer.
 CAMPOS_DO_SELETOR_ENXUTO = ('id', 'first_name', 'last_name', 'username', 'email',
                             'permissions__avatar')
 
@@ -922,11 +962,38 @@ def user_seletor(request):
         tamanho = _page_size_do_seletor(request.query_params.get('page_size'))
 
     from django.core.paginator import Paginator
+    from .equipe import e_da_operadora
+
+    """A OPERADORA VEM PRIMEIRO, sempre.
+
+    Pedido do Fred (29/09/2026), no filtro de usuário do Log: *"quero diferença
+    entre os usuários da operadora e os de agência; as primeiras opções são
+    sempre os da operadora"*. E é a casa dele: procurar quem fez alguma coisa
+    começa pela equipe — só que a ordem alfabética punha duas mil contas de
+    agência na frente, e a primeira página não tinha ninguém de dentro.
+
+    A ordem é `operadora primeiro, depois nome`, e vai junto DE ONDE a pessoa é
+    (`agencia`): sem o rótulo, dois nomes iguais em lados diferentes do balcão
+    ficam indistinguíveis na lista.
+    """
     # `.values()` em vez de instanciar User: o seletor lê cinco colunas, e é a
     # mesma economia da listagem (nada de UserPermissions com 465 campos).
-    pagina = Paginator(users.order_by('first_name', 'last_name', 'username')
-                            .values(*CAMPOS_DO_SELETOR_ENXUTO), tamanho)
+    users = users.annotate(e_da_operadora=e_da_operadora())
+    ordenado = (users.order_by('-e_da_operadora', 'first_name', 'last_name', 'username')
+                     .values(*CAMPOS_DO_SELETOR_ENXUTO, 'e_da_operadora'))
+    pagina = Paginator(ordenado, tamanho)
     atual = pagina.get_page(request.query_params.get('page'))   # trata página inválida
+    # O nome da agência vem em UMA consulta para a página inteira: uma por linha
+    # seria o N+1 de sempre, e são vinte linhas por abertura de menu.
+    de_agencia = [r['id'] for r in atual if not r['e_da_operadora']]
+    agencias = {}
+    if de_agencia:
+        from agencies.models import AgencyMember
+        for vinculo in (AgencyMember.objects
+                        .filter(user_id__in=de_agencia)
+                        .select_related('agency')
+                        .order_by('id')):
+            agencias.setdefault(vinculo.user_id, vinculo.agency.name if vinculo.agency else '')
     return Response({
         'count': pagina.count,
         'results': [{
@@ -934,6 +1001,8 @@ def user_seletor(request):
             'full_name':  f"{r['first_name']} {r['last_name']}".strip() or r['username'],
             'email':      r['email'],
             'avatar_url': _url_do_avatar(r['permissions__avatar']),
+            'operadora':  bool(r['e_da_operadora']),
+            'agencia':    agencias.get(r['id'], ''),
         } for r in atual],
     })
 
@@ -1078,7 +1147,8 @@ def user_create(request):
 
     if ('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data
             or 'seller_commission_percent' in data or 'job_role' in data
-            or 'job_role_states' in data or 'team' in data or 'show_on_site' in data):
+            or 'job_role_states' in data or 'team' in data or 'show_on_site' in data
+            or any(c in data for c in MARCAS_DO_SITE)):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
@@ -1104,6 +1174,9 @@ def user_create(request):
             fields.append('job_role_states')
         if 'show_on_site' in data:
             perms.show_on_site = bool(data.get('show_on_site')); fields.append('show_on_site')
+        for campo in MARCAS_DO_SITE:
+            if campo in data:
+                setattr(perms, campo, bool(data.get(campo))); fields.append(campo)
         perms.save(update_fields=fields)
 
     # Sempre envia convite por e-mail para o novo usuário definir a própria senha
@@ -1265,6 +1338,7 @@ def user_update(request, pk):
     if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data or 'team' in data
             or 'job_role_states' in data
             or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
+            or any(c in data for c in MARCAS_DO_SITE)
             or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
         perms = get_user_permissions(user)
@@ -1294,6 +1368,9 @@ def user_update(request, pk):
             fields.append('job_role_states')
         if 'show_on_site' in data:
             perms.show_on_site = bool(data.get('show_on_site')); fields.append('show_on_site')
+        for campo in MARCAS_DO_SITE:
+            if campo in data:
+                setattr(perms, campo, bool(data.get(campo))); fields.append(campo)
         if 'lock_photo' in data:
             perms.lock_photo = bool(data.get('lock_photo')); fields.append('lock_photo')
         if 'lock_profile' in data:
