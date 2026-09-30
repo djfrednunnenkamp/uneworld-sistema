@@ -54,3 +54,19 @@ class ListaEnxutaDoSeletorTest(TestCase):
         nomes = [x['full_name'] for x in (r.data['results'] if 'results' in r.data else r.data)]
         self.assertNotIn('Rascunho alheio', nomes)
 
+
+    def test_a_listagem_manda_os_campos_que_a_busca_da_tela_usa(self):
+        """A busca da TELA é client-side (`utils/camposDeBusca.js`): ela só acha
+        pelo que chega no payload. Se um destes campos sair da listagem, a busca
+        do navegador emudece para ele sem ninguém perceber — e o sintoma é o pior
+        possível ("procurei pelo CPF e não achou").
+
+        Do lado do front, `camposDeBusca.test.js` cobra o par: que a busca leia
+        cada um destes campos."""
+        r = self.client.get('/api/passengers/')
+        linha = (r.data['results'] if 'results' in r.data else r.data)[0]
+        for campo in ('full_name', 'first_name', 'last_name', 'email', 'phone1', 'mobile',
+                      'cpf', 'rg', 'passport', 'birth_date', 'nationality', 'gender',
+                      'diet_type', 'city', 'state', 'status', 'agency_names',
+                      'is_foreign', 'is_verified', 'docs_a_conferir'):
+            self.assertIn(campo, linha, f'a listagem de passageiros parou de mandar "{campo}"')

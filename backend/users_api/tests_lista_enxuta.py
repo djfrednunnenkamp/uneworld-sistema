@@ -16,6 +16,7 @@ from django.db import connection
 from rest_framework.test import APITestCase
 
 from agencies.models import Agency, AgencyMember
+from .models import UserPermissions
 from .permissions import PERMISSION_FIELDS, get_user_permissions
 
 
@@ -216,3 +217,39 @@ class ListaSoComOQueATelaDesenhaTest(APITestCase):
         self.assertIn('perms_on', corpo)
         faltando = (self.DO_CADASTRO - {'permissions'}) - set(corpo)
         self.assertEqual(faltando, set(), f'o cadastro não devolve: {sorted(faltando)}')
+
+
+@override_settings(RATELIMIT_ENABLE=False)
+class OPayloadDaBuscaDaTelaTest(APITestCase):
+    """A busca da TELA de Usuários é client-side (`utils/camposDeBusca.js`): ela
+    só acha pelo que chega no payload. Se um destes campos sair da listagem, a
+    busca do navegador emudece para ele sem ninguém perceber.
+
+    Do lado do front, `camposDeBusca.test.js` cobra o par: que a busca leia cada
+    campo do catálogo de atributos do usuário.
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_user('adm', 'adm@x.com', 'Senha!2345',
+                                              is_staff=True, is_superuser=True)
+        UserPermissions.objects.update_or_create(
+            user=self.admin, defaults={'cpf': '06930948004', 'phone': '(51) 99876-5432'})
+        self.client.force_authenticate(self.admin)
+
+    def test_a_listagem_manda_os_campos_que_a_busca_da_tela_usa(self):
+        r = self.client.get('/api/users/')
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        linha = next(u for u in r.json() if u['id'] == self.admin.id)
+        for campo in ('full_name', 'first_name', 'last_name', 'username', 'email',
+                      'former_email', 'phone', 'cpf', 'birth_date',
+                      'job_role_name', 'job_role_states', 'team_name', 'profile_name',
+                      'agencies', 'is_agency_user', 'is_seller', 'is_promoter',
+                      'is_active', 'has_account', 'date_joined', 'last_login'):
+            self.assertIn(campo, linha, f'a listagem de usuários parou de mandar "{campo}"')
+
+    def test_o_cpf_sai_formatado_como_a_tela_mostra(self):
+        """A busca casa o documento com OU sem pontuação, mas o payload é o que a
+        coluna desenha: formatado."""
+        r = self.client.get('/api/users/')
+        linha = next(u for u in r.json() if u['id'] == self.admin.id)
+        self.assertEqual(linha['cpf'], '069.309.480-04')

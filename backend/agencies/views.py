@@ -34,7 +34,14 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     queryset        = Agency.objects.all()
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
-    search_fields   = ['name', 'company_name', 'email', 'cnpj', 'responsible']
+    # A busca do SERVIDOR procura pelos MESMOS campos que a tela (Fred,
+    # 30/09/2026 — "qualquer dado ali deles, que seja um dado mais individual").
+    # Se o seletor procurar por menos que a lista, o mesmo termo acha numa tela
+    # e não acha na outra. `last_name` entra porque agência pessoa física é uma
+    # PESSOA, e `city`/`state` porque é assim que se procura a agência de uma
+    # praça sem lembrar o nome dela.
+    search_fields   = ['name', 'last_name', 'company_name', 'email', 'cnpj', 'cpf',
+                       'responsible', 'city', 'state', 'website']
     # Procurar agência pelo documento digitado só com números.
     search_number_fields = ['cnpj', 'cpf', 'phone', 'mobile']
     ordering_fields = ['name', 'created_at']
