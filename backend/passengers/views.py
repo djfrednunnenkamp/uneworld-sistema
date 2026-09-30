@@ -56,13 +56,19 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
     queryset = Passenger.objects.prefetch_related('agencies').all()
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
-    search_fields = ['full_name', 'email', 'cpf', 'city']
+    # A busca do SERVIDOR (o seletor de passageiro, o filtro do Log) procura
+    # pelos mesmos documentos e contatos que a busca da página de Passageiros —
+    # senão volta o "acho na lista e o seletor não acha" que este app já viveu
+    # (ver tests_seletor_acha_a_pessoa). Nascimento fica de fora de propósito:
+    # é coluna de data, e `icontains` em data não é comparação de texto.
+    search_fields = ['full_name', 'first_name', 'last_name', 'email', 'cpf',
+                     'rg', 'passport', 'phone1', 'mobile', 'city']
     # Ninguém digita "069.309.480-04" — digita "069309". A coluna guarda com
     # pontuação, então o `icontains` não achava o CPF certo e a tela respondia
     # "nenhum resultado" para a pessoa que estava ali. (A página de Passageiros
     # acha porque filtra no navegador, ignorando pontuação — era mais uma razão
     # para "acho na lista e o seletor não acha".)
-    search_number_fields = ['cpf', 'phone1', 'mobile']
+    search_number_fields = ['cpf', 'phone1', 'mobile', 'rg']
     ordering_fields = ['full_name', 'created_at', 'city']
     MERGE_LABEL = 'Passageiro'
     MERGE_UNIQUE_FIELDS = ['email']

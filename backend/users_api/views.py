@@ -892,20 +892,34 @@ def _page_size_do_seletor(valor):
 
 
 def _busca_do_seletor(users, q):
-    """Casa nome, sobrenome, username e e-mail — ignorando acento e caixa.
+    """Casa nome, sobrenome, username, e-mail, telefone e CPF — ignorando
+    acento e caixa.
 
     Cada palavra digitada tem de aparecer em ALGUM desses campos: é assim que
     "ana silva" acha quem tem `first_name='Ana'` e `last_name='Silva'` (um
     `icontains` do texto inteiro num campo só não acharia ninguém).
+
+    DOCUMENTO E TELEFONE entram porque é por eles que se procura uma PESSOA
+    quando o nome não basta (dois "Ana Silva" na operadora) — e porque a página
+    de Usuários procura por eles desde 30/09/2026: sem isto, o mesmo termo acha
+    na lista e não acha no seletor, que é o pior jeito de a busca errar.
     """
     from django.db.models import Q
     for termo in strip_accents(q).split():
-        users = users.filter(
+        condicao = (
             Q(first_name__unaccent__icontains=termo) |
             Q(last_name__unaccent__icontains=termo) |
             Q(username__unaccent__icontains=termo) |
-            Q(email__unaccent__icontains=termo)
+            Q(email__unaccent__icontains=termo) |
+            Q(permissions__phone__unaccent__icontains=termo)
         )
+        # O CPF do usuário é guardado só com os dígitos (11 caracteres), e quem
+        # procura digita tanto "069.309.480-04" quanto "069309". Menos de três
+        # dígitos casaria meio cadastro e não estreita nada.
+        digitos = ''.join(c for c in termo if c.isdigit())
+        if len(digitos) >= 3:
+            condicao |= Q(permissions__cpf__contains=digitos)
+        users = users.filter(condicao)
     return users
 
 

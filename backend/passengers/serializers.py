@@ -105,8 +105,13 @@ class PassengerListSerializer(SensitiveFieldsMixin, serializers.ModelSerializer)
 
     class Meta:
         model  = Passenger
+        # `rg` e `passport` não têm coluna na tela: vão junto porque a BUSCA da
+        # listagem procura por eles (Fred, 30/09/2026 — "o CPF dos passageiros,
+        # data de nascimento, tudo isso"). São dois campos curtos, e os dois já
+        # estão em SENSITIVE_FIELDS: quem não tem `passengers_view_full` não os
+        # recebe e, portanto, também não acha por eles.
         fields = ['id', 'first_name', 'last_name', 'full_name', 'email',
-                  'mobile', 'phone1', 'cpf', 'birth_date', 'diet_type',
+                  'mobile', 'phone1', 'cpf', 'rg', 'passport', 'birth_date', 'diet_type',
                   'is_foreign', 'nationality', 'gender', 'is_verified',
                   'city', 'state', 'status', 'agency_names', 'agency_ids', 'docs_a_conferir',
                   'is_deleted', 'deleted_at']
