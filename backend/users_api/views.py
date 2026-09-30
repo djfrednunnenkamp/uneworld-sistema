@@ -71,6 +71,14 @@ def _data_de_aniversario(valor):
         return None, 'Data de aniversário inválida. Use o formato AAAA-MM-DD.'
 
 
+# O QUE, dentro do "aparece no site", o site mostra da pessoa. Vive numa
+# constante porque aparece em três lugares — o payload, os dois caminhos de
+# gravação e os GUARDAS que decidem se a linha de permissões é tocada. Campo
+# novo esquecido no guarda é gravado só quando outro campo vem junto, e some
+# sozinho quando vem sozinho: foi o que o teste pegou em 30/09/2026.
+MARCAS_DO_SITE = ('site_show_phone', 'site_show_email', 'site_show_photo')
+
+
 def _estados_do_cargo(job_role_id, valor):
     """OS ESTADOS DESTA PESSOA — e quando eles valem.
 
@@ -407,6 +415,10 @@ def serialize_user(u, perms=None, terms=None, enxuto=False, perms_on=None):
         'team':          perms.team_id,
         'team_name':     perms.team.name if perms.team_id else None,
         'show_on_site':  perms.show_on_site,
+        # O que, dentro do "aparece no site", o site mostra desta pessoa.
+        'site_show_phone': perms.site_show_phone,
+        'site_show_email': perms.site_show_email,
+        'site_show_photo': perms.site_show_photo,
         'avatar_url':   perms.avatar.url if perms.avatar else None,
         'avatar_original_url': perms.avatar_original.url if perms.avatar_original else None,
         'avatar_crop':  perms.avatar_crop or {},
@@ -1135,7 +1147,8 @@ def user_create(request):
 
     if ('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data
             or 'seller_commission_percent' in data or 'job_role' in data
-            or 'job_role_states' in data or 'team' in data or 'show_on_site' in data):
+            or 'job_role_states' in data or 'team' in data or 'show_on_site' in data
+            or any(c in data for c in MARCAS_DO_SITE)):
         perms = get_user_permissions(user)
         fields = []
         if 'phone' in data:
@@ -1161,6 +1174,9 @@ def user_create(request):
             fields.append('job_role_states')
         if 'show_on_site' in data:
             perms.show_on_site = bool(data.get('show_on_site')); fields.append('show_on_site')
+        for campo in MARCAS_DO_SITE:
+            if campo in data:
+                setattr(perms, campo, bool(data.get(campo))); fields.append(campo)
         perms.save(update_fields=fields)
 
     # Sempre envia convite por e-mail para o novo usuário definir a própria senha
@@ -1322,6 +1338,7 @@ def user_update(request, pk):
     if (('phone' in data or 'birth_date' in data or 'is_seller' in data or 'is_promoter' in data or 'seller_commission_percent' in data or 'job_role' in data or 'team' in data
             or 'job_role_states' in data
             or 'show_on_site' in data or 'lock_photo' in data or 'lock_profile' in data
+            or any(c in data for c in MARCAS_DO_SITE)
             or 'require_two_factor' in data)
             and (has_any_perm(request.user, 'manage_users', 'users_edit') or is_agency_admin_edit)):
         perms = get_user_permissions(user)
@@ -1351,6 +1368,9 @@ def user_update(request, pk):
             fields.append('job_role_states')
         if 'show_on_site' in data:
             perms.show_on_site = bool(data.get('show_on_site')); fields.append('show_on_site')
+        for campo in MARCAS_DO_SITE:
+            if campo in data:
+                setattr(perms, campo, bool(data.get(campo))); fields.append(campo)
         if 'lock_photo' in data:
             perms.lock_photo = bool(data.get('lock_photo')); fields.append('lock_photo')
         if 'lock_profile' in data:

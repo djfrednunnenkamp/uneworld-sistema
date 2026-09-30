@@ -78,6 +78,15 @@ class UserPermissions(models.Model):
 
     # Exibir esta pessoa na página pública "equipe" do site (flag; o resto vem depois).
     show_on_site = models.BooleanField('Mostrar no site', default=False)
+    # O QUE, dentro dela, o site mostra (pedido do Fred, 30/09/2026: "quando eu
+    # ligo 'aparecer no site', um dropdown do lado com três opções"). Nascem
+    # TODOS LIGADOS: quem acabou de mandar a pessoa para a página quer a ficha
+    # dela inteira; desligar é a exceção, e por isso é a pessoa que desmarca.
+    # `db_default` porque a coluna nasce NOT NULL e o servidor antigo continua
+    # inserindo linhas enquanto a migração sobe (ver a lição do upload de lâmina).
+    site_show_phone = models.BooleanField('Mostrar o telefone no site', default=True, db_default=True)
+    site_show_email = models.BooleanField('Mostrar o e-mail no site', default=True, db_default=True)
+    site_show_photo = models.BooleanField('Mostrar a foto no site', default=True, db_default=True)
     # Foto de perfil. Sempre revalidada e re-encodada como JPEG no upload (seguro).
     # `avatar` = recorte exibido; `avatar_original` = imagem completa enviada;
     # `avatar_crop` = enquadramento (u,v,du,dv,fw,fh) → dá para reabrir e desfazer.
