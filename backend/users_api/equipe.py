@@ -10,7 +10,7 @@ Interno = ativo, fora da lixeira e sem vínculo de agência (ou staff/superusuá
 mesmo com vínculo) — o mesmo critério de `linhas_da_listagem`.
 """
 from django.contrib.auth.models import User
-from django.db.models import Q
+from django.db.models import BooleanField, Case, Exists, OuterRef, Q, Value, When
 
 
 def equipe_interna():
@@ -19,6 +19,32 @@ def equipe_interna():
             .filter(Q(permissions__is_deleted=False) | Q(permissions__isnull=True))
             .filter(Q(agency_memberships__isnull=True) | Q(is_staff=True) | Q(is_superuser=True))
             .distinct())
+
+
+# A mesma pergunta, feita a uma LINHA em vez de a uma lista: este usuário é da
+# operadora? Serve para ORDENAR e para ETIQUETAR um seletor sem repetir a regra.
+#
+# Pedido do Fred (29/09/2026), no filtro de usuário do Log: *"quero diferença
+# entre os usuários da operadora e os de agência; as primeiras opções são
+# sempre os da operadora"*. É a casa dele: procurar quem fez alguma coisa
+# começa pela equipe, e as duas mil contas de agência vinham antes por ordem
+# alfabética.
+def e_da_operadora():
+    """Uma EXPRESSÃO, não um filtro: dá para anotar e ordenar por ela.
+
+    Usa `Exists` em vez de olhar `agency_memberships__isnull`, e a diferença
+    não é estilo: a segunda forma JUNTA a tabela de vínculos, e quem atende por
+    duas agências vira DUAS linhas na lista — a mesma pessoa oferecida duas
+    vezes no menu. O `Exists` pergunta sem juntar.
+    """
+    from agencies.models import AgencyMember
+    tem_vinculo = Exists(AgencyMember.objects.filter(user_id=OuterRef('pk')))
+    return Case(
+        When(Q(is_staff=True) | Q(is_superuser=True), then=Value(True)),
+        When(condition=tem_vinculo, then=Value(False)),
+        default=Value(True),
+        output_field=BooleanField(),
+    )
 
 
 def validar_responsavel(serializer, usuario):

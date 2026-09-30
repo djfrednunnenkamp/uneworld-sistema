@@ -547,6 +547,27 @@ class ShowOnSiteFlagTest(APITestCase):
         r = self.client.patch(f'/api/users/{self.target.id}/', {'show_on_site': False}, format='json')
         self.assertFalse(r.json()['show_on_site'])
 
+    def test_o_que_o_site_mostra_nasce_tudo_ligado(self):
+        """As três marcas ao lado do interruptor (telefone, e-mail, foto) vêm
+        LIGADAS: quem manda a pessoa para a página quer a ficha dela inteira, e
+        desligar é a exceção."""
+        r = self.client.get(f'/api/users/{self.target.id}/')
+        d = r.json()
+        for campo in ('site_show_phone', 'site_show_email', 'site_show_photo'):
+            self.assertTrue(d[campo], campo)
+
+    def test_desmarca_uma_de_cada_vez(self):
+        for campo in ('site_show_phone', 'site_show_email', 'site_show_photo'):
+            r = self.client.patch(f'/api/users/{self.target.id}/', {campo: False}, format='json')
+            self.assertEqual(r.status_code, 200)
+            d = r.json()
+            self.assertFalse(d[campo], campo)
+            # Desmarcar uma não mexe nas outras.
+            for outro in ('site_show_phone', 'site_show_email', 'site_show_photo'):
+                if outro != campo:
+                    self.assertTrue(d[outro], f'{campo} apagou {outro}')
+            self.client.patch(f'/api/users/{self.target.id}/', {campo: True}, format='json')
+
 
 class IdentidadePorCpfTest(APITestCase):
     """Na operadora o e-mail é do CARGO: quem sai devolve o endereço e quem

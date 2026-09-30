@@ -32,6 +32,7 @@ from drive.usage import storage_usage, would_exceed
 from passengers.models import Passenger
 from trips.models import PassengerList, ListEnrollment
 from users_api.models import UserPermissions
+from vouchers.combo import NOME_DA_PASTA_MAE
 from vouchers.models import ComboPreViagem
 
 PDF = b'%PDF-1.4\n%%EOF\n'
@@ -77,6 +78,50 @@ class BaseDoCombo(TestCase):
 
 class ComboGuardadoTest(BaseDoCombo):
     # ── 1. NÃO É "MEU DOCUMENTO" ────────────────────────────────────────────
+    def test_as_pastas_dos_combos_ficam_TODAS_dentro_de_uma_so(self):
+        """Pedido do Fred (29/09/2026): *"ele vai gerar uma pasta pra cada
+        voucher; faz uma pasta e bota todas as subpastas dentro dela"*. Cada
+        viagem vira uma pasta, e num ano são dezenas soltas na raiz dos
+        Documentos da empresa, misturadas com o que não tem nada a ver."""
+        from vouchers.combo import NOME_DA_PASTA_MAE
+        pasta = DriveNode.objects.get(pk=self._gerar().json()['folder_id'])
+        self.assertIsNotNone(pasta.parent, 'a pasta do combo não pode ficar solta na raiz')
+        self.assertEqual(pasta.parent.name, NOME_DA_PASTA_MAE)
+        self.assertEqual(pasta.parent.scope, 'empresa')
+        self.assertIsNone(pasta.parent.parent, 'a mãe é que fica na raiz')
+
+    def test_a_segunda_viagem_entra_na_MESMA_pasta_mae(self):
+        outra = PassengerList.objects.create(name='Chile')
+        ListEnrollment.objects.create(passenger_list=outra, passenger=self.guia)
+        primeira = DriveNode.objects.get(pk=self._gerar().json()['folder_id'])
+        r = self.client.post(f'/api/vouchers/{outra.id}/combo/',
+                             {'file': [pdf(n) for n in NOMES]}, format='multipart')
+        segunda = DriveNode.objects.get(pk=r.json()['folder_id'])
+        self.assertEqual(primeira.parent_id, segunda.parent_id)
+        self.assertEqual(DriveNode.objects.filter(name=NOME_DA_PASTA_MAE).count(), 1)
+
+    def test_a_mae_RENOMEADA_continua_sendo_a_mesma(self):
+        """Procurar só pelo nome criaria uma segunda pasta no dia em que alguém
+        renomeasse "Combos pré-viagem" para "Combos"."""
+        mae = DriveNode.objects.get(pk=self._gerar().json()['folder_id']).parent
+        mae.name = 'Combos'
+        mae.save(update_fields=['name'])
+        outra = PassengerList.objects.create(name='Chile')
+        ListEnrollment.objects.create(passenger_list=outra, passenger=self.guia)
+        r = self.client.post(f'/api/vouchers/{outra.id}/combo/',
+                             {'file': [pdf(n) for n in NOMES]}, format='multipart')
+        self.assertEqual(DriveNode.objects.get(pk=r.json()['folder_id']).parent_id, mae.id)
+
+    def test_combo_ANTIGO_solto_na_raiz_e_recolhido(self):
+        """Mover não mexe no link: ele aponta para a pasta, não para o caminho.
+        Quem já recebeu o combo continua abrindo o mesmo endereço."""
+        velha = DriveNode.objects.create(owner=self.u, kind='folder', scope='empresa',
+                                         name='Combo pré-viagem — Alpes')
+        d = self._gerar().json()
+        self.assertEqual(d['folder_id'], velha.id, 'é a MESMA pasta')
+        velha.refresh_from_db()
+        self.assertIsNotNone(velha.parent, 'foi recolhida para dentro da mãe')
+
     def test_a_pasta_nasce_no_espaco_da_empresa(self):
         pasta = DriveNode.objects.get(pk=self._gerar().json()['folder_id'])
         self.assertEqual(pasta.scope, 'empresa')

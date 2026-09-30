@@ -122,3 +122,54 @@ class MigracaoDosGruposTest(TestCase):
         grupos = equipe_por_grupo()
         self.assertEqual(grupos[0]['name'], 'ONLINE E INFOTERA')
         self.assertEqual(grupos[0]['people'][0]['name'], 'Francyne Melo')
+
+
+class OQueOSiteMostraTest(TestCase):
+    """As três marcas ao lado do "aparecer no site" (pedido do Fred, 30/09/2026).
+
+    O que está desmarcado não sai VAZIO na página: some da resposta. Esta é a
+    resposta que o build do site lê — um telefone que ninguém quer publicado
+    não tem por que atravessar a rede.
+    """
+
+    def setUp(self):
+        self.time = ConfigTeam.objects.create(name='TIME DE FIT', order=0)
+
+    def _ana(self, **marcas):
+        u = pessoa('Ana', 'Silva', 'ana@uneworld.com.br', time=self.time, telefone='(51) 99999-0000')
+        p = u.permissions
+        for k, v in marcas.items():
+            setattr(p, k, v)
+        p.save()
+        return equipe_por_grupo()[0]['people'][0]
+
+    def test_de_saida_o_site_mostra_tudo(self):
+        """Quem acabou de ser mandado para a página vai com a ficha inteira —
+        desligar é a exceção, e por isso é quem cadastra que desmarca."""
+        d = self._ana()
+        self.assertEqual(d['email'], 'ana@uneworld.com.br')
+        self.assertEqual(d['phone'], '(51) 99999-0000')
+
+    def test_telefone_desmarcado_nao_viaja(self):
+        d = self._ana(site_show_phone=False)
+        self.assertEqual(d['phone'], '')
+        self.assertEqual(d['whatsapp_number'], '')
+        # E só o telefone: desmarcar um não pode apagar os outros.
+        self.assertEqual(d['email'], 'ana@uneworld.com.br')
+
+    def test_email_desmarcado_nao_viaja(self):
+        d = self._ana(site_show_email=False)
+        self.assertEqual(d['email'], '')
+        self.assertEqual(d['phone'], '(51) 99999-0000')
+
+    def test_foto_desmarcada_nao_viaja(self):
+        d = self._ana(site_show_photo=False)
+        self.assertEqual(d['photo'], '')
+        self.assertEqual(d['photo_url'], '')
+
+    def test_desmarcar_nao_tira_a_pessoa_da_pagina(self):
+        """As marcas dizem o QUE aparece, não SE aparece — quem some da página
+        é quem desliga o "aparecer no site", e só."""
+        d = self._ana(site_show_phone=False, site_show_email=False, site_show_photo=False)
+        self.assertEqual(d['name'], 'Ana Silva')
+        self.assertTrue(d['show_on_site'])

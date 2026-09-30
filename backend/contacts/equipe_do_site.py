@@ -50,18 +50,26 @@ def _regiao(estados):
 
 
 def _pessoa(perms, ordem):
-    """Uma pessoa do grupo, no formato que o site espera."""
+    """Uma pessoa do grupo, no formato que o site espera.
+
+    O QUE ESTÁ DESMARCADO NÃO SAI DAQUI. Ao lado do "aparecer no site" há três
+    marcas — telefone, e-mail e foto (pedido do Fred, 30/09/2026) —, e o que
+    estiver desligado sai VAZIO, não sai com o valor para o site esconder: esta
+    resposta é lida pelo build do site, e um telefone que ninguém quer
+    publicado não tem por que atravessar a rede. O formato não muda: o site já
+    sabe lidar com campo vazio, porque nem toda pessoa tem tudo preenchido.
+    """
     u = perms.user
     nome = (u.get_full_name() or u.get_username() or '').strip()
     try:
-        foto = perms.avatar.url if perms.avatar else ''
+        foto = perms.avatar.url if (perms.avatar and perms.site_show_photo) else ''
     except (ValueError, AttributeError):
         foto = ''
     return {
         'id': u.id,
         'name': nome,
-        'email': u.email or '',
-        'phone': perms.phone or '',
+        'email': (u.email or '') if perms.site_show_email else '',
+        'phone': (perms.phone or '') if perms.site_show_phone else '',
         # O usuário tem um telefone só — o site cai nele sozinho.
         'whatsapp_number': '',
         'role': perms.job_role.name if perms.job_role_id else '',
