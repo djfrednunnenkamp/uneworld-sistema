@@ -126,6 +126,31 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         if self.action == 'list' and ids:
             pedidos = [int(x) for x in ids.split(',') if x.strip().isdigit()][:LIMITE_DE_IDS]
             qs = qs.filter(pk__in=pedidos)
+        # `?excluir=3,9`: quem NÃO pode ser oferecido — quem já está na lista de
+        # passageiros para onde a reserva vai, por exemplo. Sem isto, o seletor
+        # pedia os 25 primeiros, descobria no navegador que todos já estavam na
+        # lista e mostrava uma sugestão VAZIA (Fred, 01/10/2026): quem decide o
+        # recorte tem de ser quem monta a página, não quem a recebe.
+        excluir = self.request.query_params.get('excluir')
+        if self.action == 'list' and excluir:
+            fora = [int(x) for x in excluir.split(',') if x.strip().isdigit()][:LIMITE_DE_IDS]
+            if fora:
+                qs = qs.exclude(pk__in=fora)
+        """O QUE MAIS VIAJOU COM A GENTE VEM PRIMEIRO (`?ordem=viagens`).
+
+        Pedido do Fred (01/10/2026): *"a lista de sugestões vai da pessoa que
+        mais viajou com a gente para a que menos viajou"*. Em ordem alfabética,
+        a sugestão abria com quem nunca viajou — e quem se procura para pôr numa
+        viagem é, quase sempre, quem já foi em outras. Inscrição cancelada não
+        conta: ela é a viagem que não aconteceu.
+        """
+        if self.action == 'list' and self.request.query_params.get('ordem') == 'viagens':
+            from django.db.models import Count
+            qs = qs.annotate(
+                _viagens=Count('list_enrollments',
+                               filter=~Q(list_enrollments__enrollment_status='cancelado'),
+                               distinct=True),
+            ).order_by('-_viagens', 'full_name')
         # Usuário de agência só vê passageiros ligados à(s) própria(s) agência(s).
         scope = agency_scope_ids(self.request.user)
         if scope is not None:
