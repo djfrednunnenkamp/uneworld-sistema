@@ -82,6 +82,7 @@ def unidades_da_reserva(linhas):
                 'accommodation_id': r.accommodation_id,
                 'ship_cabin_id': r.ship_cabin_id,
                 'label': r.label or '',
+                'room_name': r.room_name or '',
                 'cabin_label': '',
                 'capacity': cap,
                 'pessoas': fatia or [_pessoa(None) for _ in range(cap)],
@@ -119,7 +120,15 @@ def quartos_da_reserva(reservation):
 
 def nome_do_quarto(q):
     """Como o quarto se chama na lista de passageiros. Com navio, a cabine é o
-    lugar e o quarto é o arranjo: "Balcão Juliet Inferior — Duplo Twin"."""
+    lugar e o quarto é o arranjo: "Balcão Juliet Inferior — Duplo Twin".
+
+    NOME PRÓPRIO GANHA DE TUDO: é o do quarto dividido entre agências, onde a
+    unidade está numa reserva e parte das pessoas em outra — as duas pontas
+    precisam chamar o quarto pelo mesmo nome para o casal não acabar separado
+    (ver `ReservationRoom.room_name`)."""
+    proprio = (q.get('room_name') or '').strip()
+    if proprio:
+        return proprio
     cabine = (q.get('cabin_label') or '').strip()
     tipo = (q.get('label') or '').strip()
     if cabine and tipo and cabine != tipo:

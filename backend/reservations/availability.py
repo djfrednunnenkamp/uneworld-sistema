@@ -202,7 +202,10 @@ def validate_rooms(itinerary, pax, rooms, ignorar_reserva=None):
             pessoas[pool['kind']] += cap
         por_pool[pool['id']] += qtd
         linhas.append({'kind': pool['kind'], 'block_id': pool['id'], 'option': opcao,
-                       'quantity': qtd, 'guests': gente})
+                       'quantity': qtd, 'guests': gente,
+                       # O nome do quarto na lista, quando a tela o escolheu (o
+                       # quarto dividido entre agências — ver ReservationRoom).
+                       'room_name': str(r.get('room_name') or '').strip()[:200]})
 
     for pid, qtd in por_pool.items():
         if qtd > pools[pid]['available']:
