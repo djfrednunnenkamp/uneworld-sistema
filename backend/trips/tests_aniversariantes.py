@@ -100,6 +100,19 @@ class APortaTest(APITestCase):
         d = self.buscar(de='2027-04-01', ate='2027-04-30', listas=str(outra.id))
         self.assertEqual([x['passageiro_id'] for x in d['linhas']], [carla.id])
 
+    def test_da_para_filtrar_por_agencia(self):
+        """O filtro de agência é do SERVIDOR, e as opções que a tela oferece são
+        o cadastro inteiro — quem escolhe uma agência sem aniversariante recebe
+        a resposta honesta (nenhum), e não a impressão de que ela não existe."""
+        outra = Agency.objects.create(name='AG DOIS', status='active')
+        carla = self._inscrever('CARLA', date(1970, 4, 5), agency=outra)
+        d = self.buscar(de='2027-04-01', ate='2027-04-30', agencias=str(outra.id))
+        self.assertEqual([x['passageiro_id'] for x in d['linhas']], [carla.id])
+        d = self.buscar(de='2027-04-01', ate='2027-04-30', agencias=str(self.ag.id))
+        self.assertEqual([x['passageiro_id'] for x in d['linhas']], [self.ana.id])
+        vazia = Agency.objects.create(name='SEM NINGUÉM', status='active')
+        self.assertEqual(self.buscar(de='2027-04-01', ate='2027-04-30', agencias=str(vazia.id))['total'], 0)
+
     def test_cancelado_bloqueio_e_excluido_ficam_de_fora(self):
         """Cancelado não viaja; bloqueio é assento sem pessoa; excluído não é."""
         morta = self._inscrever('MORTA', date(1980, 4, 6))
