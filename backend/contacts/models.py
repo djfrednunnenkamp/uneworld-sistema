@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 from core.storages import public_media_storage
 
@@ -12,7 +13,11 @@ def secure_contact_photo_path(instance, filename):
     return f"contacts/photo/{uuid.uuid4().hex}.{ext}" if ext else f"contacts/photo/{uuid.uuid4().hex}"
 
 
-class ContactDepartment(models.Model):
+class ContactDepartment(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     """Departamento da página pública `/contato` do site — agrupa as pessoas
     de contato (ex.: "TIME DE FIT", "TIME DE COMERCIAL", "GESTORES")."""
     name = models.CharField('Nome', max_length=150)
@@ -34,7 +39,11 @@ class ContactDepartment(models.Model):
         return self.name
 
 
-class ContactPerson(models.Model):
+class ContactPerson(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name', 'role', 'email',)
+
     """Uma pessoa de contato, dentro de um departamento.
 
     ===== A PESSOA É O USUÁRIO (05/09/2026) =====

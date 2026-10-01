@@ -1,8 +1,13 @@
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 
-class Lead(models.Model):
+class Lead(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('nome', 'email', 'telefone', 'cidade', 'empresa', 'roteiro_titulo',)
+
     """Contato deixado por alguém nos formulários do SITE PÚBLICO.
 
     Até aqui o site não guardava nada: os formulários da home e da página

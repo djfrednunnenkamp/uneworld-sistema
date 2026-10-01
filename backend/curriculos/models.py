@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 
 # Tipo conferido pelos bytes (curriculos/serializers.py) → extensão no disco.
@@ -24,7 +25,11 @@ def secure_curriculo_path(instance, filename):
     return f"curriculos/{uuid.uuid4().hex}.{ext}" if ext else f"curriculos/{uuid.uuid4().hex}"
 
 
-class Curriculo(models.Model):
+class Curriculo(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('nome', 'email', 'telefone', 'cidade', 'arquivo_nome',)
+
     """Currículo enviado pelo "Trabalhe conosco" do site público.
 
     O formulário existia desde sempre e NUNCA enviou nada: o submit era um
