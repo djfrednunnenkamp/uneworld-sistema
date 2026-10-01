@@ -389,9 +389,94 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('lists_download')()]
         if self.action in ('documents_zip', 'document_types'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('tasks', 'manage_task', 'origin_options'):
+        if self.action in ('tasks', 'manage_task', 'origin_options', 'aniversariantes'):
             return [RequirePermission('lists_view')()]
         return super().get_permissions()
+
+    # ── QUEM FAZ ANIVERSÁRIO DENTRO DE UMA VIAGEM ────────────────────────────
+    @action(detail=False, methods=['get'], url_path='aniversariantes')
+    def aniversariantes(self, request):
+        """Os aniversariantes das viagens num período.
+
+        Pedido do Fred (01/10/2026): *"escolho o mês, e ele me dá as pessoas
+        que vão estar de aniversário naquele mês e em qual viagem elas vão
+        estar"*. É pergunta de OPERAÇÃO: quem faz anos longe de casa, numa
+        viagem nossa — a casa combina o bolo com o hotel.
+
+        O PERÍODO RECORTA A DATA DO ANIVERSÁRIO, não a viagem. Uma viagem que
+        atravessa março e abril aparece nos dois meses, mas em cada um só com
+        quem faz anos naquele mês — o contrário devolveria o grupo inteiro.
+
+        A conta é dia a dia dentro de cada viagem (`trips/aniversarios.py`), e
+        não em SQL: "o mês e o dia do nascimento caem entre duas datas" vira
+        uma expressão diferente em cada banco e quebra na virada do ano. Em
+        Python ela é a mesma do navegador, e o volume é pequeno porque só
+        entram as viagens que ENCOSTAM no período pedido.
+        """
+        from datetime import date as _date, timedelta as _timedelta
+        from django.utils.dateparse import parse_date
+        from users_api.permissions import agency_scope_ids
+        from .aniversarios import aniversario_na_viagem
+
+        de = parse_date((request.query_params.get('de') or '').strip())
+        ate = parse_date((request.query_params.get('ate') or '').strip())
+        if not de or not ate or ate < de:
+            return Response({'error': 'Informe o período (de/ate) em AAAA-MM-DD.'}, status=400)
+        # A varredura é dia a dia por viagem: um pedido de dez anos seria um
+        # trabalho enorme para uma resposta que ninguém leria inteira.
+        if (ate - de).days > 400:
+            return Response({'error': 'O período não pode passar de um ano.'}, status=400)
+
+        # Só as viagens que ENCOSTAM no período — o resto não tem como ter um
+        # aniversário dentro dele.
+        listas = (self.get_queryset()
+                  .filter(start_date__lte=ate, end_date__gte=de,
+                          start_date__isnull=False, end_date__isnull=False))
+        escolhidas = [i for i in (request.query_params.get('listas') or '').split(',') if i.strip().isdigit()]
+        if escolhidas:
+            listas = listas.filter(id__in=escolhidas)
+
+        inscricoes = (ListEnrollment.objects
+                      .filter(passenger_list__in=listas, is_block=False,
+                              passenger__isnull=False, passenger__is_deleted=False,
+                              passenger__birth_date__isnull=False)
+                      .exclude(enrollment_status='cancelado')
+                      .select_related('passenger', 'passenger_list', 'agency'))
+        # ISOLAMENTO DA AGÊNCIA: a lista pode ser compartilhada, mas as PESSOAS
+        # não — quem só enxerga a própria agência não leva a lista inteira por
+        # esta porta.
+        escopo = agency_scope_ids(request.user)
+        if escopo is not None:
+            inscricoes = inscricoes.filter(agency_id__in=escopo)
+        agencias_pedidas = [i for i in (request.query_params.get('agencias') or '').split(',') if i.strip().isdigit()]
+        if agencias_pedidas:
+            inscricoes = inscricoes.filter(agency_id__in=agencias_pedidas)
+
+        linhas = []
+        for e in inscricoes:
+            lista = e.passenger_list
+            info = aniversario_na_viagem(e.passenger.birth_date, lista.start_date, lista.end_date)
+            if not info or not (de <= info['data'] <= ate):
+                continue
+            nome = (e.passenger.full_name
+                    or f'{e.passenger.first_name} {e.passenger.last_name}'.strip()
+                    or 'Passageiro')
+            # As datas saem em TEXTO ISO, e não como objeto: é o que a tela
+            # recebe de verdade, e deixa o contrato da porta explícito.
+            linhas.append({
+                'passageiro_id': e.passenger_id, 'passageiro': nome,
+                'nascimento': e.passenger.birth_date.isoformat(), 'idade': info['idade'],
+                'data': info['data'].isoformat(),
+                'dia_da_viagem': info['dia'], 'dias_da_viagem': info['total'],
+                'lista_id': lista.id, 'lista': lista.name,
+                'lista_inicio': lista.start_date.isoformat(), 'lista_fim': lista.end_date.isoformat(),
+                'agencia': e.agency.name if e.agency_id else '',
+                'agencia_id': e.agency_id,
+            })
+        # Pela data do aniversário: é a ordem em que as coisas vão acontecer.
+        linhas.sort(key=lambda x: (x['data'], x['passageiro']))
+        return Response({'de': de.isoformat(), 'ate': ate.isoformat(),
+                         'total': len(linhas), 'linhas': linhas})
 
     # ── EDIÇÃO EM MASSA ───────────────────────────────────────────────────────
     @action(detail=False, methods=['post'], url_path='em-massa')
