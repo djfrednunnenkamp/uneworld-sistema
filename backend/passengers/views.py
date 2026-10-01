@@ -580,12 +580,38 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         formas são montadas aqui (e a busca continua usando o índice do campo,
         que uma normalização em SQL jogaria fora).
         """
+        # Pela CLASSE, e não por `self`: isto aqui é `@staticmethod`.
+        return (Passenger.objects.filter(cpf__in=PassengerViewSet._formas_do_cpf(cpf), is_deleted=apagados)
+                .exclude(cpf='').exclude(status='rascunho'))
+
+    @staticmethod
+    def _formas_do_cpf(cpf):
+        """As grafias do mesmo CPF que podem estar gravadas no campo."""
         digits = re.sub(r'\D', '', cpf)
         formas = {cpf, digits}
         if len(digits) == 11:
             formas.add(f'{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}')
-        return (Passenger.objects.filter(cpf__in=[f for f in formas if f], is_deleted=apagados)
-                .exclude(cpf='').exclude(status='rascunho'))
+        return [f for f in formas if f]
+
+    def _meu_rascunho_por_cpf(self, request, cpf):
+        """O RASCUNHO QUE **EU** DEIXEI PELA METADE COM ESTE CPF.
+
+        O cadastro novo salva sozinho como rascunho, e quem fecha a aba no meio
+        volta depois pelo "Novo passageiro", digita o mesmo CPF e começava do
+        ZERO: a conferência de CPF ignora rascunhos de propósito (eles ficam de
+        fora do índice único, porque meio cadastro não pode travar o cadastro de
+        verdade). Resultado: dois registros da mesma pessoa, um deles para
+        sempre na aba Rascunhos (Fred, 01/10/2026).
+
+        É SÓ O MEU. O rascunho é privado de quem o criou — a listagem, abrir,
+        editar e descartar já são (`get_queryset`), e aqui não pode ser
+        diferente: oferecer a outra pessoa o cadastro pela metade de um colega
+        mostraria a ela um nome, um documento e um telefone que ela não tem
+        motivo para ver. Quem não é o dono segue cadastrando do zero."""
+        return (Passenger.objects
+                .filter(cpf__in=self._formas_do_cpf(cpf), is_deleted=False,
+                        status='rascunho', created_by=request.user)
+                .exclude(cpf='').first())
 
     @staticmethod
     def _passenger_brief(p):
@@ -617,6 +643,15 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         # Na lixeira. Só entra em cena quando não há um VIVO com este CPF — a
         # ficha ativa é sempre a resposta certa quando ela existe.
         apagados = self._passenger_by_cpf_qs(cpf, apagados=True)
+        # O meu rascunho é a ÚLTIMA resposta, nunca a primeira: ficha viva,
+        # ficha na lixeira e ficha de outra agência são todas cadastro de
+        # verdade, com histórico — o rascunho é só o que eu não terminei.
+        rascunho = self._meu_rascunho_por_cpf(request, cpf)
+
+        def resposta_do_rascunho():
+            return Response({'exists': True, 'draft': True, 'in_scope': True,
+                             **self._passenger_brief(rascunho)})
+
         if scope is None:
             p = base.first()
             if p:
@@ -625,6 +660,8 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             if morto:
                 return Response({'exists': True, 'deleted': True, 'in_scope': True,
                                  **self._passenger_brief(morto)})
+            if rascunho:
+                return resposta_do_rascunho()
             return Response({'exists': False})
         in_p = base.filter(agencies__in=scope).first()
         if in_p:
@@ -641,6 +678,8 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             if out_p:
                 return Response({'exists': True, 'in_scope': False, 'can_claim': True,
                                  **self._passenger_brief(out_p)})
+        if rascunho:
+            return resposta_do_rascunho()
         return Response({'exists': False})
 
     @action(detail=False, methods=['post'], url_path='claim-cpf')
