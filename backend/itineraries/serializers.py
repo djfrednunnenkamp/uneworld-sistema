@@ -476,11 +476,36 @@ class ItineraryImageSerializer(DatasVaziasSaoNulas, serializers.ModelSerializer)
                   # Anexos: fica no ar sempre? (a agenda — `itineraries/laminaDoRoteiro.py`)
                   'is_fixed', 'live_from', 'live_until',
                   'city', 'country', 'continent', 'city_data', 'country_data', 'continent_name',
+                  'logo_slot',
                   'dominant_color', 'color_bucket', 'created_at', 'itinerary', 'itinerary_name',
                   'status', 'video_url', 'webm_url', 'thumb_url', 'download_url', 'download_urls',
                   'downloads', 'playback_sources', 'mime_type', 'duration', 'width', 'height', 'error',
                   'processing_stage', 'processing_progress', 'estimated_remaining_seconds',
                   'processing_elapsed_seconds', 'processing_heartbeat_at']
+
+    def validate_logo_slot(self, value):
+        """O retângulo onde a logo da agência entra, em frações da arte.
+
+        O que chega do front não é confiável, e um retângulo torto não pode ser
+        motivo para a lâmina não salvar: o que não faz sentido vira `{}` — "esta
+        lâmina não tem lugar de logo" —, que é o estado de quase todas elas."""
+        if not isinstance(value, dict) or not value:
+            return {}
+        try:
+            r = {k: float(value[k]) for k in ('x', 'y', 'w', 'h')}
+        except (KeyError, TypeError, ValueError):
+            return {}
+        if not all(0 <= v <= 1 for v in r.values()):
+            return {}
+        # Retângulo sem área, ou que começa fora da arte, não marca lugar nenhum.
+        if r['w'] <= 0 or r['h'] <= 0 or r['x'] >= 1 or r['y'] >= 1:
+            return {}
+        # O que passar da borda é aparado, em vez de recusado: arrastar até
+        # encostar na beirada é gesto comum, e perder a marcação por causa de um
+        # centésimo seria castigo por mira boa.
+        r['w'] = min(r['w'], 1 - r['x'])
+        r['h'] = min(r['h'], 1 - r['y'])
+        return {k: round(v, 6) for k, v in r.items()}
 
     def get_processing_elapsed_seconds(self, obj):
         return obj.processing_elapsed_seconds()

@@ -2750,6 +2750,12 @@ def _apply_image_meta(img, data):
     if 'caption' in data:
         img.caption = (data.get('caption') or '')[:300]
         fields.add('caption')
+    if 'logo_slot' in data:
+        # O retângulo onde a logo da agência entra, em frações da arte. Quem
+        # limpa o que chega é o serializer (`validate_logo_slot`), que é onde
+        # essa regra já estava escrita — aqui só se aplica.
+        img.logo_slot = ItineraryImageSerializer().validate_logo_slot(data.get('logo_slot'))
+        fields.add('logo_slot')
     # Geo: resolve na ordem cidade → país → continente. A primeira preenchida vence
     # e deriva as demais; as seguintes só se aplicam quando a mais específica está
     # ausente (por isso o país manual funciona mesmo com `city: null` no payload).
