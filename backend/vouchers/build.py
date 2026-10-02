@@ -364,6 +364,7 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     uma dessas agências NESTA lista — a agência só vê os passageiros dela."""
     from config_api.models import ConfigAccommodation
     from trips.models import ListEnrollment
+    from trips.ordem_da_lista import ordem_visivel
 
     # entry_key -> [ {id, url, title, kind, is_pdf}, ... ] dos ANEXOS do voucher,
     # ordenados e SEPARADOS POR TIPO: voo e seguro são duas filas, e no PDF as
@@ -423,7 +424,9 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
     ens = (ListEnrollment.objects
            .filter(passenger_list=passenger_list, passenger__isnull=False)
            .select_related('passenger', 'agency')
-           .prefetch_related('passenger__agencies')
+           # `crew_roles`: quem decide a ordem dos grupos precisa saber quais
+           # têm equipe técnica — sem o prefetch seria uma consulta por quarto.
+           .prefetch_related('passenger__agencies', 'crew_roles')
            .order_by('order_in_list', 'id'))
     if agency_ids is not None:
         ens = ens.filter(agency_id__in=agency_ids)
@@ -440,8 +443,10 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
         t = _find_accom_type(types, accom)
         return (t.name if t else (accom or '')).strip()
 
+    # Quem divide o quarto com quem. O quarto de CASAL é um voucher só, com os
+    # dois dentro; os demais quartos dão um voucher por pessoa — quem monta a
+    # fila, e em que ordem, é o laço lá embaixo.
     couple_rooms = {}   # accom_name -> [enrollment,...]
-    singles = []
     accom_members = {}  # accom_name -> [(passenger_id, full_name),...] p/ "A compartilhar com"
     for en in ens:
         accom = (en.accommodation or '').strip()
@@ -449,26 +454,23 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             accom_members.setdefault(accom, []).append((en.passenger_id, en.passenger.full_name))
         if accom and is_couple(accom):
             couple_rooms.setdefault(accom, []).append(en)
-        else:
-            singles.append(en)
 
     # Outros passageiros do MESMO quarto (mesma acomodação), fora os do próprio voucher.
     def roommates_of(accom, own_ids):
         return [name for pid, name in accom_members.get((accom or '').strip(), []) if pid not in own_ids]
 
-    entries = []
-    for accom, group in couple_rooms.items():
-        ag_name, ag_logo = _agency_of(group[0], request)
-        key = f'room:{accom}'
-        entries.append({
+    def entrada(key, grupo, accom, casal):
+        """Um voucher: o do CASAL leva os dois nomes, o individual leva um."""
+        ag_name, ag_logo = _agency_of(grupo[0], request)
+        return {
             'key': key,
-            'is_couple': True,
+            'is_couple': casal,
             'accommodation': accom,
             'accommodation_type': tipo_do_apto(accom),
-            'passengers': [e.passenger.full_name for e in group],
-            'passenger_ids': [e.passenger_id for e in group],
-            'passenger_genders': [getattr(e.passenger, 'gender', '') or '' for e in group],
-            'roommates': roommates_of(accom, {e.passenger_id for e in group}),
+            'passengers': [e.passenger.full_name for e in grupo],
+            'passenger_ids': [e.passenger_id for e in grupo],
+            'passenger_genders': [getattr(e.passenger, 'gender', '') or '' for e in grupo],
+            'roommates': roommates_of(accom, {e.passenger_id for e in grupo}),
             'agency_name': ag_name,
             'agency_logo': ag_logo,
             'flight_confirmations': fc_map.get(key, []),
@@ -480,29 +482,26 @@ def build_entries(passenger_list, request=None, voucher=None, agency_ids=None):
             'download_count': sum(d['count'] for d in dl_map.get(key, [])),
             'downloaded_at': (dl_map.get(key) or [{}])[0].get('at'),
             'downloaded_by': (dl_map.get(key) or [{}])[0].get('name'),
-        })
-    for en in singles:
-        ag_name, ag_logo = _agency_of(en, request)
-        key = f'pax:{en.id}'
-        entries.append({
-            'key': key,
-            'is_couple': False,
-            'accommodation': en.accommodation or '',
-            'accommodation_type': tipo_do_apto(en.accommodation),
-            'passengers': [en.passenger.full_name],
-            'passenger_ids': [en.passenger_id],
-            'passenger_genders': [getattr(en.passenger, 'gender', '') or ''],
-            'roommates': roommates_of(en.accommodation, {en.passenger_id}),
-            'agency_name': ag_name,
-            'agency_logo': ag_logo,
-            'flight_confirmations': fc_map.get(key, []),
-            'insurance_attachments': seg_map.get(key, []),
-            # Compat: 1ª imagem (badge "tem voo" / visualização simples em outras telas).
-            'flight_confirmation': (fc_map.get(key) or [{}])[0].get('url'),
-            'downloaded': bool(dl_map.get(key)),
-            'downloads': dl_map.get(key, []),
-            'download_count': sum(d['count'] for d in dl_map.get(key, [])),
-            'downloaded_at': (dl_map.get(key) or [{}])[0].get('at'),
-            'downloaded_by': (dl_map.get(key) or [{}])[0].get('name'),
-        })
+        }
+
+    # NA MESMA ORDEM DA LISTA DE PASSAGEIROS, quarto por quarto e, dentro do
+    # quarto, pessoa por pessoa (Fred, 02/10/2026: "pra ficar corrido um com o
+    # outro"). Antes saíam TODOS os quartos de casal primeiro e todo o resto
+    # depois — conferir voucher contra lista era pular de um lado ao outro do
+    # papel. Quem diz qual é essa ordem é `trips/ordem_da_lista.ordem_visivel`,
+    # a mesma regra que a tela da lista usa (`utils/ordemVisivelDaLista.js`).
+    #
+    # O quarto de CASAL é um voucher só, e ele nasce na posição do PRIMEIRO
+    # ocupante — a linha em que o quarto aparece na lista.
+    entries = []
+    casais_prontos = set()
+    for en in ordem_visivel(ens):
+        accom = (en.accommodation or '').strip()
+        if accom and is_couple(accom):
+            if accom in casais_prontos:
+                continue
+            casais_prontos.add(accom)
+            entries.append(entrada(f'room:{accom}', couple_rooms[accom], accom, True))
+        else:
+            entries.append(entrada(f'pax:{en.id}', [en], en.accommodation or '', False))
     return entries

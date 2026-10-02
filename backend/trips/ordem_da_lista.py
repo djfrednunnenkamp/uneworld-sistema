@@ -96,3 +96,64 @@ def proxima_ordem(passenger_list):
     """
     ultima = passenger_list.list_enrollments.order_by('-order_in_list').first()
     return (ultima.order_in_list + 1) if ultima else 0
+
+
+# ── A ORDEM QUE SE VÊ NA TELA ────────────────────────────────────────────────
+#
+# `order_in_list` (acima) é a ordem das INSCRIÇÕES. A tela da lista não desenha
+# nessa ordem: ela AGRUPA POR ACOMODAÇÃO, e os grupos têm uma ordem própria.
+# Quem monta isso no front é `utils/ordemVisivelDaLista.js` — e a regra está
+# escrita duas vezes, aqui e lá, porque são dois donos diferentes: lá, a tela e
+# os PDFs da lista; aqui, os VOUCHERS, que o servidor monta prontos
+# (`vouchers/build.py`).
+#
+# Pedido do Fred (02/10/2026): *"os vouchers seguem a mesma organização, a mesma
+# ordem de quartos da lista de passageiros, e dentro dos quartos a mesma ordem
+# dos passageiros — pra ficar corrido um com o outro"*. Antes, o voucher saía
+# com TODOS os quartos de casal primeiro e todo o resto depois, e a tela ainda
+# ordenava os quartos pelo alfabeto: conferir voucher contra lista era pular de
+# um lado para o outro do papel.
+#
+# A ORDEM DOS GRUPOS (a mesma de lá, e pelos mesmos motivos):
+#   1. quem ainda NÃO TEM QUARTO — é o trabalho que falta, e trabalho que falta
+#      fica onde se bate o olho;
+#   2. os grupos que têm EQUIPE TÉCNICA (é onde está o guia);
+#   3. os demais, na ordem em que as inscrições vêm (`order_in_list`).
+# Dentro do grupo, a ordem das inscrições — que é a que a lista mostra.
+#
+# `trips/tests_ordem_do_voucher.py` trava as duas pontas.
+
+
+def grupos_visiveis(inscricoes):
+    """Os grupos da lista, na ordem em que a TELA os desenha.
+
+    Cada grupo é `{'chave': <acomodação>, 'inscricoes': [...]}`; a chave vazia é
+    o grupo de quem ainda não tem quarto. As inscrições devem chegar já
+    ordenadas por `order_in_list` — esta função não reordena DENTRO do grupo.
+    """
+    grupos = []
+    por_chave = {}
+    for inscricao in inscricoes:
+        chave = (inscricao.accommodation or '').strip()
+        grupo = por_chave.get(chave)
+        if grupo is None:
+            grupo = {'chave': chave, 'inscricoes': []}
+            por_chave[chave] = grupo
+            grupos.append(grupo)
+        grupo['inscricoes'].append(inscricao)
+
+    def posto(grupo):
+        if not grupo['chave']:
+            return 0
+        # `crew_roles.all()` para aproveitar o prefetch de quem chamou: um
+        # `.exists()` por grupo seria uma consulta por quarto.
+        return 1 if any(i.crew_roles.all() for i in grupo['inscricoes']) else 2
+
+    # `sorted` é estável: grupos do mesmo posto não trocam entre si, então a
+    # ordem em que apareceram — a do servidor, com o guia em primeiro — fica.
+    return sorted(grupos, key=posto)
+
+
+def ordem_visivel(inscricoes):
+    """As inscrições na ordem em que a lista as mostra, de cima para baixo."""
+    return [i for grupo in grupos_visiveis(inscricoes) for i in grupo['inscricoes']]
