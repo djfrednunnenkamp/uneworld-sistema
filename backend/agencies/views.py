@@ -34,7 +34,14 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     queryset        = Agency.objects.all()
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
-    search_fields   = ['name', 'company_name', 'email', 'cnpj', 'responsible']
+    # A busca do SERVIDOR procura pelos MESMOS campos que a tela (Fred,
+    # 30/09/2026 — "qualquer dado ali deles, que seja um dado mais individual").
+    # Se o seletor procurar por menos que a lista, o mesmo termo acha numa tela
+    # e não acha na outra. `last_name` entra porque agência pessoa física é uma
+    # PESSOA, e `city`/`state` porque é assim que se procura a agência de uma
+    # praça sem lembrar o nome dela.
+    search_fields   = ['name', 'last_name', 'company_name', 'email', 'cnpj', 'cpf',
+                       'responsible', 'city', 'state', 'website']
     # Procurar agência pelo documento digitado só com números.
     search_number_fields = ['cnpj', 'cpf', 'phone', 'mobile']
     ordering_fields = ['name', 'created_at']
@@ -307,16 +314,38 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
 
     @action(detail=False, methods=['get'], url_path='check-cnpj')
     def check_cnpj(self, request):
-        cnpj = request.query_params.get('cnpj', '').strip()
-        if not cnpj:
+        """Este documento já é de alguma agência? (e, se não for, já é um
+        rascunho MEU?)
+
+        O parâmetro continua se chamando `cnpj` por compatibilidade, mas o que
+        chega aqui é o DOCUMENTO: a agência pode ser pessoa física, e aí ele
+        mora na coluna `cpf`. Procurar só no `cnpj` fazia a agência-pessoa
+        passar batida pela conferência inteira.
+        """
+        doc = request.query_params.get('cnpj', '').strip()
+        if not doc:
             return Response({'error': 'CNPJ não informado.'}, status=400)
-        digits = re.sub(r'\D', '', cnpj)
+        digits = re.sub(r'\D', '', doc)
+        formas = [f for f in {doc, digits} if f]
         from django.db.models import Q
-        agency = (Agency.objects.filter(Q(cnpj=cnpj) | Q(cnpj=digits), is_deleted=False)
-                  .exclude(cnpj='').exclude(status='rascunho').first())
-        if agency:
-            name = agency.company_name or agency.name or f'Agência #{agency.pk}'
-            return Response({'exists': True, 'id': agency.id, 'name': name})
+        mesmo_doc = Q(cnpj__in=formas) | Q(cpf__in=formas)
+        viva = (Agency.objects.filter(mesmo_doc, is_deleted=False)
+                .exclude(status='rascunho').first())
+        if viva:
+            name = viva.company_name or viva.name or f'Agência #{viva.pk}'
+            return Response({'exists': True, 'id': viva.id, 'name': name})
+        # O MEU RASCUNHO, E SÓ O MEU. O cadastro novo salva sozinho como
+        # rascunho; quem fechou a aba no meio voltava pelo "Nova agência",
+        # digitava o mesmo documento e começava do ZERO, deixando um cadastro
+        # pela metade para sempre na aba Rascunhos. Ele é privado de quem o
+        # criou (como já são listar, abrir, editar e descartar): oferecer a
+        # outra pessoa o cadastro inacabado de um colega mostraria a ela dados
+        # que não tem motivo para ver.
+        rascunho = (Agency.objects.filter(mesmo_doc, is_deleted=False, status='rascunho',
+                                          created_by=request.user).first())
+        if rascunho:
+            name = rascunho.company_name or rascunho.name or 'Cadastro sem nome'
+            return Response({'exists': True, 'draft': True, 'id': rascunho.id, 'name': name})
         return Response({'exists': False})
 
     # ── Importação/Exportação CSV — mesmo fluxo dos fornecedores ─────────────

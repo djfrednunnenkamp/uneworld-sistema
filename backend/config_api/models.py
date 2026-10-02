@@ -1189,6 +1189,11 @@ class SystemSettings(models.Model):
     logo_contract = models.ImageField('Logo dos contratos', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_voucher  = models.ImageField('Logo dos vouchers', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_list     = models.ImageField('Logo do PDF da lista de passageiros', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
+    # O BANNER DE ASSINATURA DE E-MAIL tem logo PRÓPRIA (Fred, 02/10/2026): a
+    # peça tem fundo branco e vai no rodapé do e-mail de todo mundo, então ela
+    # costuma ser uma versão diferente da marca — e, antes disto, ela pegava
+    # emprestada a do PDF dos roteiros, que é escolhida para papel.
+    logo_email    = models.ImageField('Logo do banner de assinatura de e-mail', upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     # Página que quem recebe um LINK PÚBLICO de documento vê — é a única tela do
     # sistema aberta a quem não tem conta, e a logo dela é a cara da operadora
     # para fora.
@@ -1205,6 +1210,7 @@ class SystemSettings(models.Model):
     logo_contract_original = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_voucher_original  = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_list_original     = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
+    logo_email_original    = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     logo_share_original    = models.ImageField(upload_to=branding_logo_path, storage=public_media_storage, null=True, blank=True)
     branding_crops = models.JSONField('Recortes das logos', default=dict, blank=True)
     # Template GLOBAL padrão do voucher (blocos). Vazio = usa o padrão do código

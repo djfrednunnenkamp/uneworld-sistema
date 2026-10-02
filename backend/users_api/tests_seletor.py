@@ -145,6 +145,24 @@ class BuscaTest(APITestCase):
     def test_quem_nao_casa_fica_de_fora(self):
         self.assertEqual(self._ids(q='zzzz'), set())
 
+    def test_acha_pelo_cpf_com_ou_sem_pontuacao(self):
+        """A página de Usuários procura por CPF (Fred, 30/09/2026); o seletor
+        também — senão o mesmo termo acha numa tela e não acha na outra.
+        A coluna guarda só os 11 dígitos e ninguém digita assim."""
+        UserPermissions.objects.update_or_create(user=self.bruno, defaults={'cpf': '06930948004'})
+        self.assertEqual(self._ids(q='06930948004'), {self.bruno.id})
+        self.assertEqual(self._ids(q='069.309.480-04'), {self.bruno.id})
+        self.assertEqual(self._ids(q='069309'), {self.bruno.id})
+
+    def test_dois_digitos_nao_valem_como_documento(self):
+        """"06" casaria meio cadastro e não estreita nada."""
+        UserPermissions.objects.update_or_create(user=self.bruno, defaults={'cpf': '06930948004'})
+        self.assertEqual(self._ids(q='06'), set())
+
+    def test_acha_pelo_telefone(self):
+        UserPermissions.objects.update_or_create(user=self.andrea, defaults={'phone': '(51) 99876-5432'})
+        self.assertEqual(self._ids(q='99876'), {self.andrea.id})
+
 
 @override_settings(RATELIMIT_ENABLE=False)
 class PaginacaoTest(APITestCase):

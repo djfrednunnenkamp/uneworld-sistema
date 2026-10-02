@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 
 def secure_signed_path(instance, filename):
@@ -20,7 +21,11 @@ def secure_receipt_path(instance, filename):
     return f"contracts/receipts/{uuid.uuid4().hex}{ext}"
 
 
-class Contract(models.Model):
+class Contract(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('reservation_number', 'package_name',)
+
     """Contrato de viagem por adesão — replica a capa do modelo em PDF da UneWorld.
     Os dados da Operadora não ficam aqui: vêm de config_api.OperatingCompany
     (config única) no momento de gerar o PDF."""

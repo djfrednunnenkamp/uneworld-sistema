@@ -1,5 +1,6 @@
 import uuid
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 from django.contrib.auth.models import User
 
 from core.storages import public_media_storage
@@ -11,7 +12,11 @@ def agency_logo_path(instance, filename):
     return f'agencies/logos/{instance.id or "new"}/{uuid.uuid4().hex}.webp'
 
 
-class Agency(models.Model):
+class Agency(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name', 'last_name', 'company_name', 'email', 'cnpj', 'cpf', 'responsible', 'city', 'state', 'website', 'phone', 'mobile',)
+
     STATUS_CHOICES = [
         ('active',   'Ativa'),
         ('pending',  'Pendente'),

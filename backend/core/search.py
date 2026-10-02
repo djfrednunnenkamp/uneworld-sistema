@@ -102,6 +102,14 @@ class AccentInsensitiveSearchFilter(SearchFilter):
     PONTUACAO = ('.', '-', '/', '(', ')', ' ')
 
     def filter_queryset(self, request, queryset, view):
+        """O caminho NOVO, quando o cadastro tem a coluna normalizada; o de
+        sempre, quando não tem.
+
+        Os dois convivem de propósito: a coluna vai entrando cadastro por
+        cadastro, e quem ainda não a tem continua se comportando exatamente como
+        hoje — nenhuma busca piora enquanto a migração não chega nela."""
+        if _tem_coluna_de_busca(queryset.model):
+            return self._pela_coluna(request, queryset, view)
         base = super().filter_queryset(request, queryset, view)
         campos = getattr(view, 'search_number_fields', None) or []
         if not campos:
@@ -123,6 +131,38 @@ class AccentInsensitiveSearchFilter(SearchFilter):
         if not ids:
             return base
         return base | queryset.filter(pk__in=ids)
+
+
+    def _pela_coluna(self, request, queryset, view):
+        """Cada pedaço do que foi digitado tem de aparecer — na coluna desta
+        linha OU num campo de outra tabela (`contratante__full_name`), que não
+        mora aqui e continua pelo caminho antigo.
+
+        A soma é de propósito: o campo de fora só ACRESCENTA resultado, nunca
+        tira. Ninguém some da busca por causa desta mudança."""
+        from .busca_normalizada import condicao_de_busca
+        termos = self.get_search_terms(request)
+        if not termos:
+            return queryset
+        de_fora = [c.lstrip('^=@$') for c in getattr(view, 'search_fields', ()) if '__' in c]
+        for termo in termos:
+            condicao = condicao_de_busca('busca', termo)
+            if not condicao:
+                continue
+            for campo in de_fora:
+                condicao |= Q(**{f'{campo}__unaccent__icontains': strip_accents(termo)})
+            queryset = queryset.filter(condicao)
+        # Campo de outra tabela pode ser multivalorado (M2M) e repetir a linha.
+        return queryset.distinct() if de_fora else queryset
+
+
+def _tem_coluna_de_busca(modelo):
+    """O modelo guarda o índice normalizado? (herda `ComBuscaNormalizada`)."""
+    from .busca_normalizada import ComBuscaNormalizada
+    try:
+        return issubclass(modelo, ComBuscaNormalizada)
+    except TypeError:
+        return False
 
 
 class SeletorSearchFilter(AccentInsensitiveSearchFilter):

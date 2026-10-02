@@ -1,7 +1,12 @@
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 
-class UserColorPalette(models.Model):
+class UserColorPalette(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     """Paleta de cores PESSOAL do usuário (aba Lâminas). Reutilizável em futuras
     lâminas. Cada paleta pertence a um usuário; a propriedade é definida no
     back-end pelo usuário autenticado (nunca por id vindo do front)."""

@@ -282,6 +282,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
                 ship_cabin_id=l['option']['id'] if l['kind'] == 'navio' else None,
                 label=l['option']['label'] or '', capacity=l['option']['capacity'] or 1,
                 quantity=l['quantity'], guests=l.get('guests') or [],
+                room_name=l.get('room_name') or '',
             ) for l in (linhas or [])
         ])
 

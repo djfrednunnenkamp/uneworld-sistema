@@ -134,16 +134,23 @@ def _autocheck_guia(enrollment):
     """Se o passageiro é guia no CADASTRO (is_guide), já marca a função "Guia" na
     Equipe Técnica desta inscrição — a caixinha vem checada por padrão (pode ser
     desmarcada depois). É isso que faz a viagem contar no counter de guias.
-    Passageiros sem is_guide entram sem a caixa (podem ser marcados à mão)."""
-    from core.search import strip_accents
+    Passageiros sem is_guide entram sem a caixa (podem ser marcados à mão).
+
+    Devolve True quando marcou — e é esse True que manda o chamador RENUMERAR a
+    lista (o guia é o número 1, ver trips/ordem_da_lista.py). A renumeração não
+    acontece aqui dentro de propósito: ela escreve `order_in_list` no banco, e um
+    `e.save()` posterior (o PATCH) ou um contador de ordem em laço (a criação
+    pelo contrato) passariam por cima do que ela acabou de escrever."""
     from .models import CrewRole
+    from .ordem_da_lista import ids_do_papel_de_guia
     p = enrollment.passenger
     if not p or not p.is_guide:
-        return
-    guia = next((r for r in CrewRole.objects.all()
-                 if strip_accents(r.name or '').lower() == 'guia'), None)
-    if guia:
-        enrollment.crew_roles.add(guia)
+        return False
+    guia = CrewRole.objects.filter(pk__in=ids_do_papel_de_guia()).first()
+    if not guia:
+        return False
+    enrollment.crew_roles.add(guia)
+    return True
 
 
 def _cleanup_empty_rooms(pl):
@@ -382,9 +389,94 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('lists_download')()]
         if self.action in ('documents_zip', 'document_types'):
             return [RequirePermission('passengers_download_docs')()]
-        if self.action in ('tasks', 'manage_task', 'origin_options'):
+        if self.action in ('tasks', 'manage_task', 'origin_options', 'aniversariantes'):
             return [RequirePermission('lists_view')()]
         return super().get_permissions()
+
+    # ── QUEM FAZ ANIVERSÁRIO DENTRO DE UMA VIAGEM ────────────────────────────
+    @action(detail=False, methods=['get'], url_path='aniversariantes')
+    def aniversariantes(self, request):
+        """Os aniversariantes das viagens num período.
+
+        Pedido do Fred (01/10/2026): *"escolho o mês, e ele me dá as pessoas
+        que vão estar de aniversário naquele mês e em qual viagem elas vão
+        estar"*. É pergunta de OPERAÇÃO: quem faz anos longe de casa, numa
+        viagem nossa — a casa combina o bolo com o hotel.
+
+        O PERÍODO RECORTA A DATA DO ANIVERSÁRIO, não a viagem. Uma viagem que
+        atravessa março e abril aparece nos dois meses, mas em cada um só com
+        quem faz anos naquele mês — o contrário devolveria o grupo inteiro.
+
+        A conta é dia a dia dentro de cada viagem (`trips/aniversarios.py`), e
+        não em SQL: "o mês e o dia do nascimento caem entre duas datas" vira
+        uma expressão diferente em cada banco e quebra na virada do ano. Em
+        Python ela é a mesma do navegador, e o volume é pequeno porque só
+        entram as viagens que ENCOSTAM no período pedido.
+        """
+        from datetime import date as _date, timedelta as _timedelta
+        from django.utils.dateparse import parse_date
+        from users_api.permissions import agency_scope_ids
+        from .aniversarios import aniversario_na_viagem
+
+        de = parse_date((request.query_params.get('de') or '').strip())
+        ate = parse_date((request.query_params.get('ate') or '').strip())
+        if not de or not ate or ate < de:
+            return Response({'error': 'Informe o período (de/ate) em AAAA-MM-DD.'}, status=400)
+        # A varredura é dia a dia por viagem: um pedido de dez anos seria um
+        # trabalho enorme para uma resposta que ninguém leria inteira.
+        if (ate - de).days > 400:
+            return Response({'error': 'O período não pode passar de um ano.'}, status=400)
+
+        # Só as viagens que ENCOSTAM no período — o resto não tem como ter um
+        # aniversário dentro dele.
+        listas = (self.get_queryset()
+                  .filter(start_date__lte=ate, end_date__gte=de,
+                          start_date__isnull=False, end_date__isnull=False))
+        escolhidas = [i for i in (request.query_params.get('listas') or '').split(',') if i.strip().isdigit()]
+        if escolhidas:
+            listas = listas.filter(id__in=escolhidas)
+
+        inscricoes = (ListEnrollment.objects
+                      .filter(passenger_list__in=listas, is_block=False,
+                              passenger__isnull=False, passenger__is_deleted=False,
+                              passenger__birth_date__isnull=False)
+                      .exclude(enrollment_status='cancelado')
+                      .select_related('passenger', 'passenger_list', 'agency'))
+        # ISOLAMENTO DA AGÊNCIA: a lista pode ser compartilhada, mas as PESSOAS
+        # não — quem só enxerga a própria agência não leva a lista inteira por
+        # esta porta.
+        escopo = agency_scope_ids(request.user)
+        if escopo is not None:
+            inscricoes = inscricoes.filter(agency_id__in=escopo)
+        agencias_pedidas = [i for i in (request.query_params.get('agencias') or '').split(',') if i.strip().isdigit()]
+        if agencias_pedidas:
+            inscricoes = inscricoes.filter(agency_id__in=agencias_pedidas)
+
+        linhas = []
+        for e in inscricoes:
+            lista = e.passenger_list
+            info = aniversario_na_viagem(e.passenger.birth_date, lista.start_date, lista.end_date)
+            if not info or not (de <= info['data'] <= ate):
+                continue
+            nome = (e.passenger.full_name
+                    or f'{e.passenger.first_name} {e.passenger.last_name}'.strip()
+                    or 'Passageiro')
+            # As datas saem em TEXTO ISO, e não como objeto: é o que a tela
+            # recebe de verdade, e deixa o contrato da porta explícito.
+            linhas.append({
+                'passageiro_id': e.passenger_id, 'passageiro': nome,
+                'nascimento': e.passenger.birth_date.isoformat(), 'idade': info['idade'],
+                'data': info['data'].isoformat(),
+                'dia_da_viagem': info['dia'], 'dias_da_viagem': info['total'],
+                'lista_id': lista.id, 'lista': lista.name,
+                'lista_inicio': lista.start_date.isoformat(), 'lista_fim': lista.end_date.isoformat(),
+                'agencia': e.agency.name if e.agency_id else '',
+                'agencia_id': e.agency_id,
+            })
+        # Pela data do aniversário: é a ordem em que as coisas vão acontecer.
+        linhas.sort(key=lambda x: (x['data'], x['passageiro']))
+        return Response({'de': de.isoformat(), 'ate': ate.isoformat(),
+                         'total': len(linhas), 'linhas': linhas})
 
     # ── EDIÇÃO EM MASSA ───────────────────────────────────────────────────────
     @action(detail=False, methods=['post'], url_path='em-massa')
@@ -836,6 +928,11 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             if quantity is None or quantity < 1 or quantity > 100:
                 return Response({'error': 'Quantidade inválida (1–100).'}, status=400)
             created = []
+            # O FIM DA FILA, de verdade. Sem isto a linha nova nascia com o `0`
+            # de fábrica e se desempatava por `enrolled_at` — numa lista já
+            # numerada, esse 0 a jogaria para o topo, na frente do guia.
+            from .ordem_da_lista import proxima_ordem
+            ordem = proxima_ordem(pl)
             from django.contrib.auth.models import User as DjUser
             resp_user = DjUser.objects.filter(pk=_as_int(responsible_uid)).first() if responsible_uid else None
             from agencies.models import Agency as AgencyModel
@@ -849,7 +946,9 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     accommodation=accommodation, enrollment_status=estatus,
                     pending_until=pending_until, pending_until_created_by=(request.user if pending_until else None),
                     pending_reason=pending_reason, notes=notes,
+                    order_in_list=ordem,
                 )
+                ordem += 1
                 created.append(ListEnrollmentSerializer(e).data)
             return Response(created, status=201)
 
@@ -868,6 +967,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         resp_user = DjUser.objects.filter(pk=_as_int(responsible_uid)).first() if responsible_uid else None
         from agencies.models import Agency as AgencyModel
         agency_obj = AgencyModel.objects.filter(pk=_as_int(agency_id)).first() if agency_id else None
+        from .ordem_da_lista import proxima_ordem
         e = ListEnrollment.objects.create(
             passenger_list=pl, passenger=p,
             agency=agency_obj, responsible_user=resp_user,
@@ -879,8 +979,14 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             pending_reason=pending_reason,
             # Embarque padrão = aeroporto preferido da lista (pré-preenche o EMB).
             departure_airport=pl.default_airport,
+            # Entra no fim da fila (ver `proxima_ordem`).
+            order_in_list=proxima_ordem(pl),
         )
-        _autocheck_guia(e)   # guia de cadastro já entra com a função "Guia" marcada
+        if _autocheck_guia(e):   # guia de cadastro já entra com a função "Guia"
+            # …e com ela vem o número 1 da lista (trips/ordem_da_lista.py).
+            from .ordem_da_lista import ordenar_com_guia_primeiro
+            ordenar_com_guia_primeiro(pl)
+            e.refresh_from_db()
         return Response(ListEnrollmentSerializer(e).data, status=201)
 
     # ── Aviso de reserva ao responsável ──────────────────────────────────────
@@ -1038,6 +1144,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             e.requires_visa = bool(request.data['requires_visa'])
         _old_add = set(e.additionals.values_list('name', flat=True)) if 'additionals' in request.data else None
         _old_crew = set(e.crew_roles.values_list('name', flat=True)) if 'crew_roles' in request.data else None
+        _renumerar = False
         if 'additionals' in request.data:
             from .models import ListAdditional
             e.additionals.set(ListAdditional.objects.filter(pk__in=request.data['additionals']))
@@ -1047,6 +1154,11 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             # A função "Guia" é POR VIAGEM: não marca a pessoa como guia no cadastro
             # (is_guide). Mesmo sem is_guide, a página Guias já a inclui por ter a
             # função "Guia" em alguma viagem.
+            # Marcar (ou desmarcar) muda QUEM É O NÚMERO 1 — mas a renumeração
+            # só pode rodar DEPOIS do `e.save()` lá embaixo: esta inscrição está
+            # em memória com a ordem antiga, e o save() a gravaria de volta por
+            # cima do que a renumeração acabou de escrever.
+            _renumerar = True
         if 'agency' in request.data:
             from agencies.models import Agency
             ag_id = request.data['agency']
@@ -1088,12 +1200,20 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     # aeroporto padrão da lista.
                     if e.departure_airport_id is None:
                         e.departure_airport = pl.default_airport
-                    _autocheck_guia(e)   # guia de cadastro já entra com a função "Guia"
+                    # Vincular um guia a uma vaga também o põe em primeiro.
+                    if _autocheck_guia(e):
+                        _renumerar = True
             else:
                 # Desvincular: converte de volta para bloco
                 e.passenger = None
                 e.is_block  = True
         e.save()
+        if _renumerar:
+            # O guia é o número 1 da lista (trips/ordem_da_lista.py). Depois do
+            # save() e com `refresh_from_db`, porque a resposta leva a ordem nova.
+            from .ordem_da_lista import ordenar_com_guia_primeiro
+            ordenar_com_guia_primeiro(pl)
+            e.refresh_from_db()
         # M2M (adicionais/equipe técnica) não entram no diff do signal — loga à parte.
         _m2m = {}
         if _old_add is not None:
