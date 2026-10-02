@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 from django.utils.text import slugify
 
 from core.listasDoRoteiro import CAMPOS_DE_LISTA, garantir_ids
@@ -40,7 +41,11 @@ def secure_itinerary_thumb_path(instance, filename):
     return f"itineraries/thumb/{uuid.uuid4().hex}.jpg"
 
 
-class Itinerary(models.Model):
+class Itinerary(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name', 'slug',)
+
     """Roteiro turístico (pacote/itinerário publicável) — distinto da Lista
     de Passageiros (trips.PassengerList): o Roteiro é o "produto" comercial
     (com slug, destinos, países, categoria etc.), enquanto a Lista de

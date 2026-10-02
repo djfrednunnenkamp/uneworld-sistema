@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 from passengers.models import Passenger
 
 from core.storages import public_media_storage
@@ -7,7 +8,11 @@ from core.storages import public_media_storage
 
 # ── Modelos legados (mantidos para integridade das migrations) ───────────────
 
-class Destination(models.Model):
+class Destination(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name', 'country',)
+
     name        = models.CharField('Destino', max_length=200)
     country     = models.CharField('País', max_length=100)
     description = models.TextField('Descrição', blank=True)
@@ -22,7 +27,11 @@ class Destination(models.Model):
         return f'{self.name}, {self.country}'
 
 
-class Trip(models.Model):
+class Trip(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('title',)
+
     STATUS_CHOICES = [
         ('planning', 'Em planejamento'), ('open', 'Aberta'), ('full', 'Lotada'),
         ('ongoing', 'Em andamento'), ('completed', 'Concluída'), ('cancelled', 'Cancelada'),
@@ -72,7 +81,11 @@ class Enrollment(models.Model):
 
 # ── Lista de Passageiros (novo sistema) ─────────────────────────────────────
 
-class Supplier(models.Model):
+class Supplier(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     name = models.CharField('Nome', max_length=200)
 
     class Meta:
@@ -83,7 +96,11 @@ class Supplier(models.Model):
     def __str__(self): return self.name
 
 
-class ListAdditional(models.Model):
+class ListAdditional(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     name = models.CharField('Nome', max_length=200)
 
     class Meta:
@@ -94,7 +111,11 @@ class ListAdditional(models.Model):
     def __str__(self): return self.name
 
 
-class CrewRole(models.Model):
+class CrewRole(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     name = models.CharField('Nome', max_length=200)
 
     class Meta:
@@ -105,7 +126,11 @@ class CrewRole(models.Model):
     def __str__(self): return self.name
 
 
-class Roteiro(models.Model):
+class Roteiro(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     name = models.CharField('Nome', max_length=300)
 
     class Meta:
@@ -116,7 +141,11 @@ class Roteiro(models.Model):
     def __str__(self): return self.name
 
 
-class PassengerList(models.Model):
+class PassengerList(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name',)
+
     TYPE_CHOICES = [
         ('aereo',     'Via Aéreo'),
         ('terrestre', 'Via Terrestre'),

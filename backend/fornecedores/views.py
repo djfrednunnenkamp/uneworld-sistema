@@ -35,7 +35,13 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     # SeletorSearchFilter: o mesmo filtro, aceitando `?q=` além de `?search=` —
     # é assim que o seletor de fornecedor busca no SERVIDOR.
     filter_backends = [SeletorSearchFilter, filters.OrderingFilter]
-    search_fields = ['name', 'company_name', 'cpf', 'cnpj', 'airline_abbr', 'city']
+    # Os mesmos campos da busca da tela (Fred, 30/09/2026): documento, rede,
+    # categoria e onde fica. Sem isto o seletor de fornecedor do custo acha
+    # menos do que a lista de Fornecedores, com o mesmo termo digitado.
+    search_fields = ['name', 'company_name', 'cpf', 'cnpj', 'airline_abbr',
+                     'supplier_network', 'cost_category', 'city', 'country']
+    # Ninguém digita a pontuação do documento — nem a do CNPJ de fornecedor.
+    search_number_fields = ['cpf', 'cnpj']
     ordering_fields = ['name', 'status', 'category', 'city', 'country', 'created_at']
     ordering = ['name']
 

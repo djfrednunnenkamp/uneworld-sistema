@@ -118,6 +118,17 @@ class ReservationRoom(models.Model):
     ship_cabin    = models.ForeignKey('config_api.ConfigShipCabin', null=True, blank=True,
                                       on_delete=models.SET_NULL, related_name='+', verbose_name='Cabine')
     label         = models.CharField('Rótulo', max_length=200, blank=True, default='')
+    # O NOME DESTA UNIDADE NA LISTA DE PASSAGEIROS, quando ele não pode ser
+    # deduzido do rótulo. Existe para o QUARTO DIVIDIDO ENTRE AGÊNCIAS
+    # (01/10/2026): a unidade sai do estoque numa reserva só, e as pessoas das
+    # outras agências entram no MESMO quarto pela acomodação — o que exige que
+    # os dois lados saibam chamá-lo pelo mesmo nome. Sem isto, cada lado caía
+    # num "Duplo Twin" diferente e o casal acabava em quartos separados.
+    # Vazio é o normal: aí o nome sai do rótulo, como sempre (ver rooms.py).
+    # `db_default` porque a coluna nasce NOT NULL e o servidor antigo continua
+    # inserindo linhas enquanto a migração sobe.
+    room_name     = models.CharField('Nome na lista', max_length=200, blank=True,
+                                     default='', db_default='')
     capacity      = models.PositiveIntegerField('Pessoas por unidade', default=1)
     quantity      = models.PositiveIntegerField('Unidades', default=1)
     # QUEM vai nesta unidade, na ordem. Nome VAZIO é normal e esperado: na hora

@@ -52,3 +52,50 @@ class BuscaDeAgenciaPorDocumento(APITestCase):
         """Vale para todo campo com máscara, não só o CNPJ: o telefone guardado
         como "(41) 99999-1234" é achado por "4199999"."""
         self.assertIn(self.uneworld.id, self._buscar('4199999'))
+
+    # ── O resto do cadastro, a partir de 30/09/2026 ──────────────────────────
+    # Pedido do Fred: procurar agência por "qualquer dado ali deles, que seja um
+    # dado mais individual". A tela passou a varrer todo o cadastro; o servidor
+    # tem de varrer os mesmos campos, senão o mesmo termo acha na lista de
+    # Agências e não acha no seletor da reserva.
+    def test_responsavel_e_o_dado_individual_da_empresa(self):
+        """O nome da PESSOA com quem se fala — é por ele que se procura quando o
+        nome da agência não vem à cabeça."""
+        self.uneworld.responsible = 'Carlos Eduardo Prado'
+        self.uneworld.save(update_fields=['responsible'])
+        ids = self._buscar('carlos eduardo')
+        self.assertIn(self.uneworld.id, ids)
+        self.assertNotIn(self.outra.id, ids)
+
+    def test_cidade_e_estado(self):
+        self.uneworld.city, self.uneworld.state = 'Caxias do Sul', 'RS'
+        self.uneworld.save(update_fields=['city', 'state'])
+        self.assertIn(self.uneworld.id, self._buscar('caxias do sul'))
+        # sem acento também, que é como se digita
+        self.assertIn(self.uneworld.id, self._buscar('CAXIAS'))
+
+    def test_site(self):
+        self.uneworld.website = 'www.uneworld.com.br'
+        self.uneworld.save(update_fields=['website'])
+        self.assertIn(self.uneworld.id, self._buscar('uneworld.com.br'))
+
+    def test_agencia_pessoa_fisica_acha_pelo_cpf_e_pelo_sobrenome(self):
+        """Agência pessoa física é uma PESSOA: tem CPF e sobrenome."""
+        pf = Agency.objects.create(name='Joana', last_name='Lima', person_type='fisica',
+                                   cpf='069.309.480-04', status='ativa')
+        self.assertIn(pf.id, self._buscar('lima'))
+        self.assertIn(pf.id, self._buscar('06930948004'))
+        self.assertIn(pf.id, self._buscar('069.309.480-04'))
+
+    def test_a_listagem_manda_os_campos_que_a_busca_da_tela_usa(self):
+        """A busca da TELA é client-side: ela só acha pelo que chega no payload.
+        Se um destes campos sair da listagem, a busca do navegador emudece para
+        ele sem ninguém perceber."""
+        r = self.client.get('/api/agencies/')
+        self.assertEqual(r.status_code, 200)
+        linha = (r.data.get('results') if isinstance(r.data, dict) else r.data)[0]
+        for campo in ('name', 'last_name', 'company_name', 'display_name', 'email',
+                      'cnpj', 'cpf', 'phone', 'mobile', 'responsible', 'website',
+                      'city', 'state', 'status', 'commission_rate', 'person_type',
+                      'agency_type', 'promoter_name'):
+            self.assertIn(campo, linha, f'a listagem de agências parou de mandar "{campo}"')

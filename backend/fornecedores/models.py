@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 from .normalize import (
     STATUS_CHOICES, CATEGORY_CHOICES, CATEGORY_LABELS,
@@ -7,7 +8,11 @@ from .normalize import (
 )
 
 
-class Fornecedor(models.Model):
+class Fornecedor(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('name', 'company_name', 'cpf', 'cnpj', 'airline_abbr', 'supplier_network', 'cost_category', 'city', 'country',)
+
     """Cadastro de fornecedor (operadoras, receptivos, hotéis, cias aéreas,
     locadoras, etc.). Fornecedores internacionais podem não ter CPF/CNPJ.
 

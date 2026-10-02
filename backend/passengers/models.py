@@ -1,6 +1,7 @@
 import uuid
 import os
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 from django.contrib.auth.models import User
 
 from core.storages import public_media_storage
@@ -28,7 +29,11 @@ def staging_upload_path(instance, filename):
     return f"doc_staging/{dono}/{uuid.uuid4().hex}{ext}"
 
 
-class Passenger(models.Model):
+class Passenger(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('full_name', 'first_name', 'last_name', 'email', 'cpf', 'rg', 'passport', 'phone1', 'mobile', 'city',)
+
     GENDER_CHOICES = []  # sem choices — aceita qualquer valor da lista de gêneros configurável
     STATUS_CHOICES = [
         ('active',   'Ativo'),

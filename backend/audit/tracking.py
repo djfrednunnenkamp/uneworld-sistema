@@ -244,6 +244,12 @@ SKIP_FIELDS = {
     # Roteiro: campos internos/derivados que não interessam ao log
     'published_data', 'published_at', 'has_unpublished_changes', 'order', 'edit_key',
     'signing_version', 'revision',  # versões internas (contrato / lista) — só ruído
+    # Índice de busca (core/busca_normalizada.py): coluna DERIVADA, refeita a
+    # cada gravação. Ela não é uma mudança que alguém fez — é a cópia
+    # normalizada do que já está logado ao lado, e mostrá-la encheria o
+    # histórico de linhas como "Índice de busca: ' vendas 101 ' → ' vendas 102 '"
+    # ao lado da mudança de verdade ("Título: Vendas 101 → Vendas 102").
+    'busca',
 }
 
 # Rótulos amigáveis de campos comuns

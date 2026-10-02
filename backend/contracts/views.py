@@ -263,8 +263,9 @@ def enroll_contract_guests(contract, pl):
         existing_rooms = set(pl.rooms.values_list('name', flat=True))
         # Ocupação atual de cada quarto (por nome), p/ reaproveitar vagas.
         occ = Counter(pl.list_enrollments.values_list('accommodation', flat=True))
-        last = pl.list_enrollments.order_by('-order_in_list').first()
-        order = (last.order_in_list + 1) if last else 0
+        from trips.ordem_da_lista import proxima_ordem
+        order = proxima_ordem(pl)
+        tem_guia_novo = False
 
         def next_room_name(tname):
             if tname not in existing_rooms:
@@ -330,9 +331,17 @@ def enroll_contract_guests(contract, pl):
                 )
                 occ[rname] += 1
                 order += 1
-                _autocheck_guia(e)
+                # O guia do cadastro entra com a função "Guia" marcada; a lista é
+                # renumerada UMA vez, no fim — renumerar a cada linha deixaria o
+                # contador `order` acima desatualizado no meio do laço.
+                if _autocheck_guia(e):
+                    tem_guia_novo = True
                 enrolled += 1
                 enrolled_ids.append(e.id)
+    if tem_guia_novo:
+        # O guia é o número 1 da lista (trips/ordem_da_lista.py).
+        from trips.ordem_da_lista import ordenar_com_guia_primeiro
+        ordenar_com_guia_primeiro(pl)
     return enrolled, skipped, enrolled_ids
 
 

@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 from core.storages import public_media_storage
 
@@ -18,7 +19,11 @@ def secure_training_video_path(instance, filename):
     return f"trainings/video/{uuid.uuid4().hex}.{ext}" if ext else f"trainings/video/{uuid.uuid4().hex}"
 
 
-class Training(models.Model):
+class Training(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('title', 'category', 'speaker',)
+
     """Treinamento/palestra exibido na página pública `/treinamentos-uneworld`
     do site (item #44 do checklist 19/08). O vídeo pode ser um ARQUIVO
     hospedado (`video_file`) ou um LINK não listado do YouTube/Vimeo

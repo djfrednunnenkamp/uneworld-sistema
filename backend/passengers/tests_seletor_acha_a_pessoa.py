@@ -87,6 +87,25 @@ class SeletorAchaAPessoaTest(APITestCase):
         Passenger.objects.create(first_name='CARLOS', last_name='REIS', phone1='(51) 99328-8377')
         self.assertIn('CARLOS REIS', self._buscar('99328'))
 
+    # ── 5. Os outros documentos ─────────────────────────────────────────────
+    def test_rg_e_passaporte_tambem_acham(self):
+        """A página de Passageiros passou a procurar por qualquer atributo
+        (Fred, 30/09/2026). O servidor procura pelos mesmos documentos: senão o
+        mesmo termo acha na lista e não acha no seletor."""
+        Passenger.objects.create(first_name='LUCIA', last_name='PRADO',
+                                 rg='12.345.678-9', passport='FX998877')
+        self.assertIn('LUCIA PRADO', self._buscar('FX998877'))
+        self.assertIn('LUCIA PRADO', self._buscar('12.345.678-9'))
+        self.assertIn('LUCIA PRADO', self._buscar('123456789'))
+
+    def test_primeiro_e_ultimo_nome_tambem_acham(self):
+        """Quem entrou sem `full_name` montado (importação, cadastro rápido)
+        continua achável pelas partes do nome."""
+        p = Passenger.objects.create(first_name='OTAVIO', last_name='BRANDAO')
+        Passenger.objects.filter(pk=p.pk).update(full_name='')
+        self.assertEqual(len(self._buscar('OTAVIO')), 1)
+        self.assertEqual(len(self._buscar('BRANDAO')), 1)
+
     # ── 3. O nome que congela ───────────────────────────────────────────────
     def test_salvar_so_o_primeiro_nome_nao_deixa_a_busca_para_tras(self):
         p = Passenger.objects.create(first_name='ANTIGO', last_name='SOBRENOME')

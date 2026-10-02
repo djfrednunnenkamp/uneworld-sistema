@@ -177,8 +177,14 @@ class AgencyListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Agency
+        # `responsible`, `state`, `website` e `agency_type` não têm coluna na tela:
+        # vão junto porque a BUSCA da listagem procura por eles (Fred,
+        # 30/09/2026 — "qualquer dado ali deles, que seja um dado mais
+        # individual"). O responsável é justamente o dado individual dentro de um
+        # cadastro de empresa: é o nome da pessoa com quem se fala.
         fields = ['id', 'name', 'last_name', 'company_name', 'display_name', 'email', 'cnpj', 'cpf', 'person_type',
-                  'phone', 'mobile', 'city', 'status', 'commission_rate', 'logo_url',
+                  'agency_type', 'phone', 'mobile', 'responsible', 'website',
+                  'city', 'state', 'status', 'commission_rate', 'logo_url',
                   'promoter', 'promoter_name', 'promoter_avatar', 'is_deleted', 'deleted_at']
 
     def get_logo_url(self, obj):
