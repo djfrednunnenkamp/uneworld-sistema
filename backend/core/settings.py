@@ -539,6 +539,10 @@ SITE_PUBLIC_ORIGINS = [o.strip() for o in config(
     default='https://uneworld.com.br,https://www.uneworld.com.br,https://d1c8czizd18mlr.cloudfront.net',
 ).split(',') if o.strip()]
 
+# Onde o site público está no ar — base do link de PRÉVIA do roteiro
+# (`itineraries/previa_no_site.py`). Enquanto o domínio não vira, é o CloudFront.
+SITE_PREVIEW_URL = config('SITE_PREVIEW_URL', default='https://d1c8czizd18mlr.cloudfront.net').rstrip('/')
+
 RESEND_API_KEY  = config('RESEND_API_KEY', default='')
 RESEND_WEBHOOK_SECRET = config('RESEND_WEBHOOK_SECRET', default='')
 RESEND_FROM     = config('RESEND_FROM_EMAIL', default='UneWorld Turismo <noreply@uneworld.com.br>')

@@ -16,7 +16,7 @@ import io
 import re
 from datetime import datetime
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from core.csv_import import ImportError_, fold, parse_csv_bytes  # noqa: F401 (ImportError_ é reexportado)
@@ -219,6 +219,18 @@ EDITAVEIS = ['full_name', 'email', 'cpf', 'rg', 'birth_date', 'gender', 'profess
              'passport_expiry', 'notes']
 
 
+def motivo_da_trava(erro, n):
+    """A frase da linha que bateu numa trava do banco — em vez do texto cru do
+    Postgres/SQLite, o que a pessoa precisa corrigir na planilha."""
+    texto = str(erro).lower()
+    if 'email' in texto and n.get('email'):
+        return (f'O e-mail {n["email"]} já pertence a outro passageiro (ativo ou na lixeira). '
+                'Corrija o e-mail ou deixe em branco.')
+    if 'cpf' in texto and n.get('cpf'):
+        return f'O CPF {n["cpf"]} já pertence a outro passageiro.'
+    return 'Não foi possível gravar esta linha: ela repete um dado único de outro passageiro.'
+
+
 def apply_rows(raw_rows, mode, user, progress=None):
     """Aplica a importação. mode ∈ {'create','upsert','all','delete'} — mesma
     semântica de agências (ver agencies/importer.py), inclusive a gravação em
@@ -247,6 +259,78 @@ def apply_rows(raw_rows, mode, user, progress=None):
     if progress:
         progress(0, total or 1)
 
+    def gravar(r, n, acao):
+        """Grava UMA linha. Roda dentro de um savepoint (ver o laço): um erro
+        de banco aqui desfaz só esta linha, e não a importação inteira."""
+        if mode == 'delete':
+            if acao != 'update':
+                summary['skipped'] += 1
+                return
+            obj = Passenger.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+            if not obj:
+                summary['skipped'] += 1
+                return
+            obj.is_deleted = True
+            obj.deleted_at = timezone.now()
+            obj.save(update_fields=['is_deleted', 'deleted_at'])
+            summary['deleted'] += 1
+            return
+
+        if acao == 'update':
+            if mode not in ('upsert', 'all'):
+                summary['skipped'] += 1
+                return
+            obj = Passenger.objects.filter(pk=r['existing_id'], is_deleted=False).first()
+            if not obj:
+                obj = Passenger()
+            for campo in EDITAVEIS:
+                valor = n[campo]
+                # Campo vazio na planilha NÃO apaga o que já está cadastrado:
+                # quem exporta, edita uma coluna e reimporta não deve perder
+                # o resto do cadastro.
+                if valor in ('', None) and campo != 'is_foreign':
+                    continue
+                setattr(obj, campo, valor)
+            obj.save()
+            tocados.add(obj.pk)
+            summary['updated'] += 1
+            return
+
+        if acao == 'duplicate' and mode == 'create':
+            summary['duplicated'] += 1
+            summary['skipped'] += 1
+            return
+
+        # LINHA REPETIDA NO MESMO ARQUIVO NÃO VIRA A SEGUNDA FICHA. Fora
+        # do modo `create`, a linha marcada como 'duplicate' caía aqui e
+        # era CRIADA — um cadastro novo com o CPF de quem acabou de entrar,
+        # que é exatamente o que o índice único do banco proíbe hoje
+        # (`passengers/cpf_unico.py`). Ela passa a ATUALIZAR quem já entrou
+        # por este mesmo CPF; sem CPF (repetida por e-mail ou nome), segue
+        # o caminho de antes.
+        cpf_canon = canonico(n['cpf']) if n['cpf'] else ''
+        if cpf_canon:
+            ja = Passenger.objects.filter(cpf=cpf_canon, is_deleted=False).first()
+            if ja is not None:
+                for campo in EDITAVEIS:
+                    valor = n[campo]
+                    if valor in ('', None) and campo != 'is_foreign':
+                        continue
+                    setattr(ja, campo, valor)
+                ja.save()
+                tocados.add(ja.pk)
+                summary['updated'] += 1
+                if acao == 'duplicate':
+                    summary['duplicated'] += 1
+                return
+
+        obj = Passenger(**{c: n[c] for c in EDITAVEIS})
+        obj.save()
+        tocados.add(obj.pk)
+        summary['created'] += 1
+        if acao == 'duplicate':
+            summary['duplicated'] += 1
+
     try:
         for indice, r in enumerate(results, start=1):
             if (indice - 1) % POR_LOTE == 0:
@@ -262,74 +346,20 @@ def apply_rows(raw_rows, mode, user, progress=None):
                                               'errors': r['errors']})
                 continue
 
-            if mode == 'delete':
-                if acao != 'update':
-                    summary['skipped'] += 1
-                    continue
-                obj = Passenger.objects.filter(pk=r['existing_id'], is_deleted=False).first()
-                if not obj:
-                    summary['skipped'] += 1
-                    continue
-                obj.is_deleted = True
-                obj.deleted_at = timezone.now()
-                obj.save(update_fields=['is_deleted', 'deleted_at'])
-                summary['deleted'] += 1
-                continue
-
-            if acao == 'update':
-                if mode not in ('upsert', 'all'):
-                    summary['skipped'] += 1
-                    continue
-                obj = Passenger.objects.filter(pk=r['existing_id'], is_deleted=False).first()
-                if not obj:
-                    obj = Passenger()
-                for campo in EDITAVEIS:
-                    valor = n[campo]
-                    # Campo vazio na planilha NÃO apaga o que já está cadastrado:
-                    # quem exporta, edita uma coluna e reimporta não deve perder
-                    # o resto do cadastro.
-                    if valor in ('', None) and campo != 'is_foreign':
-                        continue
-                    setattr(obj, campo, valor)
-                obj.save()
-                tocados.add(obj.pk)
-                summary['updated'] += 1
-                continue
-
-            if acao == 'duplicate' and mode == 'create':
-                summary['duplicated'] += 1
-                summary['skipped'] += 1
-                continue
-
-            # LINHA REPETIDA NO MESMO ARQUIVO NÃO VIRA A SEGUNDA FICHA. Fora
-            # do modo `create`, a linha marcada como 'duplicate' caía aqui e
-            # era CRIADA — um cadastro novo com o CPF de quem acabou de entrar,
-            # que é exatamente o que o índice único do banco proíbe hoje
-            # (`passengers/cpf_unico.py`). Ela passa a ATUALIZAR quem já entrou
-            # por este mesmo CPF; sem CPF (repetida por e-mail ou nome), segue
-            # o caminho de antes.
-            cpf_canon = canonico(n['cpf']) if n['cpf'] else ''
-            if cpf_canon:
-                ja = Passenger.objects.filter(cpf=cpf_canon, is_deleted=False).first()
-                if ja is not None:
-                    for campo in EDITAVEIS:
-                        valor = n[campo]
-                        if valor in ('', None) and campo != 'is_foreign':
-                            continue
-                        setattr(ja, campo, valor)
-                    ja.save()
-                    tocados.add(ja.pk)
-                    summary['updated'] += 1
-                    if acao == 'duplicate':
-                        summary['duplicated'] += 1
-                    continue
-
-            obj = Passenger(**{c: n[c] for c in EDITAVEIS})
-            obj.save()
-            tocados.add(obj.pk)
-            summary['created'] += 1
-            if acao == 'duplicate':
-                summary['duplicated'] += 1
+            # UMA LINHA RUIM NÃO DERRUBA AS OUTRAS (29/09). O e-mail do passageiro
+            # é único no banco — inclusive contra quem está na LIXEIRA —, e a
+            # importação só tratava o CPF repetido: uma linha com o e-mail de
+            # outro cadastro estourava o IntegrityError e o job inteiro falhava
+            # ("Erro: Importando 161 passageiros… UNIQUE constraint failed").
+            # Agora cada linha grava num savepoint; a que bate na trava vira
+            # erro dela, com o motivo, e as demais seguem.
+            try:
+                with transaction.atomic():
+                    gravar(r, n, acao)
+            except IntegrityError as e:
+                summary['errors'] += 1
+                summary['error_rows'].append({'line': r['line'], 'name': n.get('full_name', ''),
+                                              'errors': [motivo_da_trava(e, n)]})
 
         fechar_lote()
 
