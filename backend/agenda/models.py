@@ -91,6 +91,17 @@ class CalendarPreference(models.Model):
     # Nº de colunas da grade da Galeria escolhido pelo usuário. 0 = automático
     # (responsivo, padrão); 1..N = quantidade fixa de colunas.
     gallery_columns      = models.PositiveSmallIntegerField('Colunas da galeria', default=0)
+    # Quantos passageiros por página na IMPRESSÃO da lista (PDF e HTML). 35 é a
+    # folha apertada que o guia carrega — e a letra de 7 pt que ela exige. Quem
+    # imprime para conferir no balcão, para mandar ao hotel ou para quem não
+    # enxerga letra miúda pede menos linhas, e a folha inteira cresce junto
+    # (`utils/linhasPorPaginaDaLista.js` refaz a conta do espaço da página).
+    # É preferência de OLHO e de PESSOA, não da lista: a mesma viagem é
+    # impressa pelo guia e pelo escritório, e cada um enxerga o que enxerga.
+    # `db_default`: servidor com código antigo continua inserindo preferências
+    # sem conhecer a coluna.
+    list_rows_per_page   = models.PositiveSmallIntegerField(
+        'Linhas por página na impressão da lista', default=35, db_default=35)
     # Com que APARÊNCIA os mapas abrem para este usuário (mapa do roteiro, prévia
     # do lugar, mapa do log). É preferência de olho, e de PESSOA: quem gosta de
     # ver o relevo de verdade abre no satélite, quem quer ler nomes de rua abre

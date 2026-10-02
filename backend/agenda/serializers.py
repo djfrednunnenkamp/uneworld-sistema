@@ -16,6 +16,7 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
                   'lamina_favorite_themes',
                   'itinerary_tab_order', 'contract_tab_order', 'drive_columns',
                   'nav_order', 'nav_hidden', 'nav_groups', 'nav_mode', 'table_columns', 'gallery_columns',
+                  'list_rows_per_page',
                   'map_style',
                   'voucher_tab_colors', 'lamina_prompt', 'slides_prompt', 'copy_presets']
 
@@ -27,6 +28,19 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
         except (TypeError, ValueError):
             return 0
         return max(0, min(60, n))
+
+    def validate_list_rows_per_page(self, value):
+        # Linhas por página na impressão da lista de passageiros. 35 é o padrão
+        # e o MÁXIMO: é o aperto que a folha A4 deitada suporta com letra que
+        # ainda se lê (ver `ESPACO_DA_LISTA` no front). Abaixo de 10 a linha
+        # passa de 1,7 cm e a tabela vira uma escada de faixas vazias. Trava no
+        # intervalo em vez de recusar: o que chega fora dele é tela antiga ou
+        # dedo pesado, e perder a preferência por isso não ajuda ninguém.
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return 35
+        return max(10, min(35, n))
 
     # ── Presets do "Copiar dados" da lista de passageiros ───────────────────
     # O que o servidor NÃO faz aqui: conferir se cada chave de campo existe. O
