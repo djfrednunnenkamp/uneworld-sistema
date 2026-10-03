@@ -43,9 +43,12 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     # menos do que a lista de Fornecedores, com o mesmo termo digitado.
     search_fields = ['name', 'company_name', 'cpf', 'cnpj', 'airline_abbr',
                      'supplier_network', 'cost_category', 'city', 'country',
-                     # O cartão do evento também se procura pelo nome da PESSOA,
-                     # pelo e-mail e pelo evento onde ele foi recolhido.
-                     'contact_name', 'email', 'phone', 'met_at']
+                     # O cartão do evento também se procura pelo evento onde ele
+                     # foi recolhido — e pela PESSOA, que mora na tabela de
+                     # contatos (campo de outra tabela entra pelo caminho
+                     # antigo, somado à coluna normalizada: ver
+                     # `core/busca_normalizada.py`).
+                     'met_at', 'contatos__name', 'contatos__email', 'contatos__phone']
     # Ninguém digita a pontuação do documento — nem a do CNPJ de fornecedor.
     search_number_fields = ['cpf', 'cnpj']
     ordering_fields = ['name', 'status', 'category', 'city', 'country', 'created_at', 'tipo']
@@ -91,12 +94,19 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         from django.db.models import Count
         qs = (super().get_queryset()
               .select_related('created_by', 'city_ref', 'state_ref', 'country_ref', 'country_ref__continent')
-              .annotate(cartoes_n=Count('cartoes', distinct=True)))
+              .annotate(cartoes_n=Count('cartoes', distinct=True))
+              # A busca por nome de CONTATO junta a tabela de contatos: sem o
+              # `distinct`, um fornecedor com três pessoas apareceria três vezes.
+              .distinct())
         # PEGAR UM PELO ID NÃO HERDA OS FILTROS DA LISTAGEM — a regra da casa
         # (ver o `get_queryset` fatiado no guia): editar um fornecedor enquanto a
         # tela está filtrada por país não pode responder 404.
         if self.action != 'list':
             return qs
+        # As pessoas só são lidas pela LISTAGEM (a coluna mostra a primeira).
+        # Na exportação o `prefetch` atrapalha: ela percorre com `iterator()`,
+        # que exige `chunk_size` depois de um prefetch.
+        qs = qs.prefetch_related('contatos')
         # Filtros server-side opcionais (a lista principal filtra no front, mas a
         # exportação e chamadas diretas podem restringir por aqui).
         p = self.request.query_params
@@ -123,7 +133,16 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        from django.db import transaction
+        # Ficha, contatos e contas num bloco só: meio salvo (três contatos
+        # gravados e o quarto não) é pior do que não salvo.
+        with transaction.atomic():
+            serializer.save(created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        from django.db import transaction
+        with transaction.atomic():
+            serializer.save()
 
     # ── Cartões de visita ─────────────────────────────────────────────────────
     @action(detail=True, methods=['post'], url_path='cartoes')

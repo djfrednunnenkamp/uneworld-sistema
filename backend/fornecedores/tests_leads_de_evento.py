@@ -72,11 +72,11 @@ class LeadsDeEventoTest(APITestCase):
 
     def test_promover_a_fornecedor_e_trocar_uma_palavra(self):
         """O ponto de morarem juntos: nada se redigita."""
-        lead = self.criar(contact_name='Ana', email='ana@hotel.pt')
+        lead = self.criar(contatos=[{'name': 'Ana', 'email': 'ana@hotel.pt'}])
         r = self.client.patch(f'{URL}{lead["id"]}/', {'tipo': 'fornecedor'}, format='json')
         self.assertEqual(r.status_code, 200, r.content[:300])
         self.assertEqual(r.json()['tipo'], 'fornecedor')
-        self.assertEqual(r.json()['contact_name'], 'Ana', 'o que veio do cartão tem de ficar')
+        self.assertEqual(r.json()['contatos'][0]['name'], 'Ana', 'o que veio do cartão tem de ficar')
 
     def test_tipo_estranho_vira_fornecedor(self):
         """Um valor fora das duas palavras faria o cadastro sumir das duas abas."""
@@ -210,6 +210,52 @@ class LeadsDeEventoTest(APITestCase):
     # ── A busca ───────────────────────────────────────────────────────────────
     def test_procura_se_pelo_nome_da_pessoa_e_pelo_evento(self):
         """Meses depois, o que se lembra é "aquele cara do WTM"."""
-        self.criar(contact_name='Mariana Alves', met_at='WTM Latin America 2026')
+        self.criar(contatos=[{'name': 'Mariana Alves'}], met_at='WTM Latin America 2026')
         self.assertEqual(len(self.client.get(URL + '?search=mariana').json()['results']), 1)
         self.assertEqual(len(self.client.get(URL + '?search=WTM').json()['results']), 1)
+
+    # ── As pessoas da empresa ─────────────────────────────────────────────────
+    def test_sao_varias_pessoas_da_mesma_empresa(self):
+        """Fred (03/10/2026): *"se tiver várias pessoas que eu falei da mesma
+        empresa"*. De um evento voltam três cartões da mesma operadora."""
+        lead = self.criar(contatos=[
+            {'name': 'Mariana Alves', 'role': 'Comercial Sul', 'email': 'mari@x.com'},
+            {'name': 'João Dias', 'role': 'Grupos', 'phone': '11 99999-0000'},
+        ])
+        self.assertEqual([c['name'] for c in lead['contatos']], ['Mariana Alves', 'João Dias'])
+        # A ordem é a da lista, e é ela que diz com quem se fala primeiro.
+        self.assertEqual([c['order'] for c in lead['contatos']], [0, 1])
+        # A listagem mostra a PRIMEIRA, sem baixar as outras.
+        linha = [x for x in self.client.get(URL).json()['results'] if x['id'] == lead['id']][0]
+        self.assertEqual(linha['contato']['name'], 'Mariana Alves')
+
+    def test_as_pessoas_sao_salvas_junto_com_a_ficha(self):
+        """Um "Salvar" só: some uma pessoa da lista, entra outra, e a lista que
+        chega é a verdade."""
+        lead = self.criar(contatos=[{'name': 'Mariana'}, {'name': 'João'}])
+        ids = [c['id'] for c in lead['contatos']]
+        r = self.client.patch(f'{URL}{lead["id"]}/', {'contatos': [
+            {'id': ids[1], 'name': 'João Dias', 'role': 'Grupos'},     # fica, editado
+            {'name': 'Paula'},                                          # nasce
+        ]}, format='json')                                              # Mariana sai
+        self.assertEqual(r.status_code, 200, r.content[:300])
+        self.assertEqual([c['name'] for c in r.json()['contatos']], ['João Dias', 'Paula'])
+
+    # ── As contas de pagamento ────────────────────────────────────────────────
+    def test_o_fornecedor_tem_contas_de_pagamento(self):
+        """Fred (03/10/2026): no lead *"a parte financeira não importa"*; no
+        fornecedor de verdade, *"tu ainda vai ter a questão dos pagamentos, o
+        banco deles"*. São VÁRIAS: o hotel lá fora manda IBAN, o receptivo daqui
+        manda PIX, a operadora tem conta em dólar e em real."""
+        f = self.criar(tipo='fornecedor', contas=[
+            {'apelido': 'PIX', 'currency': 'BRL', 'pix_key': 'contato@hotel.com.br', 'holder': 'Hotel LTDA'},
+            {'apelido': 'Exterior', 'currency': 'EUR', 'iban': 'PT50000201231234567890154', 'swift': 'BCOMPTPL'},
+        ])
+        self.assertEqual([c['currency'] for c in f['contas']], ['BRL', 'EUR'])
+        self.assertEqual(f['contas'][1]['iban'], 'PT50000201231234567890154')
+
+    def test_tirar_uma_conta_da_lista_apaga_ela(self):
+        f = self.criar(tipo='fornecedor', contas=[{'apelido': 'PIX'}, {'apelido': 'Exterior'}])
+        r = self.client.patch(f'{URL}{f["id"]}/', {'contas': [{'id': f['contas'][0]['id'], 'apelido': 'PIX'}]},
+                              format='json')
+        self.assertEqual([c['apelido'] for c in r.json()['contas']], ['PIX'])

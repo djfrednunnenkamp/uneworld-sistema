@@ -122,6 +122,10 @@ class CoberturaDoLogTest(TestCase):
         # A busca geral (sem escopo) mostra tudo; estes são vistos por lá.
         SO_NA_BUSCA_GERAL = {
             'UserPermissions', 'AgencyMember', 'Fornecedor', 'Supplier', 'Trip',
+            # As linhas do fornecedor (pessoas e contas de pagamento) seguem a
+            # ficha dele: quem procura vai pela busca geral, como no próprio
+            # 'Fornecedor' logo acima.
+            'FornecedorContato', 'FornecedorConta',
             'CustomDocType', 'CustomDocField', 'ListAdditional', 'ContractClause',
             'ItineraryFieldTemplate', 'ContactDepartment', 'ContactPerson',
             'UserColorPalette', 'DocumentRequest', 'Training', 'SiteContent',

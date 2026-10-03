@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Fornecedor, FornecedorCartao
+from .models import Fornecedor, FornecedorCartao, FornecedorContato, FornecedorConta
 from .normalize import (
     only_digits, validate_cpf, validate_cnpj, normalize_status,
     normalize_category, normalize_airline_abbr, clean_text,
@@ -41,6 +41,60 @@ def _lugar(obj):
     }
 
 
+class FornecedorContatoSerializer(serializers.ModelSerializer):
+    """Uma pessoa do fornecedor. `id` entra para o salvar saber quem já existe."""
+    id = serializers.IntegerField(required=False)
+
+    class Meta:
+        model  = FornecedorContato
+        fields = ['id', 'name', 'role', 'email', 'phone', 'notes', 'order']
+
+
+class FornecedorContaSerializer(serializers.ModelSerializer):
+    """Uma conta de pagamento do fornecedor (só o fornecedor de verdade tem)."""
+    id = serializers.IntegerField(required=False)
+
+    class Meta:
+        model  = FornecedorConta
+        fields = ['id', 'apelido', 'currency', 'bank', 'agency', 'number', 'account_type',
+                  'pix_key', 'holder', 'holder_doc', 'iban', 'swift', 'bank_address',
+                  'notes', 'order']
+
+
+def _sincronizar(dono, relacao, serializer, linhas):
+    """As LINHAS FILHAS viajam junto com a ficha, e a lista que chega é a verdade.
+
+    O pop-up edita contatos e contas como parte do cadastro — some uma pessoa da
+    lista, acrescenta-se outra, e tudo isso é um "Salvar" só. Mandar cada linha
+    numa chamada à parte faria a tela ficar meio salva quando a rede caísse no
+    meio: três contatos gravados, o quarto não, e nenhum aviso que fizesse
+    sentido. Aqui ou vai tudo, ou não vai nada (a view grava em transação).
+
+    Quem tem `id` é atualizado, quem não tem nasce, e quem sumiu da lista é
+    apagado — com a ORDEM vindo da posição na lista, que é como a pessoa a vê.
+    """
+    if linhas is None:
+        return
+    atuais = {o.id: o for o in getattr(dono, relacao).all()}
+    vistos = set()
+    for i, dados in enumerate(linhas):
+        dados = dict(dados)
+        dados['order'] = i
+        pk = dados.pop('id', None)
+        alvo = atuais.get(pk)
+        if alvo:
+            for campo, valor in dados.items():
+                setattr(alvo, campo, valor)
+            alvo.save()
+            vistos.add(alvo.id)
+        else:
+            novo = getattr(dono, relacao).create(**dados)
+            vistos.add(novo.id)
+    for pk, obj in atuais.items():
+        if pk not in vistos:
+            obj.delete()
+
+
 class FornecedorSerializer(serializers.ModelSerializer):
     """CRUD de fornecedor. Campos listados explicitamente (regra do projeto).
     CPF/CNPJ validados só quando preenchidos e guardados só com dígitos."""
@@ -63,6 +117,8 @@ class FornecedorSerializer(serializers.ModelSerializer):
     document_display = serializers.ReadOnlyField()
     created_by_name  = serializers.SerializerMethodField()
     cartoes          = FornecedorCartaoSerializer(many=True, read_only=True)
+    contatos         = FornecedorContatoSerializer(many=True, required=False)
+    contas           = FornecedorContaSerializer(many=True, required=False)
     lugar            = serializers.SerializerMethodField()
 
     class Meta:
@@ -71,9 +127,8 @@ class FornecedorSerializer(serializers.ModelSerializer):
             'id', 'name', 'status', 'category', 'category_label', 'person_type', 'tipo',
             'airline_abbr', 'city', 'country', 'cpf', 'cnpj', 'cpf_display', 'cnpj_display',
             'document_display', 'company_name', 'supplier_network', 'cost_category',
-            # O cartão de visita: quem é a pessoa e por onde se fala com ela.
-            'contact_name', 'contact_role', 'email', 'phone', 'website',
-            'met_at', 'met_on',
+            # O cartão de visita: as pessoas (várias) e por onde se fala com elas.
+            'contatos', 'contas', 'website', 'met_at', 'met_on',
             # Onde fica, pelo catálogo (ids para gravar, `lugar` para mostrar).
             'city_ref', 'state_ref', 'country_ref', 'lugar', 'cartoes',
             'notes', 'created_by', 'created_by_name', 'created_at', 'updated_at',
@@ -83,6 +138,22 @@ class FornecedorSerializer(serializers.ModelSerializer):
 
     def get_lugar(self, obj):
         return _lugar(obj)
+
+    def create(self, validated_data):
+        contatos = validated_data.pop('contatos', None)
+        contas = validated_data.pop('contas', None)
+        obj = super().create(validated_data)
+        _sincronizar(obj, 'contatos', FornecedorContatoSerializer, contatos)
+        _sincronizar(obj, 'contas', FornecedorContaSerializer, contas)
+        return obj
+
+    def update(self, instance, validated_data):
+        contatos = validated_data.pop('contatos', None)
+        contas = validated_data.pop('contas', None)
+        obj = super().update(instance, validated_data)
+        _sincronizar(obj, 'contatos', FornecedorContatoSerializer, contatos)
+        _sincronizar(obj, 'contas', FornecedorContaSerializer, contas)
+        return obj
 
     def validate_tipo(self, v):
         """Só as duas palavras que existem; qualquer outra coisa é fornecedor —
@@ -170,9 +241,19 @@ class FornecedorListSerializer(serializers.ModelSerializer):
     document_display = serializers.ReadOnlyField()
     lugar            = serializers.SerializerMethodField()
     cartoes_count    = serializers.SerializerMethodField()
+    contato          = serializers.SerializerMethodField()
 
     def get_lugar(self, obj):
         return _lugar(obj)
+
+    def get_contato(self, obj):
+        """A PRIMEIRA pessoa, para a coluna da lista — a ordem é a de quem
+        cadastrou, e a primeira é com quem se fala primeiro."""
+        # `all()` e não `first()`: com o prefetch da listagem, `first()` faria
+        # uma consulta por linha (ele monta outra query), e o prefetch existe
+        # justamente para não fazer isso.
+        c = next(iter(obj.contatos.all()), None)
+        return {'name': c.name, 'role': c.role, 'email': c.email, 'phone': c.phone} if c else None
 
     def get_cartoes_count(self, obj):
         # Anotado no viewset (`Count`): sem isso seria uma consulta por linha.
@@ -182,7 +263,7 @@ class FornecedorListSerializer(serializers.ModelSerializer):
         model = Fornecedor
         fields = [
             'id', 'name', 'status', 'category', 'category_label', 'airline_abbr', 'tipo',
-            'contact_name', 'contact_role', 'email', 'phone', 'website', 'met_at', 'met_on',
+            'contato', 'website', 'met_at', 'met_on',
             'lugar', 'cartoes_count',
             'city', 'country', 'cpf', 'cnpj', 'cpf_display', 'cnpj_display',
             # `cost_category` também na LISTA: é dela que o pop-up de custo puxa a

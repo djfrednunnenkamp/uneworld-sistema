@@ -17,9 +17,11 @@ class Fornecedor(ComBuscaNormalizada):
     # os mesmos campos que o `search_fields` do ViewSet procura.
     CAMPOS_DE_BUSCA = ('name', 'company_name', 'cpf', 'cnpj', 'airline_abbr', 'supplier_network',
                        'cost_category', 'city', 'country',
-                       # O que vem no CARTÃO também se procura: muita gente volta
-                       # do evento lembrando do nome da pessoa, não da empresa.
-                       'contact_name', 'email', 'phone', 'met_at',)
+                       # O EVENTO também se procura: meses depois, o que se lembra
+                       # é "aquele do WTM". (As PESSOAS moram em `FornecedorContato`
+                       # e entram pela busca de campo relacionado, no ViewSet —
+                       # esta coluna só alcança o que está na própria linha.)
+                       'met_at',)
 
     """Cadastro de fornecedor (operadoras, receptivos, hotéis, cias aéreas,
     locadoras, etc.). Fornecedores internacionais podem não ter CPF/CNPJ.
@@ -50,14 +52,9 @@ class Fornecedor(ComBuscaNormalizada):
     tipo          = models.CharField('Tipo', max_length=12, choices=TIPO_CHOICES,
                                       default='fornecedor', db_default='fornecedor', db_index=True)
 
-    # ── O CARTÃO DE VISITA ────────────────────────────────────────────────────
-    # O cadastro nasceu sem nenhum campo de contato: dava para guardar o CNPJ de
-    # uma operadora e não o telefone de quem atende. Num cartão de evento é o
-    # contrário — a pessoa e o telefone são tudo o que existe.
-    contact_name  = models.CharField('Pessoa de contato', max_length=150, blank=True, default='', db_default='')
-    contact_role  = models.CharField('Cargo', max_length=120, blank=True, default='', db_default='')
-    email         = models.EmailField('E-mail', blank=True, default='', db_default='')
-    phone         = models.CharField('Telefone', max_length=40, blank=True, default='', db_default='')
+    # O ENDEREÇO NA INTERNET fica na empresa; as PESSOAS, em `FornecedorContato`
+    # — de um evento voltam três cartões da mesma operadora, e guardar um
+    # contato só obrigaria a escolher qual deles se perde.
     website       = models.CharField('Site', max_length=200, blank=True, default='', db_default='')
 
     # ── ONDE ESTE CONTATO APARECEU ────────────────────────────────────────────
@@ -199,3 +196,74 @@ class FornecedorCartao(models.Model):
 
     def __str__(self):
         return f'Cartão de {self.fornecedor_id}'
+
+
+class FornecedorContato(models.Model):
+    """UMA PESSOA deste fornecedor — e são várias de propósito.
+
+    Fred (03/10/2026): *"se tiver várias pessoas que eu falei da mesma empresa"*.
+    De um evento voltam três cartões da mesma operadora (o comercial do Sul, o
+    de grupos, o gerente); de um fornecedor antigo, quem atende reservas é uma
+    pessoa e quem resolve pagamento é outra. Com um contato só, cadastrar o
+    segundo significaria apagar o primeiro.
+
+    A ORDEM É DE QUEM CADASTRA (`order`): a primeira linha é com quem se fala
+    primeiro, e isso não se deduz de nome nem de cargo.
+    """
+    fornecedor = models.ForeignKey(Fornecedor, on_delete=models.CASCADE, related_name='contatos')
+    name       = models.CharField('Nome', max_length=150, blank=True, default='')
+    role       = models.CharField('Cargo', max_length=120, blank=True, default='')
+    email      = models.EmailField('E-mail', blank=True, default='')
+    phone      = models.CharField('Telefone', max_length=40, blank=True, default='')
+    notes      = models.CharField('Observação', max_length=200, blank=True, default='')
+    order      = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        verbose_name = 'Contato do fornecedor'
+        verbose_name_plural = 'Contatos do fornecedor'
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.name or f'Contato {self.pk}'
+
+
+class FornecedorConta(models.Model):
+    """ONDE ESTE FORNECEDOR RECEBE — e só o fornecedor de verdade tem isso.
+
+    Fred (03/10/2026): *"quando é fornecedor real… tu ainda vai ter a questão
+    dos pagamentos, o banco deles"*; no lead, *"a parte financeira não importa"*.
+    Faz sentido: cartão de evento não vem com dados bancários, e pedi-los numa
+    ficha de contato é campo vazio pedindo para ser ignorado.
+
+    SÃO VÁRIAS CONTAS porque um mesmo fornecedor recebe de jeitos diferentes: o
+    hotel lá fora manda IBAN em euro, o receptivo daqui manda PIX, e a operadora
+    tem conta em dólar e em real. Uma conta só obrigaria a escolher qual delas
+    fica escrita no campo e qual vira observação solta.
+    """
+    TIPOS = [('corrente', 'Conta corrente'), ('poupanca', 'Poupança'), ('pagamento', 'Conta de pagamento')]
+
+    fornecedor  = models.ForeignKey(Fornecedor, on_delete=models.CASCADE, related_name='contas')
+    apelido     = models.CharField('Apelido', max_length=80, blank=True, default='')
+    currency    = models.CharField('Moeda', max_length=3, blank=True, default='BRL')
+    # Brasil
+    bank        = models.CharField('Banco', max_length=120, blank=True, default='')
+    agency      = models.CharField('Agência', max_length=20, blank=True, default='')
+    number      = models.CharField('Conta', max_length=30, blank=True, default='')
+    account_type = models.CharField('Tipo', max_length=12, choices=TIPOS, blank=True, default='')
+    pix_key     = models.CharField('Chave PIX', max_length=140, blank=True, default='')
+    holder      = models.CharField('Titular', max_length=150, blank=True, default='')
+    holder_doc  = models.CharField('CPF/CNPJ do titular', max_length=20, blank=True, default='')
+    # Exterior — o fornecedor internacional é a maior parte deste cadastro.
+    iban        = models.CharField('IBAN', max_length=40, blank=True, default='')
+    swift       = models.CharField('SWIFT/BIC', max_length=20, blank=True, default='')
+    bank_address = models.CharField('Endereço do banco', max_length=200, blank=True, default='')
+    notes       = models.CharField('Observação', max_length=200, blank=True, default='')
+    order       = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        verbose_name = 'Conta do fornecedor'
+        verbose_name_plural = 'Contas do fornecedor'
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.apelido or self.bank or f'Conta {self.pk}'

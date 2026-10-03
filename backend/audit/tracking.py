@@ -88,6 +88,12 @@ TRACKED_MODELS = {
     'PassengerDocument':  'Documento',
     'Agency':             'Agência',
     'Fornecedor':         'Fornecedor',
+    # As pessoas e as CONTAS do fornecedor são linhas próprias, e não campos da
+    # ficha: o diff do fornecedor não as alcançaria. A conta entra aqui por um
+    # motivo específico — "quem trocou a chave PIX deste fornecedor?" é pergunta
+    # de fraude, e ela precisa de resposta com nome e hora.
+    'FornecedorContato':  'Contato do fornecedor',
+    'FornecedorConta':    'Conta do fornecedor',
     'Trip':               'Viagem',
     'PassengerList':      'Lista de Passageiros',
     'ListEnrollment':     'Passageiro na lista',
