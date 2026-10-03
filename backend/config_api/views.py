@@ -430,12 +430,16 @@ class LanguageSerializer(serializers.ModelSerializer):
 class StateSerializer(serializers.ModelSerializer):
     city_count   = serializers.SerializerMethodField()
     country_name = serializers.CharField(source='country.name', read_only=True)
+    # O ID do país vem junto: quem escolhe um estado num formulário precisa
+    # preencher o país sozinho a partir dele, sem uma segunda consulta (é o que
+    # o seletor de lugar do fornecedor faz).
+    country      = serializers.IntegerField(source='country_id', read_only=True)
     class Meta:
         model  = ConfigState
         # `latitude`/`longitude`/`zoom`: o ponto no mapa, calculado das cidades
         # (`config_api/pontosNoMapa.py`). É o que abre a prévia ao passar o
         # mouse na lista, no front.
-        fields = ['id', 'name', 'code', 'city_count', 'country_name',
+        fields = ['id', 'name', 'code', 'city_count', 'country', 'country_name',
                   'latitude', 'longitude', 'zoom']
     def get_city_count(self, obj):
         c = getattr(obj, 'city_count_a', None)   # annotate no viewset evita N+1
@@ -2291,6 +2295,10 @@ class CitySerializer(serializers.ModelSerializer):
     state_name     = serializers.CharField(source='state.name', read_only=True, default=None)
     country_name   = serializers.CharField(source='state.country.name', read_only=True, default=None)
     continent_name = serializers.CharField(source='state.country.continent.name', read_only=True, default=None)
+    # Os ids dos três níveis viajam juntos: escolhida a cidade, quem preenche
+    # estado e país é a própria escolha — e não uma segunda consulta por nome,
+    # que erraria em toda "Lisboa" que existe em dois países.
+    state          = serializers.IntegerField(source='state_id', read_only=True)
     country        = serializers.IntegerField(source='state.country_id', read_only=True)
     continent      = serializers.IntegerField(source='state.country.continent_id', read_only=True)
 
@@ -2302,8 +2310,8 @@ class CitySerializer(serializers.ModelSerializer):
         # IA — precisa dele para saber que "Viena" É "Vienna"; sem isso, a busca
         # (que é por pedaço) devolvia vilarejos de nome parecido e a escolha
         # ficava entre errar ou desistir.
-        fields = ['id', 'name', 'aliases', 'state_name', 'country_name', 'continent_name', 'country', 'continent',
-                  'latitude', 'longitude']
+        fields = ['id', 'name', 'aliases', 'state_name', 'country_name', 'continent_name',
+                  'state', 'country', 'continent', 'latitude', 'longitude']
 
 
 class PlaceNameSerializer(serializers.ModelSerializer):
