@@ -297,6 +297,14 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     queryset         = PassengerList.objects.select_related(
         'default_airport', 'departure_country', 'departure_state',
         'departure_city__state__country', 'bus_map'
+    ).prefetch_related(
+        # QUEM É AVISADO vem junto. São três relações de usuário que o
+        # serializer escreve em toda linha (`notification_users`,
+        # `notification_excluded_users` e o `_data` que deriva da primeira), e
+        # sem isto cada viagem da listagem ia ao banco buscar as suas — 10
+        # consultas a `auth_user` para desenhar 10 viagens, e com 200 por
+        # página a conta é essa vezes vinte (medido em 03/10/2026).
+        'notification_users', 'notification_excluded_users',
     ).annotate(
         # Contagem de inscritos no SQL — o property `enrolled_count` fazia 1
         # COUNT por lista na listagem (200/página). Mesma regra do property:

@@ -547,7 +547,12 @@ class LanguageViewSet(viewsets.ModelViewSet):
 
 
 class CountryViewSet(viewsets.ModelViewSet):
-    queryset = ConfigCountry.objects.annotate(state_count_a=Count('states'))
+    # `select_related` do CONTINENTE junto com o `annotate` das contagens: o
+    # serializer mostra `continent.name`, e sem isto cada país pedia o
+    # continente dele numa consulta própria — 249 consultas para desenhar a
+    # lista de países, uma por linha (medido em 03/10/2026).
+    queryset = (ConfigCountry.objects.select_related('continent')
+                .annotate(state_count_a=Count('states')))
     serializer_class = CountrySerializer
     pagination_class = None
     get_permissions = _settings_perm('settings_countries')

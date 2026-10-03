@@ -110,7 +110,13 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         # No seletor ninguém lê o nome da agência: o prefetch dela é uma consulta
         # (e um monte de objetos) por nada.
         if self.action == 'list' and self.request.query_params.get('para') == 'seletor':
-            qs = qs.prefetch_related(None).only('id', 'full_name', 'cpf', 'email', 'status', 'created_by', 'is_deleted')
+            # `gender` ENTRA NA LISTA, e não é detalhe: o serializer do seletor o
+            # mostra (o contrato usa para palpitar casal × twin). Fora do `only`
+            # ele vira campo ADIADO, e o Django vai buscá-lo UMA VEZ POR LINHA —
+            # 161 consultas para abrir um pop-up de 160 pessoas (medido em
+            # 03/10/2026). Campo que o serializer mostra tem de estar aqui.
+            qs = qs.prefetch_related(None).only('id', 'full_name', 'cpf', 'email', 'gender',
+                                                'status', 'created_by', 'is_deleted')
         elif self.action == 'list':
             # Os documentos que o cliente mandou e ninguém conferiu vão na
             # listagem (coluna + filtro). Numa consulta só: sem o prefetch, cada
