@@ -37,6 +37,7 @@ AUDITORIA_MANUAL = {
     'DriveNodeVersion':           'drive/views.py (cada versão salva do documento)',
     'DrivePublicLink':            'drive/views.py (criar/revogar link público)',
     'VoucherFlightConfirmation':  'vouchers/views.py (upload e exclusão do comprovante)',
+    'FornecedorCartao':           'fornecedores/views.py (envio e remoção da foto do cartão de visita)',
     'VideoExport':                'itineraries/video_export.py (início/fim da exportação)',
     'TwoFactorConfig':            'users_api/views_2fa.py (ativar, desativar, resetar — sem o segredo)',
     'TwoFactorRecoveryCode':      'users_api/views_2fa.py (gerar novos códigos; o código em si nunca é logado)',
