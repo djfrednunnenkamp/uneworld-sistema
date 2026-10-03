@@ -17,4 +17,13 @@ def exception_handler(exc, context):
     response = drf_exception_handler(exc, context)
     if response is not None and isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
         response.status_code = status.HTTP_401_UNAUTHORIZED
+    # DOCUMENTO REPETIDO: a recusa leva junto DE QUEM é a ficha que já existe,
+    # para a tela poder oferecer juntar os dados em vez de só dizer "já existe"
+    # e deixar o trabalho de quem chegou depois virar lixo. O bloco viaja pelo
+    # `request` porque o DRF transformaria em texto cada valor posto dentro do
+    # erro (ver `core/documento_unico.py`).
+    from core.documento_unico import CHAVE_NO_PEDIDO
+    bloco = getattr(context.get('request'), CHAVE_NO_PEDIDO, None)
+    if bloco and response is not None and isinstance(response.data, dict):
+        response.data['duplicado'] = bloco
     return response

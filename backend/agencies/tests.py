@@ -5,6 +5,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient, APITestCase
 
+from agencies.documento_unico import canonico
 from agencies.models import Agency
 from agencies.serializers import AgencySerializer
 from trips.models import Destination, Trip
@@ -587,8 +588,11 @@ class ImportApplyTest(TransactionTestCase):
         Agency.objects.create(name='Outra', cnpj='11444777000161')
         resumo = self._aplicar([f'Ag Um;Um Ltda;;{VALID_CNPJ};;12%;Sim;POA;RS;;'], mode='delete')
         self.assertEqual(resumo['deleted'], 1)
-        self.assertTrue(Agency.objects.get(cnpj=VALID_CNPJ).is_deleted)
-        self.assertFalse(Agency.objects.get(cnpj='11444777000161').is_deleted)
+        # Pelo documento CANONIZADO: desde a migração 0025 o campo guarda uma
+        # forma só (pontuada), venha da tela ou da planilha — era por ter duas
+        # que a mesma empresa cabia duas vezes no banco.
+        self.assertTrue(Agency.objects.get(cnpj=canonico(VALID_CNPJ)).is_deleted)
+        self.assertFalse(Agency.objects.get(cnpj=canonico('11444777000161')).is_deleted)
 
     def test_o_resumo_fica_disponivel_para_quem_recarrega_a_pagina(self):
         """É o que permite oferecer "ver o resultado" depois, de qualquer tela."""

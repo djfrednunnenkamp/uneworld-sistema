@@ -237,14 +237,23 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
                 }
                 if blocked:
                     raise serializers.ValidationError(blocked)
+        # UM CPF (E UM E-MAIL), UM CADASTRO. Daqui, e não de um
+        # `validate_<campo>`: as duas conferências precisam do `status` para
+        # saber se este cadastro está VIRANDO ficha — e um validador de campo
+        # só enxerga o próprio valor. A recusa leva junto o bloco `duplicado`
+        # (de quem é a ficha, dá para juntar). Ver `core/documento_unico.py`.
+        self._cobrar_cpf_unico(attrs)
+        self._cobrar_email_unico(attrs)
         return attrs
 
-    def validate_cpf(self, value):
+    def _cobrar_cpf_unico(self, attrs):
         """UM CPF, UM CADASTRO — inclusive contra quem está na lixeira.
 
-        O CPF não tem `unique` no banco (dados antigos vieram com repetições e a
-        importação por planilha os traz), então quem garante é esta porta: a do
-        cadastro pela tela e pela API. E ela olha TAMBÉM os excluídos, porque a
+        O banco tem a trava de verdade (o índice condicional
+        `uniq_cpf_de_passageiro_ativo`, migração 0038); esta porta é a que
+        EXPLICA — ela diz de quem é a ficha e, quando dá, oferece juntar, em
+        vez de deixar o `IntegrityError` virar um 500 sem recado. E ela olha
+        TAMBÉM os excluídos (que o índice deixa de fora), porque a
         exclusão aqui é reversível — criar a segunda ficha com o CPF de alguém
         que está na lixeira é criar um cadastro que já existe, só que escondido
         (relato do Fred, 24/09/2026). O caminho certo, que a tela oferece, é
@@ -253,53 +262,115 @@ class PassengerSerializer(SensitiveFieldsMixin, serializers.ModelSerializer):
         Rascunho fica de fora: ele é um cadastro pela metade, privado de quem o
         começou, e costuma ser a própria pessoa tentando de novo.
         """
-        digits = re.sub(r'\D', '', value or '')
+        from core.documento_unico import grafias_do_documento, recusar_duplicado
+        from users_api.permissions import agency_scope_ids
+
+        pedido = self.context.get('request')
+
+        # PATCH que nem fala em CPF cai no CPF que já está gravado — e ele
+        # importa, porque finalizar um rascunho é só mandar `status`.
+        value = (attrs['cpf'] if 'cpf' in attrs else getattr(self.instance, 'cpf', '')) or ''
+        digits = re.sub(r'\D', '', value)
         if not digits:
-            return value
+            return
         # O RASCUNHO NÃO É COBRADO. A ficha se salva sozinha enquanto se digita
         # (autosave como rascunho): cobrar aqui encheria a tela de erro no meio
         # da digitação, por um cadastro que ainda não existe. A porta é o
         # salvamento de verdade — e é ela que recusa.
-        if (getattr(self, 'initial_data', None) or {}).get('status') == 'rascunho':
-            return value
+        status = attrs.get('status', getattr(self.instance, 'status', None))
+        if status == 'rascunho':
+            return
+        # O RASCUNHO QUE ESTÁ VIRANDO FICHA É COBRADO COMO SE FOSSE NOVO.
+        #
+        # Era por aqui que a corrida acabava em erro 500 (Fred, 03/10/2026): o
+        # rascunho JÁ tinha o CPF guardado desde o salvamento automático, então
+        # "o CPF não mudou" o dispensava da conferência — e a trava do banco,
+        # que ignora rascunho mas não ignora ficha viva, estourava sozinha na
+        # hora de finalizar. É exatamente nesta virada que o cadastro ENTRA no
+        # espaço do documento único; antes dela ele não estava lá.
+        virando_ficha = (self.instance is not None
+                         and self.instance.status == 'rascunho' and status != 'rascunho')
         # CPF QUE NÃO MUDOU NÃO É COBRADO. O banco já tem repetições vindas de
         # antes desta regra (e das importações de planilha, que entram por
         # fora): cobrar na edição travaria justamente as fichas que alguém
         # abriu para ARRUMAR. O que a regra impede é criar mais uma.
-        if self.instance is not None and (self.instance.cpf or '') == (value or ''):
-            return value
-        # As duas formas de escrever o mesmo documento (ver
-        # `PassengerViewSet._passenger_by_cpf_qs`): o campo guarda o que foi
-        # digitado, e comparar só com o texto recebido deixava passar.
-        formas = {value, digits}
-        if len(digits) == 11:
-            formas.add(f'{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}')
-        qs = (Passenger.objects.filter(cpf__in=[f for f in formas if f])
+        if not virando_ficha and self.instance is not None and (self.instance.cpf or '') == value:
+            return
+        qs = (Passenger.objects.filter(cpf__in=grafias_do_documento(value))
               .exclude(cpf='').exclude(status='rascunho'))
         if self.instance is not None:
             qs = qs.exclude(pk=self.instance.pk)
         outro = qs.first()
         if outro is None:
-            return value
+            return
         if outro.is_deleted:
-            raise serializers.ValidationError(
+            recusar_duplicado(
+                'cpf',
                 'Este CPF é de um passageiro EXCLUÍDO. Reative o cadastro dele '
-                'em vez de criar outro — o mesmo CPF não pode ter dois cadastros.')
-        raise serializers.ValidationError('Este CPF já está cadastrado em outro passageiro.')
+                'em vez de criar outro — o mesmo CPF não pode ter dois cadastros.',
+                outro, outro.full_name or f'Passageiro #{outro.pk}',
+                pode_juntar=False, request=pedido)
+        # JUNTAR é escrever na ficha que venceu. Usuário de agência só escreve
+        # (e só enxerga) nas fichas das agências dele: para ele, a ficha de
+        # fora continua sendo só um "já existe". O caminho dele é o
+        # `claim-cpf`, que ADICIONA a pessoa à agência sem abrir o cadastro.
+        escopo = agency_scope_ids(getattr(pedido, 'user', None))
+        visivel = escopo is None or outro.agencies.filter(id__in=escopo).exists()
+        recusar_duplicado(
+            'cpf', 'Este CPF já está cadastrado em outro passageiro.',
+            outro, outro.full_name or f'Passageiro #{outro.pk}',
+            pode_juntar=visivel, request=pedido)
 
     def validate_email(self, value):
-        # E-mail é único por passageiro. Damos uma mensagem clara em vez de deixar
-        # estourar no banco (que viraria erro genérico). Ignora só os excluídos —
-        # rascunhos entram porque o unique do banco também os inclui.
+        # Vazio vira NULL: vários NULL não colidem no unique, e é assim que o
+        # rascunho (e o estrangeiro sem e-mail) cabe na coluna.
+        return value or None
+
+    def _cobrar_email_unico(self, attrs):
+        """E-MAIL É ÚNICO POR PASSAGEIRO — com a mesma saída do CPF.
+
+        Mensagem clara em vez de deixar estourar no banco (que viraria erro
+        genérico), e, quando a ficha do outro é visível, o bloco `duplicado`
+        para a tela oferecer JUNTAR em vez de parar.
+
+        UMA DIFERENÇA, E ELA NÃO É ESCOLHA NOSSA: ao contrário do CPF, aqui o
+        rascunho RESERVA o e-mail. O `unique` desta coluna é do campo, sem
+        condição nenhuma (o do CPF é um índice condicional que deixa rascunho
+        de fora), então ignorar rascunho aqui só trocaria um 400 explicado por
+        um 500 do banco. Por isso o choque com um cadastro inacabado ganha
+        texto próprio: quem o lê precisa entender por que não enxerga a ficha
+        que está no caminho — ela é privada de quem a começou.
+        """
+        from core.documento_unico import marcar_duplicado
+        from users_api.permissions import agency_scope_ids
+
+        if 'email' not in attrs and self.instance is not None:
+            return
+        value = attrs.get('email') or ''
         if not value:
-            return None
+            return
+        if self.instance is not None and (self.instance.email or '') == value:
+            return
         qs = Passenger.objects.filter(email__iexact=value, is_deleted=False)
         if self.instance is not None:
             qs = qs.exclude(pk=self.instance.pk)
-        if qs.exists():
-            raise serializers.ValidationError(
-                'Este e-mail já está cadastrado em outro passageiro.')
-        return value
+        outro = qs.first()
+        if outro is None:
+            return
+        pedido = self.context.get('request')
+        if outro.status == 'rascunho':
+            meu = outro.created_by_id == getattr(getattr(pedido, 'user', None), 'id', None)
+            raise serializers.ValidationError({'email': [
+                'Você já usou este e-mail num cadastro que ficou pela metade — '
+                'termine aquele (aba Rascunhos) em vez de começar outro.' if meu else
+                'Este e-mail está num cadastro que outra pessoa ainda não terminou. '
+                'Use outro e-mail ou peça a ela para finalizar.']})
+        escopo = agency_scope_ids(getattr(pedido, 'user', None))
+        visivel = escopo is None or outro.agencies.filter(id__in=escopo).exists()
+        marcar_duplicado(pedido, 'email', outro,
+                         outro.full_name or f'Passageiro #{outro.pk}', visivel)
+        raise serializers.ValidationError(
+            {'email': ['Este e-mail já está cadastrado em outro passageiro.']})
 
     def validate_photo(self, value):
         # Foto é PII: passa pelo pipeline central (core.images), que valida o
