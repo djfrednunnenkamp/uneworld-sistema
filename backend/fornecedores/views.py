@@ -162,6 +162,13 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         cartao = obj.cartoes.filter(pk=cartao_id).first()
         if not cartao:
             return Response({'detail': 'Cartão não encontrado.'}, status=404)
+        # O ARQUIVO SAI DO STORAGE JUNTO (padrão da casa: `campo.delete(save=False)`).
+        # Apagar só a linha deixaria a foto no bucket para sempre — ninguém mais
+        # sabe que ela existe, e ela continua sendo paga e continua acessível.
+        try:
+            cartao.image.delete(save=False)
+        except Exception:
+            pass          # arquivo já sumiu do storage: a linha ainda tem de sair
         cartao.delete()
         log_event('delete', model_name='Fornecedor', model_label='Fornecedor',
                   object_id=str(obj.pk), object_repr=obj.name,

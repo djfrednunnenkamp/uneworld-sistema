@@ -21,7 +21,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APITestCase
 
 from config_api.models import ConfigContinent, ConfigCountry, ConfigState, ConfigCity
-from fornecedores.models import Fornecedor
+from core.storages import public_media_storage
+from fornecedores.models import Fornecedor, FornecedorCartao
 from users_api.models import UserPermissions
 
 # PNG 1×1 de verdade: o pipeline de imagem abre o arquivo antes de aceitar.
@@ -113,6 +114,48 @@ class LeadsDeEventoTest(APITestCase):
         cid = r.json()['id']
         self.assertEqual(self.client.delete(f'{URL}{lead["id"]}/cartoes/{cid}/').status_code, 204)
         self.assertEqual(self.client.get(f'{URL}{lead["id"]}/').json()['cartoes'], [])
+
+    def test_a_foto_vai_para_o_storage_publico_convertida(self):
+        """O caminho do arquivo é o padrão da casa: pasta própria, nome em uuid
+        (o nome do celular não entra no storage) e WebP — o pipeline reencoda e
+        joga fora o EXIF, que num cartão fotografado leva o GPS de onde se
+        estava. Em produção este storage é o S3; no dev, o disco."""
+        lead = self.criar()
+        r = self.client.post(f'{URL}{lead["id"]}/cartoes/',
+                             {'image': SimpleUploadedFile('IMG_20261002.png', PNG, content_type='image/png')},
+                             format='multipart')
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        cartao = FornecedorCartao.objects.get(pk=r.json()['id'])
+        self.assertTrue(cartao.image.name.startswith('fornecedores/cartoes/'), cartao.image.name)
+        self.assertTrue(cartao.image.name.endswith('.webp'), cartao.image.name)
+        self.assertNotIn('IMG_20261002', cartao.image.name)
+        # E é o storage de mídia pública — o mesmo das logos e das imagens de
+        # roteiro (S3 em produção), não o disco do servidor.
+        self.assertIs(cartao.image.storage, public_media_storage())
+
+    def test_apagar_o_cartao_apaga_o_ARQUIVO(self):
+        """Apagar só a linha deixaria a foto no bucket para sempre: ninguém mais
+        sabe que ela existe, e ela continua sendo paga e continua acessível."""
+        lead = self.criar()
+        r = self.client.post(f'{URL}{lead["id"]}/cartoes/',
+                             {'image': SimpleUploadedFile('c.png', PNG, content_type='image/png')},
+                             format='multipart')
+        cartao = FornecedorCartao.objects.get(pk=r.json()['id'])
+        caminho, storage = cartao.image.name, cartao.image.storage
+        self.assertTrue(storage.exists(caminho))
+        self.client.delete(f'{URL}{lead["id"]}/cartoes/{cartao.pk}/')
+        self.assertFalse(storage.exists(caminho), 'a foto ficou órfã no storage')
+
+    def test_a_miniatura_do_cartao_e_servida(self):
+        """A grade mostra o cartão em 112 px: sem a pasta na allowlist da
+        miniatura, a tela pediria o arquivo CHEIO de cada cartão (e tomaria um
+        400 antes, a cada foto)."""
+        from core.thumbs import caminho_de_origem
+        self.assertEqual(caminho_de_origem('fornecedores/cartoes/abc123.webp'),
+                         'fornecedores/cartoes/abc123.webp')
+        # E a fronteira do endpoint continua de pé.
+        self.assertIsNone(caminho_de_origem('passenger_docs/segredo.webp'))
+        self.assertIsNone(caminho_de_origem('fornecedores/../../etc/passwd'))
 
     def test_arquivo_que_nao_e_imagem_nao_entra(self):
         lead = self.criar()
