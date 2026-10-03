@@ -31,8 +31,11 @@ class SeletorDeFornecedorTests(APITestCase):
 
     def test_a_linha_do_seletor_e_enxuta(self):
         linha = next(f for f in self._linhas() if f['id'] == self.hotel.id)
+        # `tipo` entrou em 02/10/2026: o LEAD aparece no seletor marcado, e quem
+        # lança um custo precisa ver que aquele contato ainda não é fornecedor de
+        # verdade sem ter de abrir o cadastro.
         self.assertEqual(set(linha), {'id', 'name', 'company_name', 'document_display',
-                                      'airline_abbr', 'cost_category'})
+                                      'airline_abbr', 'cost_category', 'tipo'})
         self.assertEqual(linha['name'], 'Hotel Águia')
         self.assertTrue(linha['document_display'])
 

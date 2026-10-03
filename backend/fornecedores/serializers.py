@@ -1,10 +1,44 @@
 from rest_framework import serializers
 
-from .models import Fornecedor
+from .models import Fornecedor, FornecedorCartao
 from .normalize import (
     only_digits, validate_cpf, validate_cnpj, normalize_status,
     normalize_category, normalize_airline_abbr, clean_text,
 )
+
+
+class FornecedorCartaoSerializer(serializers.ModelSerializer):
+    """A foto do cartão: o endereço dela e quando entrou."""
+    image = serializers.SerializerMethodField()
+
+    class Meta:
+        model  = FornecedorCartao
+        fields = ['id', 'image', 'caption', 'created_at']
+
+    def get_image(self, obj):
+        try:
+            return obj.image.url
+        except Exception:
+            return ''
+
+
+# O LUGAR, EM TRÊS NÍVEIS, PRONTO PARA A TELA. Devolver só os ids obrigaria cada
+# tela a baixar o catálogo inteiro para escrever "Lisboa · Portugal" — e é o
+# mesmo bloco que alimenta os filtros por região.
+def _lugar(obj):
+    cidade, estado, pais = obj.city_ref, obj.state_ref, obj.country_ref
+    continente = getattr(pais, 'continent', None)
+    return {
+        'city': cidade.id if cidade else None,
+        'city_name': cidade.name if cidade else (obj.city or ''),
+        'state': estado.id if estado else None,
+        'state_name': estado.name if estado else '',
+        'state_code': (estado.code or '') if estado else '',
+        'country': pais.id if pais else None,
+        'country_name': pais.name if pais else (obj.country or ''),
+        'continent': continente.id if continente else None,
+        'continent_name': continente.name if continente else '',
+    }
 
 
 class FornecedorSerializer(serializers.ModelSerializer):
@@ -18,23 +52,43 @@ class FornecedorSerializer(serializers.ModelSerializer):
     airline_abbr = serializers.CharField(required=False, allow_blank=True, max_length=10)
     cpf          = serializers.CharField(required=False, allow_blank=True, max_length=20)
     cnpj         = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    # Texto livre pelo mesmo motivo dos de cima: a normalização (`validate_tipo`)
+    # roda ANTES da validação de escolha do DRF — um valor estranho vira
+    # "fornecedor" em vez de derrubar o cadastro inteiro.
+    tipo         = serializers.CharField(required=False, allow_blank=True, max_length=20)
 
     category_label   = serializers.ReadOnlyField()
     cpf_display      = serializers.ReadOnlyField()
     cnpj_display     = serializers.ReadOnlyField()
     document_display = serializers.ReadOnlyField()
     created_by_name  = serializers.SerializerMethodField()
+    cartoes          = FornecedorCartaoSerializer(many=True, read_only=True)
+    lugar            = serializers.SerializerMethodField()
 
     class Meta:
         model = Fornecedor
         fields = [
-            'id', 'name', 'status', 'category', 'category_label', 'person_type',
+            'id', 'name', 'status', 'category', 'category_label', 'person_type', 'tipo',
             'airline_abbr', 'city', 'country', 'cpf', 'cnpj', 'cpf_display', 'cnpj_display',
             'document_display', 'company_name', 'supplier_network', 'cost_category',
+            # O cartão de visita: quem é a pessoa e por onde se fala com ela.
+            'contact_name', 'contact_role', 'email', 'phone', 'website',
+            'met_at', 'met_on',
+            # Onde fica, pelo catálogo (ids para gravar, `lugar` para mostrar).
+            'city_ref', 'state_ref', 'country_ref', 'lugar', 'cartoes',
             'notes', 'created_by', 'created_by_name', 'created_at', 'updated_at',
             'is_deleted', 'deleted_at',
         ]
         read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at']
+
+    def get_lugar(self, obj):
+        return _lugar(obj)
+
+    def validate_tipo(self, v):
+        """Só as duas palavras que existem; qualquer outra coisa é fornecedor —
+        um valor estranho não pode fazer um cadastro sumir das duas abas."""
+        v = (v or '').strip().lower()
+        return v if v in dict(Fornecedor.TIPO_CHOICES) else 'fornecedor'
 
     def get_created_by_name(self, obj):
         u = obj.created_by
@@ -101,8 +155,11 @@ class FornecedorPickerSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Fornecedor
+        # `tipo` entra porque o LEAD APARECE no seletor, marcado (Fred,
+        # 02/10/2026): quem lança um custo precisa ver que aquele contato ainda
+        # não é fornecedor de verdade, sem ter de abrir o cadastro.
         fields = ['id', 'name', 'company_name', 'document_display', 'airline_abbr',
-                  'cost_category']
+                  'cost_category', 'tipo']
 
 
 class FornecedorListSerializer(serializers.ModelSerializer):
@@ -111,11 +168,22 @@ class FornecedorListSerializer(serializers.ModelSerializer):
     cpf_display      = serializers.ReadOnlyField()
     cnpj_display     = serializers.ReadOnlyField()
     document_display = serializers.ReadOnlyField()
+    lugar            = serializers.SerializerMethodField()
+    cartoes_count    = serializers.SerializerMethodField()
+
+    def get_lugar(self, obj):
+        return _lugar(obj)
+
+    def get_cartoes_count(self, obj):
+        # Anotado no viewset (`Count`): sem isso seria uma consulta por linha.
+        return getattr(obj, 'cartoes_n', None) if getattr(obj, 'cartoes_n', None) is not None else obj.cartoes.count()
 
     class Meta:
         model = Fornecedor
         fields = [
-            'id', 'name', 'status', 'category', 'category_label', 'airline_abbr',
+            'id', 'name', 'status', 'category', 'category_label', 'airline_abbr', 'tipo',
+            'contact_name', 'contact_role', 'email', 'phone', 'website', 'met_at', 'met_on',
+            'lugar', 'cartoes_count',
             'city', 'country', 'cpf', 'cnpj', 'cpf_display', 'cnpj_display',
             # `cost_category` também na LISTA: é dela que o pop-up de custo puxa a
             # categoria quando alguém escolhe o fornecedor na busca.
