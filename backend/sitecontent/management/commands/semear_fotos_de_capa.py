@@ -77,9 +77,34 @@ FOTOS = [
 class Command(BaseCommand):
     help = 'Semeia as fotos de capa com as 13 do catálogo embutido do site (só se a lista nunca teve foto).'
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--ignorar-lixeira', action='store_true',
+            help='Semeia mesmo com fotos na lixeira, desde que não haja nenhuma foto no ar.',
+        )
+
+    def _ja_tem(self, ignorar_lixeira):
+        """A lista já foi usada?
+
+        O manager padrão não esconde a lixeira: foto excluída também conta, e é
+        isso que impede a carga de voltar sozinha depois de alguém apagar as 13
+        de propósito.
+
+        `--ignorar-lixeira` existe para UM caso, que aconteceu em produção em
+        04/10/2026: antes de a carga existir, o Frederico cadastrou uma foto de
+        teste e a apagou — e no mesmo minuto pediu que as fotos do site viessem
+        para cá. A lista estava vazia, mas "já teve foto", e a carga do deploy
+        se recusou. O entrypoint NUNCA passa a opção: ela é para rodar à mão,
+        uma vez, com o pedido em mãos.
+        """
+        fotos = SiteHeroPhoto.objects.all()
+        if ignorar_lixeira:
+            fotos = fotos.filter(is_deleted=False)
+        return fotos.exists()
+
     def handle(self, *args, **options):
-        # O manager padrão não esconde a lixeira: foto excluída também conta.
-        if SiteHeroPhoto.objects.exists():
+        ignorar_lixeira = options.get('ignorar_lixeira', False)
+        if self._ja_tem(ignorar_lixeira):
             self.stdout.write('Fotos de capa: a lista já tem (ou já teve) fotos — nada a semear.')
             return
 
@@ -97,7 +122,7 @@ class Command(BaseCommand):
             with transaction.atomic():
                 # Confere de novo, agora colado no INSERT: se alguém cadastrou
                 # uma foto enquanto os arquivos subiam, esta carga desiste.
-                if SiteHeroPhoto.objects.exists():
+                if self._ja_tem(ignorar_lixeira):
                     raise _ListaJaPreenchida()
                 SiteHeroPhoto.objects.bulk_create([
                     SiteHeroPhoto(title=titulo, image=nome, focus_x=x, focus_y=y,
