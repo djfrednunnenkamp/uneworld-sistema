@@ -252,7 +252,11 @@ class SitePressItem(ComLogo, ItemDeListaDoSite):
 class SiteHeroPhoto(ItemDeListaDoSite):
     """Foto do catálogo que se reveza nos banners do site (home, sobre-nós,
     treinamentos e contato). Enquanto a lista estiver vazia, o site usa o
-    catálogo embutido nele."""
+    catálogo embutido nele.
+
+    A lista nasce com as 13 fotos desse catálogo: quem as põe é o comando
+    `semear_fotos_de_capa`, chamado pelo `entrypoint.sh` a cada subida (e que só
+    age se a lista nunca teve foto)."""
     PAGE_CHOICES = [
         ('home', 'Home'),
         ('sobre-nos', 'Sobre nós'),
