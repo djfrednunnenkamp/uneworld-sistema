@@ -1,5 +1,7 @@
 import uuid
 
+from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from core.storages import public_media_storage
@@ -10,6 +12,23 @@ def secure_home_image_path(instance, filename):
     (evita path traversal e colisão com o nome enviado pelo cliente)."""
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
     return f"sitecontent/home/{uuid.uuid4().hex}.{ext}" if ext else f"sitecontent/home/{uuid.uuid4().hex}"
+
+
+def _caminho_seguro(pasta, filename):
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    return f"sitecontent/{pasta}/{uuid.uuid4().hex}.{ext}" if ext else f"sitecontent/{pasta}/{uuid.uuid4().hex}"
+
+
+def secure_partner_logo_path(instance, filename):
+    return _caminho_seguro('partners', filename)
+
+
+def secure_press_logo_path(instance, filename):
+    return _caminho_seguro('press', filename)
+
+
+def secure_hero_photo_path(instance, filename):
+    return _caminho_seguro('hero', filename)
 
 
 class HomeContent(models.Model):
@@ -141,3 +160,123 @@ class SiteContent(models.Model):
     def get(cls):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
+
+
+class ItemDeListaDoSite(models.Model):
+    """O que as listas editáveis do site têm em comum (parceiros, na mídia, fotos
+    de capa): posição, ligado/desligado, quem criou e a lixeira.
+
+    `is_active` é o interruptor do SITE — a lista da intranet mostra ativos e
+    inativos, e é o `uneworld-lp` que filtra no build. `is_deleted` é a lixeira
+    do sistema (ver core/soft_delete.py): excluir não remove a linha.
+
+    Como o resto do app, salvar aqui NÃO dispara build: o site só muda quando
+    alguém clica em "Publicar site" (`POST /api/sitecontent/publish/`)."""
+    order = models.PositiveIntegerField('Ordem', default=0)
+    is_active = models.BooleanField('Visível no site', default=True)
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='%(class)s_created',
+        verbose_name='Criado por',
+    )
+    created_at = models.DateTimeField('Criado em', auto_now_add=True)
+    updated_at = models.DateTimeField('Atualizado em', auto_now=True)
+
+    is_deleted = models.BooleanField('Excluído', default=False, db_index=True)
+    deleted_at = models.DateTimeField('Excluído em', null=True, blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ['order', 'id']
+
+
+class ComLogo(models.Model):
+    """Logo com duas origens: o arquivo enviado pela intranet (`logo`) ou um
+    endereço de fora (`logo_external_url`). O segundo existe por causa da carga
+    inicial — os logos que o site já mostrava moram no WordPress antigo, e
+    semear a lista não podia depender de baixar arquivo no deploy. O arquivo
+    enviado vence; ver `logo_url`."""
+    logo_external_url = models.URLField('Logo (link externo)', max_length=500, blank=True, default='')
+
+    class Meta:
+        abstract = True
+
+    @property
+    def logo_url(self):
+        """O logo que o site deve usar: o arquivo enviado, senão o link externo,
+        senão vazio."""
+        if self.logo:
+            try:
+                return self.logo.url
+            except ValueError:
+                pass
+        return self.logo_external_url or ''
+
+
+class SitePartner(ComLogo, ItemDeListaDoSite):
+    """Parceiro ou certificação do carrossel de logos da página Sobre Nós."""
+    name = models.CharField('Nome', max_length=150)
+    link = models.URLField('Link', max_length=500, blank=True, default='')
+    logo = models.ImageField(
+        'Logo', upload_to=secure_partner_logo_path,
+        storage=public_media_storage, null=True, blank=True,
+    )
+
+    class Meta(ItemDeListaDoSite.Meta):
+        verbose_name = 'Parceiro (site)'
+        verbose_name_plural = 'Parceiros e certificações (site)'
+
+    def __str__(self):
+        return self.name
+
+
+class SitePressItem(ComLogo, ItemDeListaDoSite):
+    """Matéria da imprensa — um card de "Na mídia" da página Sobre Nós."""
+    outlet = models.CharField('Veículo', max_length=150)
+    title = models.CharField('Título da matéria', max_length=300)
+    link = models.URLField('Link da matéria', max_length=500)
+    logo = models.ImageField(
+        'Logo do veículo', upload_to=secure_press_logo_path,
+        storage=public_media_storage, null=True, blank=True,
+    )
+
+    class Meta(ItemDeListaDoSite.Meta):
+        verbose_name = 'Matéria na mídia (site)'
+        verbose_name_plural = 'Na mídia (site)'
+
+    def __str__(self):
+        return f'{self.outlet} — {self.title}'
+
+
+class SiteHeroPhoto(ItemDeListaDoSite):
+    """Foto do catálogo que se reveza nos banners do site (home, sobre-nós,
+    treinamentos e contato). Enquanto a lista estiver vazia, o site usa o
+    catálogo embutido nele."""
+    PAGE_CHOICES = [
+        ('home', 'Home'),
+        ('sobre-nos', 'Sobre nós'),
+        ('treinamentos', 'Treinamentos'),
+        ('contato', 'Contato'),
+    ]
+    title = models.CharField('Descrição interna', max_length=150, blank=True, default='')
+    image = models.ImageField('Foto', upload_to=secure_hero_photo_path, storage=public_media_storage)
+    # Ponto focal em % — vira o `object-position` do banner, que corta a foto
+    # de jeitos diferentes em cada largura de tela.
+    focus_x = models.PositiveSmallIntegerField(
+        'Ponto focal horizontal (%)', default=50,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+    focus_y = models.PositiveSmallIntegerField(
+        'Ponto focal vertical (%)', default=45,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+    # Lista de slugs de `PAGE_CHOICES`. Vazia = a foto vale para TODAS as páginas.
+    pages = models.JSONField('Páginas', default=list, blank=True)
+
+    class Meta(ItemDeListaDoSite.Meta):
+        verbose_name = 'Foto de capa (site)'
+        verbose_name_plural = 'Fotos de capa (site)'
+
+    def __str__(self):
+        return self.title or f'Foto de capa #{self.pk}'
