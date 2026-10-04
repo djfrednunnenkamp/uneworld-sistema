@@ -189,6 +189,24 @@ class SeedDasFotosDeCapaTest(TestCase):
         self.assertEqual(SiteHeroPhoto.objects.count(), 13)
         self.assertEqual(SiteHeroPhoto.objects.filter(is_deleted=False).count(), 0)
 
+    def test_ignorar_lixeira_semeia_por_cima_de_foto_apagada(self):
+        """O caso de 04/10: uma foto de teste cadastrada e apagada antes de a
+        carga existir. Sem a opção a carga se recusa; com ela, entram as 13 e a
+        foto apagada continua na lixeira."""
+        SiteHeroPhoto.objects.create(title='Teste', image='sitecontent/hero/teste.webp', is_deleted=True)
+        self.assertIn('nada a semear', self._semear())
+        saida = io.StringIO()
+        call_command('semear_fotos_de_capa', ignorar_lixeira=True, stdout=saida, stderr=saida)
+        self.assertEqual(SiteHeroPhoto.objects.filter(is_deleted=False).count(), 13)
+        self.assertEqual(SiteHeroPhoto.objects.filter(is_deleted=True).count(), 1)
+
+    def test_ignorar_lixeira_nao_passa_por_cima_de_foto_no_ar(self):
+        SiteHeroPhoto.objects.create(title='Do Fred', image='sitecontent/hero/dele.webp')
+        saida = io.StringIO()
+        call_command('semear_fotos_de_capa', ignorar_lixeira=True, stdout=saida, stderr=saida)
+        self.assertIn('nada a semear', saida.getvalue())
+        self.assertEqual(SiteHeroPhoto.objects.count(), 1)
+
     def test_nao_mexe_em_lista_que_ja_tem_foto(self):
         SiteHeroPhoto.objects.create(title='Do Fred', image='sitecontent/hero/dele.webp')
         self.assertIn('nada a semear', self._semear())
