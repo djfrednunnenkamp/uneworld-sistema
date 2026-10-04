@@ -1,3 +1,5 @@
+import re
+
 from rest_framework import serializers
 from .models import Agency
 
@@ -42,6 +44,19 @@ class AgencySerializer(serializers.ModelSerializer):
         # Só auto_sign_allowed (permissão) é editável pela operadora (agencies_edit).
         read_only_fields = ['created_by', 'created_at', 'updated_at', 'is_deleted', 'deleted_at', 'logo_crop',
                             'auto_sign', 'autentique_email']
+        # QUEM CONFERE O DOCUMENTO É O `_cobrar_documento_unico`, e não o
+        # validador automático. Com as `UniqueConstraint` no model (migração
+        # 0026), o DRF pendura um `UniqueValidator` em cada campo — e ele
+        # procura em TODO mundo, IGNORANDO a condição do índice. Três estragos
+        # de uma vez: recusava o rascunho (que a condição deixa de fora), e
+        # com isso a ficha que se salva sozinha enquanto se digita parava de
+        # salvar; recusava também contra agência da LIXEIRA, dizendo só "já
+        # existe" onde o certo é "reative"; e, por ser erro de campo, a recusa
+        # saía SEM o bloco `duplicado`, então a tela não tinha como oferecer
+        # juntar. A lista vazia tira só ele; tamanho máximo e caracteres
+        # proibidos continuam, que o próprio `CharField` acrescenta. (A mesma
+        # pedra do `PassengerSerializer`.)
+        extra_kwargs = {'cnpj': {'validators': []}, 'cpf': {'validators': []}}
 
     # ── Dados bancários ──────────────────────────────────────────────────────
     # Banco, tipo de conta e moeda vêm das Configurações (Bancos, Tipos de conta
@@ -116,7 +131,75 @@ class AgencySerializer(serializers.ModelSerializer):
                       if not k.get('preferred') and k.get('key') != chave]
             nova = [{'key_type': tipo or '', 'key': chave, 'preferred': True}] if chave else []
             attrs['pix_keys'] = self._uma_preferida(nova + outras)
+        self._cobrar_documento_unico(attrs)
         return attrs
+
+    def _cobrar_documento_unico(self, attrs):
+        """UM CNPJ (OU CPF), UMA AGÊNCIA — inclusive contra quem está na lixeira.
+
+        ESTA PORTA NÃO EXISTIA (Fred, 03/10/2026). O `check-cnpj` do pop-up
+        "Nova agência" conferia o documento na ENTRADA, e só ali: ele não vê o
+        rascunho de outra pessoa (rascunho é privado de quem o começou) e nem
+        é consultado de novo na hora de salvar. Resultado: duas pessoas
+        cadastrando a mesma agência ao mesmo tempo terminavam as duas, e o
+        sistema ficava com DOIS cadastros do mesmo CNPJ — cada um com o seu
+        pedaço dos dados, e `ensure_agency_admin_user` provisionando um admin
+        para o cadastro repetido. O passageiro já era barrado aqui; a agência
+        passava reto.
+
+        O documento é procurado nas DUAS colunas (`cnpj` e `cpf`): a agência
+        pode ser pessoa física, e `Agency.save()` muda o número de coluna ao
+        trocar o tipo de pessoa. Procurar só na coluna do tipo atual deixaria
+        passar justamente a ficha que trocou de tipo.
+
+        Rascunho fica de fora, como no passageiro: é cadastro pela metade e
+        não reserva documento nenhum. Quem salva primeiro fica com a ficha.
+        """
+        from django.db.models import Q
+        from core.documento_unico import grafias_do_documento, recusar_duplicado
+        from users_api.permissions import agency_scope_ids
+
+        pedido = self.context.get('request')
+        tipo = attrs.get('person_type', getattr(self.instance, 'person_type', 'juridica'))
+        campo = 'cpf' if tipo == 'fisica' else 'cnpj'
+        # PATCH que não fala do documento cai no que já está gravado — e ele
+        # importa, porque finalizar um rascunho é só mandar `status`.
+        valor = ((attrs[campo] if campo in attrs else getattr(self.instance, campo, '')) or '').strip()
+        if not re.sub(r'\D', '', valor):
+            return
+        status = attrs.get('status', getattr(self.instance, 'status', None))
+        if status == 'rascunho':
+            return
+        # O RASCUNHO QUE ESTÁ VIRANDO FICHA É COBRADO COMO SE FOSSE NOVO: é
+        # nesta virada que ele entra no espaço do documento único (o mesmo
+        # raciocínio de `passengers/serializers.py::_cobrar_cpf_unico`).
+        virando_ficha = (self.instance is not None
+                         and self.instance.status == 'rascunho' and status != 'rascunho')
+        if not virando_ficha and self.instance is not None and (getattr(self.instance, campo) or '') == valor:
+            return
+        formas = grafias_do_documento(valor)
+        qs = (Agency.objects.filter(Q(cnpj__in=formas) | Q(cpf__in=formas))
+              .exclude(status='rascunho'))
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        # A ficha VIVA é sempre a resposta certa quando ela existe; a da
+        # lixeira só entra quando não há nenhuma viva.
+        outra = qs.filter(is_deleted=False).first() or qs.first()
+        if outra is None:
+            return
+        rotulo = 'CPF' if campo == 'cpf' else 'CNPJ'
+        nome = outra.company_name or outra.name or f'Agência #{outra.pk}'
+        if outra.is_deleted:
+            recusar_duplicado(
+                campo,
+                f'Este {rotulo} é de uma agência EXCLUÍDA ({nome}). Reative o cadastro '
+                f'dela em vez de criar outro — o mesmo {rotulo} não pode ter dois cadastros.',
+                outra, nome, pode_juntar=False, request=pedido)
+        escopo = agency_scope_ids(getattr(pedido, 'user', None))
+        visivel = escopo is None or outra.pk in escopo
+        recusar_duplicado(
+            campo, f'Este {rotulo} já está cadastrado em outra agência ({nome}).',
+            outra, nome, pode_juntar=visivel, request=pedido)
 
     def to_internal_value(self, data):
         # O site pode ser informado só com o domínio (ex.: "exemplo.com.br").

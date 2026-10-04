@@ -727,6 +727,24 @@ class ItineraryImage(models.Model):
                                   on_delete=models.SET_NULL, related_name='+', verbose_name='Continente')
     kind      = models.CharField('Tipo', max_length=20, choices=KIND_CHOICES, default='gallery')
     order     = models.PositiveIntegerField('Ordem', default=0)
+    # ── O LUGAR DA LOGO DA AGÊNCIA NA LÂMINA ──────────────────────────────────
+    # Pedido do Fred (02/10/2026): *"quando eu enviar uma lâmina, abre uma
+    # página pra eu posicionar um quadrado — é onde a logo da agência vai ficar.
+    # Daí eu gero a lâmina com a logo da agência que eu escolher, e isso também
+    # vai ser usado no site"*.
+    #
+    # É UM LUGAR GUARDADO, NÃO UMA LOGO QUEIMADA: a mesma arte serve para
+    # duzentas agências, e gravar uma imagem por agência seria duzentos arquivos
+    # para manter e um deles sempre desatualizado quando a agência trocasse de
+    # logo. Aqui fica só o retângulo; quem compõe é quem entrega (hoje o
+    # download da lâmina, amanhã o site).
+    #
+    # Em FRAÇÕES da arte (0..1), nunca em pixels: a mesma marcação vale para o
+    # arquivo original, para a miniatura e para qualquer tamanho que o site peça
+    # — é a mesma escolha do recorte do documento (`core/recorte.py`).
+    # `{'x','y','w','h'}` com x/y no CANTO superior esquerdo. Vazio = esta
+    # lâmina não tem lugar para logo, e sai como está.
+    logo_slot = models.JSONField('Lugar da logo da agência', default=dict, blank=True, db_default={})
     # Cor dominante (hex) + faixa de cor nomeada, para o filtro por cor na Galeria.
     dominant_color = models.CharField('Cor dominante', max_length=7, blank=True, default='')
     color_bucket   = models.CharField('Faixa de cor', max_length=12, blank=True, default='', db_index=True)

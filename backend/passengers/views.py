@@ -71,7 +71,12 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
     search_number_fields = ['cpf', 'phone1', 'mobile', 'rg']
     ordering_fields = ['full_name', 'created_at', 'city']
     MERGE_LABEL = 'Passageiro'
-    MERGE_UNIQUE_FIELDS = ['email']
+    # `cpf` entra junto com o `email`: ele também tem índice único (o
+    # condicional `uniq_cpf_de_passageiro_ativo`, migração 0038), e a
+    # condição dele — vivo e não-rascunho — ainda vale para o perdedor na
+    # hora em que o vencedor grava. Escolher o CPF do perdedor no pop-up de
+    # mesclar estourava ali.
+    MERGE_UNIQUE_FIELDS = ['email', 'cpf']
 
     @property
     def MERGE_RELATED(self):
@@ -105,7 +110,13 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
         # No seletor ninguém lê o nome da agência: o prefetch dela é uma consulta
         # (e um monte de objetos) por nada.
         if self.action == 'list' and self.request.query_params.get('para') == 'seletor':
-            qs = qs.prefetch_related(None).only('id', 'full_name', 'cpf', 'email', 'status', 'created_by', 'is_deleted')
+            # `gender` ENTRA NA LISTA, e não é detalhe: o serializer do seletor o
+            # mostra (o contrato usa para palpitar casal × twin). Fora do `only`
+            # ele vira campo ADIADO, e o Django vai buscá-lo UMA VEZ POR LINHA —
+            # 161 consultas para abrir um pop-up de 160 pessoas (medido em
+            # 03/10/2026). Campo que o serializer mostra tem de estar aqui.
+            qs = qs.prefetch_related(None).only('id', 'full_name', 'cpf', 'email', 'gender',
+                                                'status', 'created_by', 'is_deleted')
         elif self.action == 'list':
             # Os documentos que o cliente mandou e ninguém conferiu vão na
             # listagem (coluna + filtro). Numa consulta só: sem o prefetch, cada
@@ -190,7 +201,12 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
     def get_permissions(self):
         if self.action == 'destroy':
             return [RequirePermission('passengers_delete')()]
-        if self.action in ('create', 'update', 'partial_update', 'discard', 'claim_cpf'):
+        # `juntar` é EDIÇÃO, não exclusão: ela só aceita como perdedor um
+        # RASCUNHO MEU (a cerca está na própria action, em core/merge.py), e
+        # descartar o próprio rascunho já é coisa de quem edita. Exigir
+        # também a permissão de excluir — a do `merge` da lista — trancaria
+        # o único caminho de quem perdeu a corrida pelo documento.
+        if self.action in ('create', 'update', 'partial_update', 'discard', 'claim_cpf', 'juntar'):
             return [RequirePermission('passengers_edit')()]
         if self.action == 'merge':
             return [RequirePermission('passengers_edit')(), RequirePermission('passengers_delete')()]
@@ -586,12 +602,14 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
 
     @staticmethod
     def _formas_do_cpf(cpf):
-        """As grafias do mesmo CPF que podem estar gravadas no campo."""
-        digits = re.sub(r'\D', '', cpf)
-        formas = {cpf, digits}
-        if len(digits) == 11:
-            formas.add(f'{digits[:3]}.{digits[3:6]}.{digits[6:9]}-{digits[9:]}')
-        return [f for f in formas if f]
+        """As grafias do mesmo CPF que podem estar gravadas no campo.
+
+        A regra mora em `core/documento_unico.py`, junto com a da agência: era
+        a mesma função escrita duas vezes, e quem arrumasse uma deixava a
+        outra para trás.
+        """
+        from core.documento_unico import grafias_do_documento
+        return grafias_do_documento(cpf)
 
     def _meu_rascunho_por_cpf(self, request, cpf):
         """O RASCUNHO QUE **EU** DEIXEI PELA METADE COM ESTE CPF.

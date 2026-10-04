@@ -14,8 +14,11 @@ from core.soft_delete import SoftDeleteViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
 from audit.tracking import log_event
 
-from .models import Fornecedor
-from .serializers import FornecedorSerializer, FornecedorListSerializer, FornecedorPickerSerializer
+from .models import Fornecedor, FornecedorCartao
+from .serializers import (
+    FornecedorSerializer, FornecedorListSerializer, FornecedorPickerSerializer,
+    FornecedorCartaoSerializer,
+)
 from .importer import (
     parse_csv_bytes, analyze_rows, apply_rows, ImportError_,
     CANON_COLUMNS, CANON_LABELS,
@@ -39,10 +42,16 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     # categoria e onde fica. Sem isto o seletor de fornecedor do custo acha
     # menos do que a lista de Fornecedores, com o mesmo termo digitado.
     search_fields = ['name', 'company_name', 'cpf', 'cnpj', 'airline_abbr',
-                     'supplier_network', 'cost_category', 'city', 'country']
+                     'supplier_network', 'cost_category', 'city', 'country',
+                     # O cartão do evento também se procura pelo evento onde ele
+                     # foi recolhido — e pela PESSOA, que mora na tabela de
+                     # contatos (campo de outra tabela entra pelo caminho
+                     # antigo, somado à coluna normalizada: ver
+                     # `core/busca_normalizada.py`).
+                     'met_at', 'contatos__name', 'contatos__email', 'contatos__phone']
     # Ninguém digita a pontuação do documento — nem a do CNPJ de fornecedor.
     search_number_fields = ['cpf', 'cnpj']
-    ordering_fields = ['name', 'status', 'category', 'city', 'country', 'created_at']
+    ordering_fields = ['name', 'status', 'category', 'city', 'country', 'created_at', 'tipo']
     ordering = ['name']
 
     def _para_seletor(self):
@@ -63,6 +72,8 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             return [RequirePermission('fornecedores_edit')()]
         if a == 'destroy':
             return [RequirePermission('fornecedores_delete')()]
+        if a in ('add_cartao', 'del_cartao'):
+            return [RequirePermission('fornecedores_edit', 'fornecedores_create')()]
         if a == 'set_status':
             return [RequirePermission('fornecedores_status', 'fornecedores_edit')()]
         if a == 'restore':
@@ -80,7 +91,22 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         return super().get_permissions()
 
     def get_queryset(self):
-        qs = super().get_queryset().select_related('created_by')
+        from django.db.models import Count
+        qs = (super().get_queryset()
+              .select_related('created_by', 'city_ref', 'state_ref', 'country_ref', 'country_ref__continent')
+              .annotate(cartoes_n=Count('cartoes', distinct=True))
+              # A busca por nome de CONTATO junta a tabela de contatos: sem o
+              # `distinct`, um fornecedor com três pessoas apareceria três vezes.
+              .distinct())
+        # PEGAR UM PELO ID NÃO HERDA OS FILTROS DA LISTAGEM — a regra da casa
+        # (ver o `get_queryset` fatiado no guia): editar um fornecedor enquanto a
+        # tela está filtrada por país não pode responder 404.
+        if self.action != 'list':
+            return qs
+        # As pessoas só são lidas pela LISTAGEM (a coluna mostra a primeira).
+        # Na exportação o `prefetch` atrapalha: ela percorre com `iterator()`,
+        # que exige `chunk_size` depois de um prefetch.
+        qs = qs.prefetch_related('contatos')
         # Filtros server-side opcionais (a lista principal filtra no front, mas a
         # exportação e chamadas diretas podem restringir por aqui).
         p = self.request.query_params
@@ -92,10 +118,81 @@ class FornecedorViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             qs = qs.filter(city__iexact=p['city'].strip())
         if p.get('country'):
             qs = qs.filter(country__iexact=p['country'].strip())
+        # O LEAD E O FORNECEDOR MORAM NA MESMA LISTA e se separam por `?tipo=`.
+        # Sem o parâmetro vêm os dois: a busca tem de achar o cartão do evento
+        # tanto quanto o hotel de sempre.
+        if p.get('tipo') in ('fornecedor', 'lead'):
+            qs = qs.filter(tipo=p['tipo'])
+        # Onde fica, pelo catálogo — é isto que responde "só os do Peru" sem
+        # depender de alguém ter escrito "Peru" do mesmo jeito que o vizinho.
+        for param, campo in (('pais', 'country_ref_id'), ('estado', 'state_ref_id'),
+                             ('cidade', 'city_ref_id'), ('continente', 'country_ref__continent_id')):
+            valor = (p.get(param) or '').strip()
+            if valor.isdigit():
+                qs = qs.filter(**{campo: int(valor)})
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        from django.db import transaction
+        # Ficha, contatos e contas num bloco só: meio salvo (três contatos
+        # gravados e o quarto não) é pior do que não salvo.
+        with transaction.atomic():
+            serializer.save(created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        from django.db import transaction
+        with transaction.atomic():
+            serializer.save()
+
+    # ── Cartões de visita ─────────────────────────────────────────────────────
+    @action(detail=True, methods=['post'], url_path='cartoes')
+    def add_cartao(self, request, pk=None):
+        """POST /fornecedores/{id}/cartoes/ — sobe a foto de um cartão.
+
+        Passa pelo mesmo pipeline de imagem do resto do sistema
+        (`validate_document_file`): ele confere que é imagem de verdade, corta o
+        tamanho e converte para WebP. Foto de cartão vem do celular com 4 MB e
+        metadados de GPS — nada disso precisa entrar no banco.
+        """
+        obj = self.get_object()
+        arquivo = request.FILES.get('image') or request.FILES.get('file')
+        if not arquivo:
+            return Response({'image': 'Envie a imagem do cartão.'}, status=400)
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from passengers.validators import validate_document_file
+        try:
+            arquivo = validate_document_file(arquivo, allow_images=True)
+        except DjangoValidationError as e:
+            return Response({'image': e.messages}, status=400)
+        cartao = FornecedorCartao.objects.create(
+            fornecedor=obj, image=arquivo,
+            caption=(request.data.get('caption') or '').strip()[:200],
+            created_by=request.user if request.user.is_authenticated else None,
+        )
+        log_event('upload', model_name='Fornecedor', model_label='Fornecedor',
+                  object_id=str(obj.pk), object_repr=obj.name,
+                  changes={'Cartão de visita': 'enviado'}, user=request.user)
+        return Response(FornecedorCartaoSerializer(cartao).data, status=201)
+
+    @action(detail=True, methods=['delete'], url_path=r'cartoes/(?P<cartao_id>[0-9]+)')
+    def del_cartao(self, request, pk=None, cartao_id=None):
+        """DELETE /fornecedores/{id}/cartoes/{cartao_id}/ — tira a foto do cadastro."""
+        obj = self.get_object()
+        cartao = obj.cartoes.filter(pk=cartao_id).first()
+        if not cartao:
+            return Response({'detail': 'Cartão não encontrado.'}, status=404)
+        # O ARQUIVO SAI DO STORAGE JUNTO (padrão da casa: `campo.delete(save=False)`).
+        # Apagar só a linha deixaria a foto no bucket para sempre — ninguém mais
+        # sabe que ela existe, e ela continua sendo paga e continua acessível.
+        try:
+            cartao.image.delete(save=False)
+        except Exception:
+            pass          # arquivo já sumiu do storage: a linha ainda tem de sair
+        cartao.delete()
+        log_event('delete', model_name='Fornecedor', model_label='Fornecedor',
+                  object_id=str(obj.pk), object_repr=obj.name,
+                  changes={'Cartão de visita': 'removido'}, user=request.user)
+        return Response(status=204)
 
     # ── Ativar / inativar (permissão própria) ─────────────────────────────────
     @action(detail=True, methods=['post'], url_path='set-status')

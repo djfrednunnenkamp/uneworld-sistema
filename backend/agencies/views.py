@@ -46,6 +46,10 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     search_number_fields = ['cnpj', 'cpf', 'phone', 'mobile']
     ordering_fields = ['name', 'created_at']
     MERGE_LABEL = 'Agência'
+    # Os dois índices condicionais de documento (migração 0026): sem isto, o
+    # vencedor que herda o CNPJ do perdedor colide com a linha do perdedor,
+    # que ainda está viva nessa hora.
+    MERGE_UNIQUE_FIELDS = ['cnpj', 'cpf']
 
     @property
     def MERGE_RELATED(self):
@@ -101,7 +105,12 @@ class AgencyViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.ModelVie
     def get_permissions(self):
         if self.action == 'destroy':
             return [RequirePermission('agencies_delete')()]
-        if self.action in ('create', 'update', 'partial_update', 'discard'):
+        # `juntar` é EDIÇÃO, não exclusão: ela só aceita como perdedor um
+        # RASCUNHO MEU (a cerca está na própria action, em core/merge.py), e
+        # descartar o próprio rascunho já é coisa de quem edita. Exigir
+        # também a permissão de excluir — a do `merge` da lista — trancaria
+        # o único caminho de quem perdeu a corrida pelo documento.
+        if self.action in ('create', 'update', 'partial_update', 'discard', 'juntar'):
             return [RequirePermission('agencies_edit')()]
         if self.action == 'merge':
             return [RequirePermission('agencies_edit')(), RequirePermission('agencies_delete')()]

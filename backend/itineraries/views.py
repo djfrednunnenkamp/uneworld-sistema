@@ -2750,6 +2750,12 @@ def _apply_image_meta(img, data):
     if 'caption' in data:
         img.caption = (data.get('caption') or '')[:300]
         fields.add('caption')
+    if 'logo_slot' in data:
+        # O retângulo onde a logo da agência entra, em frações da arte. Quem
+        # limpa o que chega é o serializer (`validate_logo_slot`), que é onde
+        # essa regra já estava escrita — aqui só se aplica.
+        img.logo_slot = ItineraryImageSerializer().validate_logo_slot(data.get('logo_slot'))
+        fields.add('logo_slot')
     # Geo: resolve na ordem cidade → país → continente. A primeira preenchida vence
     # e deriva as demais; as seguintes só se aplicam quando a mais específica está
     # ausente (por isso o país manual funciona mesmo com `city: null` no payload).
@@ -2973,14 +2979,29 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         p = self.request.query_params
         qs = (ItineraryImage.objects
-              .select_related('city__state__country__continent', 'country__continent', 'itinerary')
-              .filter(day__isnull=True))               # só imagens "de topo", não as de um DIA
+              .select_related('city__state__country__continent', 'country__continent', 'itinerary'))
         # Visão "só lâminas" (operadora ou perfil com essa permissão): vê SÓ as
         # lâminas padrão dos roteiros públicos e abertos — ignora as abas/mídia;
         # ainda respeita a busca e os filtros comuns.
         if _gallery_laminas_only(self.request.user):
-            qs = self._operadora_restrict(qs)
+            qs = self._operadora_restrict(qs.filter(day__isnull=True))
+            if self.action != 'list':
+                return qs
             return self._apply_common_filters(qs, p).order_by('-created_at', '-id')
+        # ── PEGAR UM ITEM PELO ID NÃO HERDA OS FILTROS DAS ABAS ───────────────
+        # Os filtros daqui para baixo desenham a LISTAGEM (a aba aberta, a busca,
+        # a cor, a cidade). Aplicá-los a quem pede UM item pelo id transforma
+        # "não aparece nesta aba" em "não existe": era o que acontecia ao baixar
+        # uma LÂMINA pelo visualizador — a listagem esconde lâminas por padrão,
+        # então `get_object()` devolvia 404 e a tela dizia "não foi possível
+        # baixar" (Fred, 02/10/2026: *"tentando baixar a imagem e não deixa"*).
+        # É a mesma armadilha já documentada do `get_queryset` fatiado.
+        #
+        # O que NÃO cai aqui é a regra de PERMISSÃO (`_type_filter`): quem não
+        # pode ver vídeos, lâminas ou imagens continua sem alcançá-los por id.
+        if self.action != 'list':
+            return self._type_filter(qs)
+        qs = qs.filter(day__isnull=True)               # a listagem é só do "topo", não dos DIAS
         # Abas: kind explícito (ex.: 'blocking' = lâminas) tem prioridade; senão as
         # lâminas ficam ocultas, a não ser que include_laminas peça o contrário.
         if p.get('kind'):

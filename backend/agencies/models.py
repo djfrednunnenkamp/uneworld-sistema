@@ -138,6 +138,31 @@ class Agency(ComBuscaNormalizada):
         verbose_name        = 'Agência'
         verbose_name_plural = 'Agências'
         ordering            = ['name']
+        constraints = [
+            # UM CNPJ (OU UM CPF), UMA AGÊNCIA — a trava no banco, que vale
+            # para QUALQUER caminho: a tela, a API e a importação de planilha,
+            # que escreve direto no model e por isso passava por baixo da
+            # porta do serializer. Só o que é cadastro DE VERDADE entra: o
+            # excluído está na lixeira (e pode carregar o documento de quem
+            # ficou), o rascunho é meio cadastro e o vazio é a agência que
+            # ainda não tem documento.
+            #
+            # São DOIS índices porque o documento mora em duas colunas
+            # conforme o tipo de pessoa (o `save()` abaixo limpa a outra). O
+            # `save()` também CANONIZA a forma, senão "12.345.678/0001-95" (o
+            # que a tela grava) e "12345678000195" (o que a importação grava)
+            # passariam como duas empresas. Ver `agencies/documento_unico.py`.
+            models.UniqueConstraint(
+                fields=['cnpj'],
+                condition=~models.Q(cnpj='') & models.Q(is_deleted=False) & ~models.Q(status='rascunho'),
+                name='uniq_cnpj_de_agencia_ativa',
+            ),
+            models.UniqueConstraint(
+                fields=['cpf'],
+                condition=~models.Q(cpf='') & models.Q(is_deleted=False) & ~models.Q(status='rascunho'),
+                name='uniq_cpf_de_agencia_ativa',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         # Guarda só o documento do tipo de pessoa atual: ao trocar jurídica ↔ física,
@@ -147,6 +172,14 @@ class Agency(ComBuscaNormalizada):
             self.cnpj = ''
         elif self.person_type == 'juridica':
             self.cpf = ''
+        # O DOCUMENTO TEM UMA FORMA SÓ, venha de onde vier — aqui e não no
+        # serializer de propósito: a tela, a importação de planilha e a API
+        # passam todas por este ponto, e o que não passar por ele não grava
+        # agência nenhuma. Sem isto o índice único acima não tranca nada: as
+        # duas portas escrevem o mesmo número de jeitos diferentes.
+        from .documento_unico import canonico
+        self.cnpj = canonico(self.cnpj)
+        self.cpf = canonico(self.cpf)
         super().save(*args, **kwargs)
 
     @property
