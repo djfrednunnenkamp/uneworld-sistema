@@ -62,8 +62,8 @@ LARGURAS = (160, 320, 640, 1280)
 #: sensível e sai só por view autenticada, nunca por este caminho.
 PASTAS_PUBLICAS = frozenset({
     'agencies', 'ai', 'airlines', 'avatars', 'boats', 'branding', 'buses',
-    'cabines', 'contacts', 'hotels', 'itineraries', 'operating', 'sitecontent',
-    'terrestres', 'trainings', 'vouchers',
+    'cabines', 'contacts', 'fornecedores', 'hotels', 'itineraries', 'operating',
+    'sitecontent', 'terrestres', 'trainings', 'vouchers',
 })
 
 #: Um pedaço de caminho aceitável: letras, números, ponto, hífen e sublinhado.

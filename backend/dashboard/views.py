@@ -2,6 +2,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.db import models
+from django.db.models import Count
 from datetime import date
 from passengers.models import Passenger
 from trips.models import PassengerList, ListEnrollment
@@ -102,7 +103,16 @@ def dashboard_stats(request):
         # Exclui viagens já encerradas (end_date preenchida e no passado)
         qs = PassengerList.objects.filter(
             models.Q(end_date__isnull=True) | models.Q(end_date__gte=today), is_deleted=False,
-        ).prefetch_related('roteiros__inventory_blocks')
+        ).prefetch_related('roteiros__inventory_blocks').annotate(
+            # A CONTAGEM VEM NA MESMA CONSULTA. `l.enrolled_count` é uma
+            # propriedade que faz um COUNT por lista: com dez listas no cartão,
+            # eram dez idas ao banco só para escrever "12 inscritos" — o painel
+            # era a tela mais lenta do sistema por causa disto (medido em
+            # 03/10/2026). O `filter` repete a regra da propriedade: quem está
+            # na lixeira não conta, bloqueio (sem passageiro) conta.
+            _inscritos=Count('list_enrollments',
+                             filter=~models.Q(list_enrollments__passenger__is_deleted=True),
+                             distinct=True))
         if scope is not None:
             # Só listas em que a agência dele tem passageiros.
             qs = qs.filter(list_enrollments__agency_id__in=scope).distinct()
@@ -128,8 +138,10 @@ def dashboard_stats(request):
                 'end_date': l.end_date,
                 'status': l.status,
                 # Para usuário de agência, mostra só a contagem de passageiros DELE na lista.
+                # Usuário de agência vê só os DELE (recorte que a anotação não
+                # tem); os demais usam a contagem que já veio na consulta.
                 'enrolled_count': (l.list_enrollments.filter(agency_id__in=scope).exclude(passenger__is_deleted=True).count()
-                                   if scope is not None else l.enrolled_count),
+                                   if scope is not None else l._inscritos),
                 # Capacidade derivada da disponibilidade do roteiro (com fallback ao manual).
                 'block_capacity': (l.inventory_totals or {}).get('block_capacity', l.block_capacity),
                 'is_ongoing': _ongoing(l),
