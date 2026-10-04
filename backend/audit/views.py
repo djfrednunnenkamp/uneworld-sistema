@@ -138,7 +138,8 @@ SCOPE_MODELS = {
     # Lâminas: a lâmina em si e as paletas de cor que ela usa.
     'laminas':    ['Lamina', 'UserColorPalette'],
     # Site público: o que a operadora escreve na home e no rodapé.
-    'sitecontent': ['SiteContent', 'HomeContent', 'HomeDestinationCard'],
+    'sitecontent': ['SiteContent', 'HomeContent', 'HomeDestinationCard',
+                    'SitePartner', 'SitePressItem', 'SiteHeroPhoto'],
     # Reservas: a reserva e os quartos/cabines dela.
     'reservations': ['Reservation', 'ReservationRoom', 'ReservationSettings'],
     # Contatos (a página de contatos do site).
