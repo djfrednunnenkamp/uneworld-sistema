@@ -6,6 +6,13 @@ from django.db import models
 from core.storages import public_media_storage
 
 
+def ceo_signature_path(instance, filename):
+    """Assinatura do CEO: nome sorteado (o `upload_to` de texto gravava
+    "operating/assinatura_jose.png" — nome de quem assina no caminho público)."""
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'png'
+    return f'operating/{uuid.uuid4().hex}.{ext}'
+
+
 def airline_logo_path(instance, filename):
     """Nome único (uuid) para a logo da companhia — evita cache velho ao trocar.
     .webp: o upload passa pelo pipeline central (core.images)."""
@@ -1077,7 +1084,7 @@ class OperatingCompany(models.Model):
     ceo_auto_sign         = models.BooleanField('Assinar automaticamente pelo CEO nos contratos digitais', default=False)
     # Imagem da assinatura do CEO — embutida no PDF FÍSICO (acima da linha da
     # Operadora). PNG com fundo transparente é o ideal.
-    ceo_signature         = models.ImageField('CEO — assinatura (imagem)', upload_to='operating/', null=True, blank=True)
+    ceo_signature         = models.ImageField('CEO — assinatura (imagem)', upload_to=ceo_signature_path, null=True, blank=True)
     updated_at     = models.DateTimeField('Atualizado em', auto_now=True)
 
     @property

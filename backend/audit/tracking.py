@@ -237,7 +237,7 @@ TRACKED_MODELS = {
 
 # Campos a ignorar no diff. IMPORTANTE: nenhum campo aqui é omitido "às escondidas"
 # — cada um é técnico e/ou tem o evento coberto por outro caminho:
-#   * file / original_name / file_size / mime_type / preview_url / download_url —
+#   * file / file_size / mime_type / preview_url / download_url —
 #     metadados físicos do arquivo (caminho/uuid/tamanho). O CICLO DE VIDA do arquivo
 #     JÁ é auditado: a CRIAÇÃO de um registro com arquivo vira ação 'upload'
 #     (instance_has_file), a exclusão vira 'delete', e downloads são logados à parte
@@ -246,7 +246,7 @@ TRACKED_MODELS = {
 #   * signed_file — arquivo do contrato assinado: a mudança de ETAPA já registra o evento.
 #   * password / last_login — sensível/ruído.
 SKIP_FIELDS = {
-    'password', 'last_login', 'file', 'original_name',
+    'password', 'last_login', 'file',
     'file_size', 'mime_type', 'preview_url', 'download_url',
     'signed_file',  # arquivo do contrato assinado — a mudança de etapa já registra o evento
     'updated_at', 'created_at',  # campos meta — sempre mudam, geram ruído

@@ -77,16 +77,23 @@ class EnvioPublicoTest(TestCase):
         self.assertEqual(c.status, 'novo')
         self.assertTrue(c.arquivo)
 
-    def test_o_nome_original_do_arquivo_e_guardado_mas_o_disco_recebe_um_uuid(self):
-        """O nome do candidato é o que a tela mostra; o que vai para o disco não
-        pode vir de fora."""
+    def test_o_nome_que_o_candidato_deu_ao_arquivo_nao_e_guardado(self):
+        """Nem no disco, nem no banco (Fred, 05/10/2026). O que a tela mostra e o
+        que o download devolve é montado dos DADOS do candidato
+        (`core/nomesDeDownload.py`) — e, por isso, acompanha uma correção no
+        nome dele em vez de ficar preso ao arquivo que ele mandou."""
+        from core.nomesDeDownload import nome_de_curriculo
         self.client.post(ENVIAR, self._dados(
-            arquivo=arquivo('Currículo Ana Paula 2026.pdf')), format='multipart')
+            arquivo=arquivo('cv final 2 (1).pdf')), format='multipart')
         c = Curriculo.objects.get()
-        self.assertIn('Ana Paula', c.arquivo_nome)
-        self.assertNotIn('Ana Paula', c.arquivo.name)
+        self.assertNotIn('cv final', c.arquivo.name)
         self.assertTrue(c.arquivo.name.startswith('curriculos/'))
         self.assertGreater(c.arquivo_bytes, 0)
+        # Nenhuma coluna de texto do registro guarda o nome enviado.
+        guardado = ' '.join(str(getattr(c, f.name) or '') for f in c._meta.concrete_fields
+                            if f.get_internal_type() in ('CharField', 'TextField'))
+        self.assertNotIn('cv final', guardado)
+        self.assertEqual(nome_de_curriculo(c), 'Currículo - Ana Paula Souza - Comercial e Vendas.pdf')
 
     def test_doc_e_docx_tambem_entram(self):
         for nome, dados in [('cv.docx', DOCX), ('cv.doc', DOC)]:
@@ -125,8 +132,8 @@ class EnvioPublicoTest(TestCase):
         self.assertFalse(Curriculo.objects.exists())
 
     def test_a_extensao_no_disco_vem_dos_bytes_e_nao_do_nome(self):
-        """Um PDF chamado "cv.html" é um PDF: vai para o disco como .pdf. E o
-        nome que o candidato deu continua guardado para a tela."""
+        """Um PDF chamado "cv.html" é um PDF: vai para o disco como .pdf — e é
+        do disco que a extensão do nome baixado sai."""
         casos = [('cv.html', PDF, '.pdf'), ('curriculo.pdf', DOCX, '.docx'),
                  ('sem-extensao', DOC, '.doc')]
         for nome, dados, ext in casos:
@@ -137,7 +144,8 @@ class EnvioPublicoTest(TestCase):
             self.assertEqual(r.status_code, 201, nome)
             c = Curriculo.objects.get()
             self.assertTrue(c.arquivo.name.endswith(ext), f'{nome} → {c.arquivo.name}')
-            self.assertEqual(c.arquivo_nome, nome)
+            from core.nomesDeDownload import nome_de_curriculo
+            self.assertTrue(nome_de_curriculo(c).endswith(ext), nome)
 
     def test_content_length_acima_do_teto_e_recusado_antes_de_ler_o_corpo(self):
         """O cabeçalho já diz que não cabe: 413 sem parsear o multipart e sem
@@ -212,7 +220,7 @@ class TriagemInternaTest(TestCase):
     def setUp(self):
         cache.clear()
         self.c = Curriculo.objects.create(nome='Bruno Lima', email='bruno@x.com',
-                                          areas='financeiro', arquivo_nome='cv.pdf')
+                                          areas='financeiro')
         self.c.arquivo.save('cv.pdf', SimpleUploadedFile('cv.pdf', PDF), save=True)
         self.client = APIClient()
 
@@ -245,13 +253,14 @@ class TriagemInternaTest(TestCase):
         r = self.client.get(f'/api/curriculos/{self.c.pk}/arquivo/')
         self.assertEqual(r.status_code, 403)
 
-    def test_baixar_devolve_anexo_com_o_nome_original_e_nunca_inline(self):
+    def test_baixar_devolve_anexo_com_o_nome_descritivo_e_nunca_inline(self):
         self.client.force_authenticate(self._usuario(curriculos_view=True))
         r = self.client.get(f'/api/curriculos/{self.c.pk}/arquivo/')
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r['Content-Type'], 'application/octet-stream')
         self.assertIn('attachment', r['Content-Disposition'])
-        self.assertIn('cv.pdf', r['Content-Disposition'])
+        # O nome diz de QUEM é o currículo, e não como o candidato salvou o arquivo.
+        self.assertIn('Bruno Lima', r['Content-Disposition'])
         self.assertEqual(r['X-Content-Type-Options'], 'nosniff')
 
     def test_a_triagem_muda_situacao_mas_nao_reescreve_a_candidatura(self):
@@ -323,8 +332,7 @@ class ExclusaoDefinitivaTest(TestCase):
 
     def setUp(self):
         cache.clear()
-        self.c = Curriculo.objects.create(nome='Bruno Lima', email='bruno@x.com',
-                                          arquivo_nome='cv.pdf', is_deleted=True,
+        self.c = Curriculo.objects.create(nome='Bruno Lima', email='bruno@x.com', is_deleted=True,
                                           deleted_at=timezone.now())
         self.c.arquivo.save('cv.pdf', SimpleUploadedFile('cv.pdf', PDF), save=True)
         self.caminho = self.c.arquivo.path
@@ -341,7 +349,7 @@ class ExclusaoDefinitivaTest(TestCase):
 
     def test_ir_para_a_lixeira_nao_apaga_o_arquivo(self):
         """Lixeira é reversível: o arquivo só sai no purge."""
-        vivo = Curriculo.objects.create(nome='Carla', email='c@x.com', arquivo_nome='cv.pdf')
+        vivo = Curriculo.objects.create(nome='Carla', email='c@x.com')
         vivo.arquivo.save('cv.pdf', SimpleUploadedFile('cv.pdf', PDF), save=True)
         r = self.client.delete(f'/api/curriculos/{vivo.pk}/')
         self.assertEqual(r.status_code, 204)

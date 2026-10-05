@@ -136,8 +136,7 @@ class EscolhaNaListaTest(APITestCase):
         self.pax = Passenger.objects.create(first_name='ANA', last_name='SOUZA')
 
     def _doc(self, tipo, **extra):
-        return PassengerDocument.objects.create(passenger=self.pax, doc_type=tipo,
-                                                original_name=f'{tipo}.jpg', mime_type='image/jpeg', **extra)
+        return PassengerDocument.objects.create(passenger=self.pax, doc_type=tipo, mime_type='image/jpeg', **extra)
 
     def test_entrando_na_viagem_internacional_o_passaporte_ja_vem_escolhido(self):
         p = self._doc('passport', doc_number='AB123', issued_by='Brasil')
@@ -252,8 +251,7 @@ class SugestaoDaListaTest(APITestCase):
         self.pax = Passenger.objects.create(first_name='ANA', last_name='SOUZA')
 
     def _doc(self, tipo, **extra):
-        return PassengerDocument.objects.create(passenger=self.pax, doc_type=tipo,
-                                                original_name=f'{tipo}.jpg', mime_type='image/jpeg', **extra)
+        return PassengerDocument.objects.create(passenger=self.pax, doc_type=tipo, mime_type='image/jpeg', **extra)
 
     def _sugerido(self, lista):
         """O que a listagem mostra na coluna do documento."""
@@ -340,8 +338,7 @@ class SugestaoDaListaTest(APITestCase):
         banco — foi por isso que o atalho existia."""
         for i in range(6):
             outro = Passenger.objects.create(first_name=f'P{i}', last_name='X')
-            PassengerDocument.objects.create(passenger=outro, doc_type='rg', doc_number=f'{i}',
-                                             original_name='r.jpg', mime_type='image/jpeg')
+            PassengerDocument.objects.create(passenger=outro, doc_type='rg', doc_number=f'{i}', mime_type='image/jpeg')
             e = ListEnrollment.objects.create(passenger_list=self.nacional, passenger=outro)
             ListEnrollment.objects.filter(pk=e.pk).update(selected_passport=None)
         from django.test.utils import CaptureQueriesContext

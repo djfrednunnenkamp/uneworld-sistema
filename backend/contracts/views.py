@@ -198,15 +198,11 @@ def _log_contract_event(request, contract, action, label, file_field=None):
         # objeto vivo (visualização pelo histórico de logs).
         ff = getattr(contract, file_field, None)
         if ff:
-            import os as _os
             from audit.files import meta_from_fieldfile
-            # Nome AMIGÁVEL (não a chave interna b4d2…​.pdf) para exibir no log.
-            _who = (str(getattr(contract, 'contratante', '') or '')).strip()
-            _num = contract.reservation_number or contract.id
-            _ext = _os.path.splitext(ff.name)[1] or '.pdf'
-            _kind = 'assinado' if file_field == 'signed_file' else 'comprovante'
-            _friendly = f'Contrato {_num}{(" — " + _who) if _who else ""} ({_kind}){_ext}'
-            m = meta_from_fieldfile(ff, original_name=_friendly)
+            # Nome AMIGÁVEL (não a chave interna b4d2…​.pdf) para exibir no log —
+            # o MESMO que o download devolve (`core/nomesDeDownload.py`).
+            from core.nomesDeDownload import nome_de_arquivo_de_contrato
+            m = meta_from_fieldfile(ff, original_name=nome_de_arquivo_de_contrato(contract, file_field))
             if m:
                 changes['_file'] = m
     AuditLog.objects.create(
@@ -673,8 +669,8 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         contract = self.get_object()
         if not contract.signed_file:
             raise Http404
-        ext   = os.path.splitext(contract.signed_file.name)[1]
-        fname = f'contrato_{contract.reservation_number or contract.id}_assinado{ext}'
+        from core.nomesDeDownload import nome_de_arquivo_de_contrato
+        fname = nome_de_arquivo_de_contrato(contract, 'signed_file')
         _log_contract_event(request, contract, 'download',
                             f'Baixou o contrato assinado #{contract.id}', file_field='signed_file')
         resp = FileResponse(contract.signed_file.open('rb'), as_attachment=False, filename=fname)
@@ -691,8 +687,8 @@ class ContractViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         contract = self.get_object()
         if not contract.payment_receipt:
             raise Http404
-        ext   = os.path.splitext(contract.payment_receipt.name)[1]
-        fname = f'comprovante_{contract.reservation_number or contract.id}{ext}'
+        from core.nomesDeDownload import nome_de_arquivo_de_contrato
+        fname = nome_de_arquivo_de_contrato(contract, 'payment_receipt')
         _log_contract_event(request, contract, 'download',
                             f'Baixou o comprovante de pagamento do contrato #{contract.id}', file_field='payment_receipt')
         resp = FileResponse(contract.payment_receipt.open('rb'), as_attachment=False, filename=fname)

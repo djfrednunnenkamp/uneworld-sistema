@@ -34,8 +34,7 @@ class LinkComSenhaTest(TestCase):
         self.dono = User.objects.create_user('zzdono', 'd@x.com', 'x')
         self.pasta = DriveNode.objects.create(owner=self.dono, kind='folder', name='Combo da viagem')
         self.arquivo = DriveNode.objects.create(owner=self.dono, parent=self.pasta, kind='file',
-                                                name='passaportes.pdf', original_name='passaportes.pdf',
-                                                mime_type='application/pdf', file_size=5)
+                                                name='passaportes.pdf',                                                 mime_type='application/pdf', file_size=5)
         self.arquivo.file.save('passaportes.pdf', ContentFile(b'%PDF-1.4 teste'), save=True)
         self.link = DrivePublicLink.objects.create(node=self.pasta, created_by=self.dono)
         self.link.definir_senha(self.SENHA)
@@ -70,8 +69,7 @@ class LinkComSenhaTest(TestCase):
 
     def test_sem_senha_a_miniatura_de_um_ARQUIVO_protegido_tambem_nao_sai(self):
         from django.core.files.base import ContentFile as _CF
-        solto = DriveNode.objects.create(owner=self.dono, kind='file', name='x.docx',
-                                         original_name='x.docx', mime_type='application/vnd.ms-word')
+        solto = DriveNode.objects.create(owner=self.dono, kind='file', name='x.docx', mime_type='application/vnd.ms-word')
         solto.file.save('x.docx', _CF(b'PK'), save=True)
         solto.thumb.save('x.png', _CF(b'\x89PNG'), save=True)
         link = DrivePublicLink.objects.create(node=solto, created_by=self.dono)
@@ -139,8 +137,7 @@ class LinkComSenhaTest(TestCase):
                          'desligar vale AGORA, mesmo para quem já tinha entrado')
 
     def test_arquivo_de_FORA_da_pasta_nao_sai_nem_com_a_senha(self):
-        de_outro = DriveNode.objects.create(owner=self.dono, kind='file', name='segredo.pdf',
-                                            original_name='segredo.pdf', mime_type='application/pdf')
+        de_outro = DriveNode.objects.create(owner=self.dono, kind='file', name='segredo.pdf', mime_type='application/pdf')
         de_outro.file.save('segredo.pdf', ContentFile(b'%PDF-1.4 nao'), save=True)
         self.fora.post(self.url('entrar/'), {'senha': self.SENHA}, format='json')
         self.assertEqual(self.fora.get(self.url(f'?item={de_outro.id}')).status_code, 404)
@@ -148,7 +145,6 @@ class LinkComSenhaTest(TestCase):
     def test_link_SEM_senha_segue_aberto_como_sempre(self):
         """A proteção é opcional: quem não pediu senha não ganhou porta."""
         aberta = DriveNode.objects.create(owner=self.dono, kind='folder', name='Sem senha')
-        DriveNode.objects.create(owner=self.dono, parent=aberta, kind='file', name='a.pdf',
-                                 original_name='a.pdf', mime_type='application/pdf')
+        DriveNode.objects.create(owner=self.dono, parent=aberta, kind='file', name='a.pdf', mime_type='application/pdf')
         link = DrivePublicLink.objects.create(node=aberta, created_by=self.dono)
         self.assertEqual(APIClient().get(f'/api/drive/p/{link.token}/info/').status_code, 200)

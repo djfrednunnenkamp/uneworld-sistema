@@ -446,6 +446,11 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
     preview_url   = serializers.SerializerMethodField()
     doc_type_label = serializers.SerializerMethodField()
     display_name   = serializers.SerializerMethodField()
+    # Como o arquivo se CHAMA quando desce para a pasta de Downloads. Vem do
+    # servidor (regra única em `core/nomesDeDownload.py`) porque o nome tem de
+    # ser o mesmo no botão da tela, no ZIP da lista e no histórico — e porque o
+    # nome que o cliente deu ao arquivo não é mais guardado em lugar nenhum.
+    download_name  = serializers.SerializerMethodField()
     # A tela precisa saber se dá para endireitar UM LADO só: o documento tem a
     # marca da emenda (guardado com as duas faces) ou é de um tipo que tem verso.
     dois_lados     = serializers.SerializerMethodField()
@@ -457,13 +462,13 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             'doc_number', 'doc_model', 'doc_category',
             'issued_date', 'expiry_date', 'issued_by', 'extra_fields',
             'file',
-            'original_name', 'file_size', 'mime_type', 'notes',
+            'download_name', 'file_size', 'mime_type', 'notes',
             'uploaded_at', 'download_url', 'preview_url', 'divisao_y', 'dois_lados', 'recorte',
             # De onde veio e em que pé está a conferência (o que o cliente manda
             # entra como 'pending' e não vale até alguém olhar).
             'origin', 'review_status', 'review_note', 'reviewed_at', 'reviewed_by_name',
         ]
-        read_only_fields = ['original_name', 'file_size', 'mime_type', 'uploaded_at', 'divisao_y',
+        read_only_fields = ['file_size', 'mime_type', 'uploaded_at', 'divisao_y',
                             'origin', 'review_status', 'reviewed_at', 'reviewed_by_name']
         extra_kwargs = {'file': {'write_only': True}}  # não expõe o caminho do arquivo na API
 
@@ -522,13 +527,16 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
     def get_display_name(self, obj):
         return nome_do_documento(obj, self.get_doc_type_label(obj))
 
+    def get_download_name(self, obj):
+        from core.nomesDeDownload import nome_de_documento_de_passageiro
+        return nome_de_documento_de_passageiro(obj, rotulo=self.get_doc_type_label(obj))
+
     def validate(self, attrs):
         from core.recorte import normalizar
 
         request = self.context.get('request')
         if request and request.FILES.get('file'):
             f = request.FILES['file']
-            original_name = f.name
             verso = request.FILES.get('file_back')
             recorte = normalizar(_recorte_do_pedido(request.data.get('recorte')))
             if verso is not None:
@@ -564,7 +572,6 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
                 recorte_verso = normalizar(_recorte_do_pedido(request.data.get('recorte_verso')))
                 marca = {}
                 f = juntar_faces(f, verso, guardar_divisao=lambda y: marca.update(y=y))
-                original_name = f.name
                 # A linha onde a frente termina viaja junto: é ela que permite
                 # endireitar um lado só depois, sem quebrar o outro — e é ela
                 # que diz onde cada faixa começa, na hora de servir.
@@ -574,7 +581,6 @@ class PassengerDocumentSerializer(serializers.ModelSerializer):
             # gravado é o processado — nunca os bytes originais do cliente.
             f = validate_document_file(f)
             attrs['file']          = f
-            attrs['original_name'] = original_name
             attrs['file_size']     = f.size
             attrs['mime_type']     = f.content_type or ''
             # O CORTE DO ENVIO É METADADO, como o da edição: o arquivo sobe

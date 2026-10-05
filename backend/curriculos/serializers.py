@@ -68,6 +68,10 @@ class CurriculoSerializer(serializers.ModelSerializer):
     status_label = serializers.CharField(source='get_status_display', read_only=True)
     areas_lista = serializers.SerializerMethodField()
     tem_arquivo = serializers.SerializerMethodField()
+    # COMO O ARQUIVO SE CHAMA — calculado, não guardado: é o mesmo nome que o
+    # botão Baixar devolve (`core/nomesDeDownload.py`). A tela mostra este nome
+    # na coluna "Currículo" e tira dele a extensão para escolher o visualizador.
+    arquivo_nome = serializers.SerializerMethodField()
 
     class Meta:
         model = Curriculo
@@ -83,7 +87,7 @@ class CurriculoSerializer(serializers.ModelSerializer):
         # situação, assume e anota — não reescreve a candidatura.
         read_only_fields = [
             'nome', 'email', 'telefone', 'cidade', 'areas', 'mensagem',
-            'arquivo_nome', 'arquivo_bytes', 'ip', 'user_agent',
+            'arquivo_bytes', 'ip', 'user_agent',
             'created_at', 'updated_at', 'is_deleted', 'deleted_at',
         ]
 
@@ -103,6 +107,12 @@ class CurriculoSerializer(serializers.ModelSerializer):
 
     def get_tem_arquivo(self, obj):
         return bool(obj.arquivo)
+
+    def get_arquivo_nome(self, obj):
+        if not obj.arquivo:
+            return ''
+        from core.nomesDeDownload import nome_de_curriculo
+        return nome_de_curriculo(obj)
 
     # `arquivo` NÃO está em `fields`: a URL crua do FileField apontaria para o
     # storage e daria um caminho de leitura fora da view autenticada. Quem
@@ -174,9 +184,9 @@ class CurriculoPublicoSerializer(serializers.Serializer):
             **{k: (v or '') if isinstance(v, str) else v for k, v in dados.items()},
         )
         if arquivo is not None:
-            # O nome original fica no campo de texto; o que vai para o disco é
-            # o uuid de `secure_curriculo_path`.
-            curriculo.arquivo_nome = (getattr(arquivo, 'name', '') or '')[:255]
+            # O nome que o candidato deu ao arquivo não é guardado; o que vai
+            # para o disco é o uuid de `secure_curriculo_path`, e o nome do
+            # download nasce dos dados dele.
             curriculo.arquivo_bytes = arquivo.size
             # A extensão no disco é a do tipo CONFERIDO pelos bytes. Vinda do
             # nome, um PDF chamado "cv.html" iria parar no disco como .html —

@@ -13,9 +13,10 @@ def secure_curriculo_path(instance, filename):
     """Nome de arquivo seguro (uuid) — descarta o nome enviado pelo candidato,
     mesmo padrão de itineraries/models.py (evita path traversal e colisão).
 
-    O nome original não se perde: vai para `arquivo_nome`, que é o que a tela
-    mostra e o que o download devolve. Aqui o que importa é que nada vindo de
-    fora vire caminho no disco — nem a extensão. Quem define o `filename` que
+    O nome original NÃO é guardado em lugar nenhum (regra de
+    `core/nomesDeDownload.py`): o que a tela mostra e o que o download devolve é
+    montado dos dados do candidato. Aqui o que importa é que nada vindo de fora
+    vire caminho no disco — nem a extensão. Quem define o `filename` que
     chega aqui é o serializer, a partir do tipo conferido pelos bytes; e, se
     algum caminho futuro gravar o arquivo sem passar por ele, só as três
     extensões aceitas sobrevivem."""
@@ -28,7 +29,7 @@ def secure_curriculo_path(instance, filename):
 class Curriculo(ComBuscaNormalizada):
     # O que entra no índice de busca (`core/busca_normalizada.py`):
     # os mesmos campos que o `search_fields` do ViewSet procura.
-    CAMPOS_DE_BUSCA = ('nome', 'email', 'telefone', 'cidade', 'arquivo_nome',)
+    CAMPOS_DE_BUSCA = ('nome', 'email', 'telefone', 'cidade',)
 
     """Currículo enviado pelo "Trabalhe conosco" do site público.
 
@@ -78,10 +79,10 @@ class Curriculo(ComBuscaNormalizada):
     arquivo = models.FileField(
         'Currículo', upload_to=secure_curriculo_path, null=True, blank=True,
     )
-    # O nome que o candidato deu ao arquivo. É o que a tela mostra e o que o
-    # download devolve — "Currículo Ana Paula 2026.pdf" diz mais a quem
-    # contrata do que o uuid que está no disco.
-    arquivo_nome = models.CharField('Nome do arquivo', max_length=255, blank=True, default='')
+    # O NOME QUE O CANDIDATO DEU AO ARQUIVO NÃO É GUARDADO. "cv final 2 (1).pdf"
+    # não diz de quem é — e era justamente ele que descia para quem contrata. O
+    # nome do download é montado dos dados (`core/nomesDeDownload.py`):
+    # "Currículo - Rodrigo Alves - Financeiro.pdf".
     arquivo_bytes = models.PositiveIntegerField('Tamanho (bytes)', default=0)
 
     status = models.CharField('Situação', max_length=20, choices=STATUS_CHOICES,

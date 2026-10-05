@@ -10,6 +10,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APITestCase
 
 from users_api.models import UserPermissions
+from core.nomesDeDownload import nome_de_arquivo_do_drive
 from audit.models import AuditLog
 from audit import files as af
 from drive.models import DriveNode, DriveNodeVersion
@@ -27,7 +28,7 @@ def make_user(username, superuser=False, **perms):
 
 
 def make_file_node(owner, name='foto.png', content=b'\x89PNG\r\n\x1a\nDATA', mime='image/png'):
-    node = DriveNode(owner=owner, kind='file', name=name, original_name=name, mime_type=mime)
+    node = DriveNode(owner=owner, kind='file', name=name, mime_type=mime)
     node.file.save(name, ContentFile(content), save=False)
     node.file_size = len(content)
     node.save()
@@ -64,7 +65,8 @@ class StructuredReferenceTest(APITestCase):
         node = make_file_node(self.u, 'imagem.png')
         af.log_file_event('upload', file=node.file, model_name='DriveNode', model_label='Documento',
                           object_id=node.id, object_repr=node.name, user=self.u,
-                          original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+                          original_name=nome_de_arquivo_do_drive(node),
+                          mime=node.mime_type, size=node.file_size)
         log = AuditLog.objects.filter(model_name='DriveNode', action='upload').latest('id')
         meta = log.changes.get('_file')
         self.assertIsNotNone(meta, 'upload não gravou referência estruturada')
@@ -87,7 +89,8 @@ class StructuredReferenceTest(APITestCase):
         node = make_file_node(self.u, 'sumido.png')
         af.log_file_event('upload', file=node.file, model_name='DriveNode', model_label='Documento',
                           object_id=node.id, object_repr=node.name, user=self.u,
-                          original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+                          original_name=nome_de_arquivo_do_drive(node),
+                          mime=node.mime_type, size=node.file_size)
         log = AuditLog.objects.latest('id')
         # Apaga o conteúdo físico, mantendo o log.
         default_storage.delete(log.changes['_file']['storage_name'])
@@ -127,7 +130,8 @@ class FileEndpointsTest(APITestCase):
         self.node = make_file_node(self.u, 'relatorio.pdf', content=b'%PDF-1.4 test', mime='application/pdf')
         af.log_file_event('upload', file=self.node.file, model_name='DriveNode', model_label='Documento',
                           object_id=self.node.id, object_repr=self.node.name, user=self.u,
-                          original_name=self.node.original_name, mime=self.node.mime_type, size=self.node.file_size)
+                          original_name=nome_de_arquivo_do_drive(self.node),
+                          mime=self.node.mime_type, size=self.node.file_size)
         self.log = AuditLog.objects.latest('id')
 
     def test_file_info_endpoint(self):
@@ -261,7 +265,7 @@ class LargeFileTest(APITestCase):
         # Força um tamanho grande na referência (sem gravar 25MB de verdade).
         af.log_file_event('upload', file=node.file, model_name='DriveNode', model_label='Documento',
                           object_id=node.id, object_repr=node.name, user=self.u,
-                          size=af.LARGE_FILE_BYTES + 1, mime='video/mp4', original_name='grande.mp4')
+                          size=af.LARGE_FILE_BYTES + 1, mime='video/mp4')
         log = AuditLog.objects.latest('id')
         info = af.file_info_for_log(log)
         self.assertTrue(info['too_large'])

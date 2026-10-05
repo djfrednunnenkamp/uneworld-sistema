@@ -155,9 +155,13 @@ def meta_from_fieldfile(fieldfile, *, original_name=None, mime=None, size=None,
 
 def capture_instance_file(instance):
     """Acha o 1º FileField/ImageField preenchido do modelo e devolve o `_file`.
-    Usa `original_name`/`mime_type`/`file_size` do próprio modelo quando existirem
-    (nomes comuns nos modelos do sistema)."""
+
+    O NOME QUE O LOG MOSTRA É O NOME DO DOWNLOAD (`core/nomesDeDownload.py`), e
+    não mais uma cópia do nome que o cliente deu ao arquivo — essas colunas
+    deixaram de existir (regra de 05/10/2026). Sem construtor para o modelo,
+    cai no nome do storage, como sempre fez."""
     from django.db.models import FileField
+    from core.nomesDeDownload import nome_para_o_log
     for f in instance._meta.concrete_fields:
         if isinstance(f, FileField):
             try:
@@ -167,7 +171,7 @@ def capture_instance_file(instance):
             if ff:
                 return meta_from_fieldfile(
                     ff,
-                    original_name=getattr(instance, 'original_name', None) or None,
+                    original_name=nome_para_o_log(instance) or None,
                     mime=getattr(instance, 'mime_type', None) or '',
                     size=getattr(instance, 'file_size', None) or None,
                 )
@@ -291,9 +295,10 @@ def resolve_log_file(log):
         # Cobre também o caso do Contrato "baixou o PDF" (gerado no navegador, sem
         # cópia no servidor) e do log antigo sem arquivo servível.
         return (None, None, 'legacy')
+    from core.nomesDeDownload import nome_para_o_log
     meta = meta_from_fieldfile(
         ff,
-        original_name=getattr(obj, 'original_name', None) or None,
+        original_name=nome_para_o_log(obj) or None,
         mime=getattr(obj, 'mime_type', None) or '',
         size=getattr(obj, 'file_size', None) or None,
     )

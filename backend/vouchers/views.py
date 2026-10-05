@@ -331,7 +331,7 @@ class VoucherViewSet(viewsets.ViewSet):
         criados = []
         for f in arquivos:
             no = DriveNode.objects.create(owner=request.user, parent=pasta, kind='file',
-                                          scope=pasta.scope, name=f.name, original_name=f.name,
+                                          scope=pasta.scope, name=f.name,
                                           file_size=f.size, mime_type='application/pdf')
             no.file.save(f.name, ContentFile(f.read()), save=True)
             criados.append(no)

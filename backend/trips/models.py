@@ -6,6 +6,15 @@ from passengers.models import Passenger
 from core.storages import public_media_storage
 
 
+def destination_image_path(instance, filename):
+    """Nome sorteado — o `upload_to` de texto deixava o nome do cliente no disco
+    e no banco (ver `core/nomesDeDownload.py`)."""
+    import os
+    import uuid
+    ext = os.path.splitext(filename)[1].lower() or '.webp'
+    return f'destinations/{uuid.uuid4().hex}{ext}'
+
+
 # ── Modelos legados (mantidos para integridade das migrations) ───────────────
 
 class Destination(ComBuscaNormalizada):
@@ -16,7 +25,7 @@ class Destination(ComBuscaNormalizada):
     name        = models.CharField('Destino', max_length=200)
     country     = models.CharField('País', max_length=100)
     description = models.TextField('Descrição', blank=True)
-    image       = models.ImageField('Imagem', upload_to='destinations/', storage=public_media_storage, null=True, blank=True)
+    image       = models.ImageField('Imagem', upload_to=destination_image_path, storage=public_media_storage, null=True, blank=True)
 
     class Meta:
         verbose_name        = 'Destino'

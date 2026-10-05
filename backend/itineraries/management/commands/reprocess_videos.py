@@ -93,7 +93,7 @@ class Command(BaseCommand):
             for pk in ids:
                 img = ItineraryImage.objects.get(pk=pk)
                 self.stdout.write(f'  [dry-run] #{pk} status={img.status} '
-                                  f'orig={img.orig_name or img.image.name}')
+                                  f'orig={img.image.name}')
             return
 
         # Antigos/incompletos entram como status='ready' herdado — precisam de force
