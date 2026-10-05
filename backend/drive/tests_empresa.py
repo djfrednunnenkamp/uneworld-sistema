@@ -43,8 +43,7 @@ class EspacoDaEmpresaTest(APITestCase):
         self.dedo  = _usuario('dedo',  **base)      # sem acesso ao espaço comum
 
         self.arquivo = DriveNode.objects.create(
-            owner=self.ana, kind='file', scope='empresa', name='ata.docx', original_name='ata.docx',
-            file=SimpleUploadedFile('ata.docx', DOCX), file_size=len(DOCX))
+            owner=self.ana, kind='file', scope='empresa', name='ata.docx',             file=SimpleUploadedFile('ata.docx', DOCX), file_size=len(DOCX))
         self.pessoal_da_ana = DriveNode.objects.create(
             owner=self.ana, kind='file', scope='pessoal', name='segredo.docx',
             file=SimpleUploadedFile('segredo.docx', DOCX))

@@ -46,7 +46,12 @@ class DriveNode(models.Model):
     name   = models.CharField(max_length=255)
 
     file          = models.FileField(upload_to=drive_upload_path, null=True, blank=True)
-    original_name = models.CharField(max_length=255, blank=True)
+    # NÃO HÁ CÓPIA DO NOME ORIGINAL. `name` é o título que a pessoa vê e
+    # renomeia — ele é o serviço aqui, e é dele que o download sai
+    # (`core/nomesDeDownload.py::nome_de_arquivo_do_drive`). A cópia
+    # (`original_name`) era o nome do arquivo no dia do envio: ficava velha no
+    # primeiro "renomear" e era justamente ela que o download usava, então
+    # renomear não mudava o arquivo baixado.
     file_size     = models.PositiveBigIntegerField(default=0)
     mime_type     = models.CharField(max_length=150, blank=True)
     # Miniatura (snapshot da 1ª página) gerada sob demanda pelo OnlyOffice.

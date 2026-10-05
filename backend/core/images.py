@@ -321,16 +321,18 @@ class ProcessedImage:
     height: int
     size: int
     content_type: str = CONTENT_TYPE
-    original_name: str = ''
     source_format: str = ''
 
     @property
     def name(self) -> str:
-        """Nome sugerido (o caminho real quem gera é o `upload_to` do campo,
-        sempre com uuid do servidor)."""
-        base = os.path.splitext(os.path.basename(self.original_name or 'imagem'))[0]
-        base = ''.join(c for c in base if c.isalnum() or c in ' -_')[:60].strip() or 'imagem'
-        return base + OUTPUT_EXT
+        """Nome sugerido ao storage — SEM pedaço nenhum do nome que o cliente
+        mandou. Quem decide o caminho real é o `upload_to` do campo (uuid do
+        servidor); aqui só interessa a EXTENSÃO, que diz o formato de saída.
+
+        Até 05/10/2026 esta propriedade carregava o nome do cliente até o
+        storage ("IMG_20260114 (1).webp"), e nos campos cujo `upload_to` era um
+        texto esse nome virava o caminho gravado no banco."""
+        return 'imagem' + OUTPUT_EXT
 
 
 def juntar_frente_e_verso(frente, verso, *, com_divisao=False):
@@ -391,7 +393,6 @@ def process_image(file, *, preset='photo', max_dim=None, quality=None,
     `preset` escolhe o lado máximo da saída ('photo' | 'logo' | 'avatar' |
     'thumb'); `max_dim` sobrepõe o preset quando o campo tiver uma regra própria.
     """
-    original_name = getattr(file, 'name', '') or ''
     kind = validate_image(file, max_bytes=max_bytes)
 
     file.seek(0)
@@ -415,7 +416,6 @@ def process_image(file, *, preset='photo', max_dim=None, quality=None,
         width=img.width,
         height=img.height,
         size=len(data),
-        original_name=original_name,
         source_format=kind,
     )
 

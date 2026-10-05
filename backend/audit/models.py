@@ -1,5 +1,17 @@
+import uuid
+
 from django.db import models
 from django.contrib.auth.models import User
+
+
+# O NOME DO ARQUIVO NO DISCO É SORTEADO, e só a extensão vem de fora (regra em
+# `core/nomesDeDownload.py`). Era um `upload_to` de TEXTO, e com texto o Django
+# grava o arquivo com o nome que recebeu — aqui, o nome do avatar de origem, que
+# por sua vez podia ser o nome do arquivo que a pessoa subiu. Nome de arquivo de
+# fora não vira caminho no disco nem linha no banco.
+def audit_avatar_path(instance, filename):
+    ext = (filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'webp')[:8]
+    return f'audit_avatars/{uuid.uuid4().hex}.{ext}'
 
 
 class AuditActorAvatar(models.Model):
@@ -10,7 +22,7 @@ class AuditActorAvatar(models.Model):
     imagem é copiada uma única vez por foto. É removida do banco (com o arquivo)
     quando o ÚLTIMO log que a referencia é apagado — ver audit/retention.py."""
     source_name = models.CharField('Arquivo de origem', max_length=500, unique=True, db_index=True)
-    image       = models.ImageField('Foto congelada', upload_to='audit_avatars/')
+    image       = models.ImageField('Foto congelada', upload_to=audit_avatar_path)
     created_at  = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

@@ -42,7 +42,7 @@ class ZipComRecorteTest(APITestCase):
         self.pax.agencies.add(self.ag)
         ListEnrollment.objects.create(passenger_list=self.lista, passenger=self.pax, agency=self.ag)
         self.doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='passport', original_name='p.jpg', mime_type='image/jpeg',
+            passenger=self.pax, doc_type='passport', mime_type='image/jpeg',
             file=SimpleUploadedFile('p.jpg', _jpeg(400, 200), content_type='image/jpeg'))
         self.url = f'/api/trips/lists/{self.lista.id}/documents-zip/'
 

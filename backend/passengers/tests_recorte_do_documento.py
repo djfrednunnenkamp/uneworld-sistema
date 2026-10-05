@@ -41,8 +41,7 @@ class RecorteDoDocumentoTest(APITestCase):
         self.pax = Passenger.objects.create(first_name='Ana', last_name='Souza')
         self.pax.agencies.add(self.ag)
         self.doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='passport', original_name='passaporte.jpg',
-            mime_type='image/jpeg',
+            passenger=self.pax, doc_type='passport',             mime_type='image/jpeg',
             file=SimpleUploadedFile('passaporte.jpg', _jpeg(400, 200), content_type='image/jpeg'))
         self.url = f'/api/passengers/documents/{self.doc.id}/'
 

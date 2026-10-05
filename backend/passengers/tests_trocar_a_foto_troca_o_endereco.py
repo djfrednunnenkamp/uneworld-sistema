@@ -48,7 +48,7 @@ class TrocarAFotoTrocaOEnderecoTest(APITestCase):
         pax = Passenger.objects.create(first_name='Ana', last_name='Souza')
         pax.agencies.add(Agency.objects.create(name='Agência A'))
         self.doc = PassengerDocument.objects.create(
-            passenger=pax, doc_type='rg', original_name='rg.jpg', mime_type='image/jpeg',
+            passenger=pax, doc_type='rg', mime_type='image/jpeg',
             file=SimpleUploadedFile('rg.jpg', _jpeg(), content_type='image/jpeg'))
 
     def _endereco(self):
@@ -105,7 +105,6 @@ class TrocarAFotoTrocaOEnderecoTest(APITestCase):
 
     def test_documentos_diferentes_nao_dividem_a_mesma_marca(self):
         outro = PassengerDocument.objects.create(
-            passenger=self.doc.passenger, doc_type='rg', original_name='rg2.jpg',
-            mime_type='image/jpeg',
+            passenger=self.doc.passenger, doc_type='rg',             mime_type='image/jpeg',
             file=SimpleUploadedFile('rg2.jpg', _jpeg(401, 301), content_type='image/jpeg'))
         self.assertNotEqual(self.doc.preview_url, outro.preview_url)

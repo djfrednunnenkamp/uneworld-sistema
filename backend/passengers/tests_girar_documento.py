@@ -95,8 +95,7 @@ class GirarPelaApiTest(APITestCase):
         self.pax = Passenger.objects.create(first_name='Ana', last_name='Souza')
         self.pax.agencies.add(self.ag)
         self.doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='passport', original_name='passaporte.jpg',
-            mime_type='image/jpeg',
+            passenger=self.pax, doc_type='passport',             mime_type='image/jpeg',
             file=SimpleUploadedFile('passaporte.jpg', _jpeg(40, 10), content_type='image/jpeg'))
 
     def _tamanho_no_disco(self):
@@ -192,7 +191,7 @@ class GirarUmLadoSoTest(APITestCase):
             SimpleUploadedFile('v.jpg', _jpeg(400, 120, 'blue'), content_type='image/jpeg'),
             com_divisao=True)
         self.doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='rg', original_name='rg.webp', mime_type='image/webp',
+            passenger=self.pax, doc_type='rg', mime_type='image/webp',
             divisao_y=divisao, file=ContentFile(dados, name='rg.webp'))
 
     def _imagem(self):
@@ -235,7 +234,7 @@ class GirarUmLadoSoTest(APITestCase):
 
     def test_lado_em_documento_de_um_lado_so_explica_o_problema(self):
         doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='passport', original_name='p.jpg', mime_type='image/jpeg',
+            passenger=self.pax, doc_type='passport', mime_type='image/jpeg',
             file=SimpleUploadedFile('p.jpg', _jpeg(400, 400), content_type='image/jpeg'))
         r = self.client.post(f'/api/passengers/documents/{doc.id}/girar/',
                              {'graus': 90, 'lado': 'frente'}, format='json')

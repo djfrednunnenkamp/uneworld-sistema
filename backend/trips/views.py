@@ -655,8 +655,9 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         Body: `doc_names` (tipos escolhidos; vazio = todos) e `passenger_ids`
         (opcional; restringe aos selecionados)."""
         import io, os, re, zipfile
-        from urllib.parse import quote
         from django.http import HttpResponse
+
+        from core.nomesDeDownload import content_disposition, montar
 
         pl = self.get_object()
         ids = request.data.get('passenger_ids') or None
@@ -690,13 +691,14 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if ids:
             enrolls = enrolls.filter(passenger_id__in=ids)
 
-        # Nome da pasta: "Lista  DD-MM-AAAA a DD-MM-AAAA".
+        # Nome da pasta (e do ZIP): "Documentos - Lista - DD-MM-AAAA a DD-MM-AAAA",
+        # no formato dos nomes de download do sistema (`core/nomesDeDownload.py`).
         def br(dt):
             return dt.strftime('%d-%m-%Y') if dt else ''
-        folder_parts = [pl.name or f'lista-{pl.id}']
+        folder_parts = ['Documentos', pl.name or f'Lista {pl.id}']
         if pl.start_date or pl.end_date:
             folder_parts.append(f'{br(pl.start_date) or "?"} a {br(pl.end_date) or "?"}')
-        folder = safe(' '.join(folder_parts))
+        folder = montar(folder_parts, reserva=f'Documentos - Lista {pl.id}')
 
         buf = io.BytesIO()
         count = 0
@@ -716,7 +718,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     name = _doc_display_name(d, type_labels)
                     if wanted_set is not None and name not in wanted_set:
                         continue
-                    ext = os.path.splitext(d.file.name)[1] or os.path.splitext(d.original_name or '')[1] or ''
+                    ext = os.path.splitext(d.file.name)[1] or ''
                     prefix = f'{num} - ' if num else ''
                     base = safe(f'{prefix}{name} {full}')
                     key = base + ext
@@ -751,7 +753,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                   object_id=pl.id, object_repr=str(pl),
                   changes={'Documentos (ZIP)': {'antes': '—', 'depois': f'{count} arquivo(s) baixado(s)'}})
         resp = HttpResponse(buf.getvalue(), content_type='application/zip')
-        resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(zipname)}"
+        resp['Content-Disposition'] = content_disposition(zipname)
         return resp
 
     # ── Passageiros na lista ─────────────────────────────────────────────────

@@ -21,6 +21,7 @@ from rest_framework.response import Response
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 
 from core.file_cleanup import delete_fieldfile
+from core.nomesDeDownload import nome_de_arquivo_do_drive
 from core.throttling import LinkPublicoSenhaRateThrottle
 from core.pagination import StandardResultsPagination
 from itineraries import blank_office, onlyoffice
@@ -254,7 +255,7 @@ def zip_dos_arquivos_da_pasta(node):
     usados = set()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
         for c in itens:
-            nome = _safe(c.original_name or c.name)
+            nome = _safe(nome_de_arquivo_do_drive(c))
             final, i = nome, 1
             while final in usados:
                 base, ext = os.path.splitext(nome)
@@ -550,7 +551,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         created = []
         for f in files:
             node = DriveNode(owner=request.user, kind='file', parent=folder or None, scope=escopo,
-                             name=f.name, original_name=f.name,
+                             name=f.name,
                              file_size=getattr(f, 'size', 0) or 0,
                              mime_type=getattr(f, 'content_type', '') or '')
             node.file.save(f.name, f, save=False)
@@ -560,7 +561,8 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
             from audit.files import log_file_event
             log_file_event('upload', file=node.file, model_name='DriveNode', model_label='Documento',
                            object_id=node.id, object_repr=node.name, user=request.user,
-                           original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+                           original_name=nome_de_arquivo_do_drive(node),
+                           mime=node.mime_type, size=node.file_size)
             created.append(node)
         return Response(DriveNodeSerializer(created, many=True, context={'request': request}).data,
                         status=status.HTTP_201_CREATED)
@@ -591,14 +593,15 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
                                       'um limite maior ao administrador.'},
                             status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
         node = DriveNode(owner=request.user, kind='file', parent=folder or None, scope=escopo,
-                         name=name, original_name=name, file_size=len(content))
+                         name=name, file_size=len(content))
         node.file.save(f'novo.{ext}', ContentFile(content), save=False)
         node.save()
         snapshot_version(node, user=request.user, note='Criado')
         from audit.files import log_file_event
         log_file_event('create', file=node.file, model_name='DriveNode', model_label='Documento',
                        object_id=node.id, object_repr=node.name, user=request.user,
-                       original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+                       original_name=nome_de_arquivo_do_drive(node),
+                       mime=node.mime_type, size=node.file_size)
         return Response(DriveNodeSerializer(node, context={'request': request}).data,
                         status=status.HTTP_201_CREATED)
 
@@ -1101,7 +1104,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
 
         data = {
             'id': node.id, 'kind': node.kind, 'name': node.name,
-            'ext': (os.path.splitext(node.original_name or node.name or '')[1] or '').lower().lstrip('.'),
+            'ext': (os.path.splitext(node.name or node.file.name or '')[1] or '').lower().lstrip('.'),
             'mime_type': node.mime_type or '',
             'created_at': node.created_at.isoformat() if node.created_at else None,
             'updated_at': node.updated_at.isoformat() if node.updated_at else None,
@@ -1177,7 +1180,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         except Exception:
             fh = node.file.open('rb')
         ctype = tipo_seguro(head)
-        fname = node.original_name or node.name or f'arquivo{os.path.splitext(node.file.name)[1]}'
+        fname = nome_de_arquivo_do_drive(node)
         from urllib.parse import quote
         if inline and ctype:
             resp = FileResponse(fh, content_type=ctype)
@@ -1193,7 +1196,7 @@ class DriveNodeViewSet(viewsets.ModelViewSet):
         from audit.files import log_file_event
         log_file_event('view' if inline else 'download', file=node.file, model_name='DriveNode',
                        model_label='Documento', object_id=node.id, object_repr=node.name,
-                       user=request.user, original_name=node.original_name,
+                       user=request.user, original_name=fname,
                        mime=node.mime_type, size=node.file_size)
         return resp
 
@@ -1303,7 +1306,7 @@ def drive_document_callback(request, pk):
                                file=(v.file if v else node.file),
                                model_name='DriveNode', model_label='Documento',
                                object_id=node.id, object_repr=node.name, user=editor,
-                               original_name=node.original_name, mime=node.mime_type,
+                               original_name=nome_de_arquivo_do_drive(node), mime=node.mime_type,
                                size=node.file_size, version_id=(v.id if v else None),
                                changes={'Arquivo substituído (edição no navegador)': node.name})
             except Exception as e:
@@ -1358,7 +1361,7 @@ def drive_public_file(request, token):
     except Exception:
         fh = node.file.open('rb')
     ctype = tipo_seguro(head)
-    fname = node.original_name or node.name or 'arquivo'
+    fname = nome_de_arquivo_do_drive(node)
     from urllib.parse import quote
     # `?download=1` força baixar mesmo o que abriria na tela — é o "Baixar" da
     # página de quem recebeu o link.
@@ -1381,7 +1384,7 @@ def drive_public_file(request, token):
     log_file_event('download' if (baixar or not ctype) else 'view', file=node.file,
                    model_name='DriveNode', model_label='Documento (link público)',
                    object_id=node.id, object_repr=node.name, user=None,
-                   original_name=node.original_name, mime=node.mime_type, size=node.file_size)
+                   original_name=fname, mime=node.mime_type, size=node.file_size)
     return resp
 
 
@@ -1419,18 +1422,18 @@ def drive_public_info(request, token):
             'zip_url': f'/api/drive/p/{token}/zip/',
             'itens': [{
                 'id': c.id,
-                'name': c.original_name or c.name,
+                'name': nome_de_arquivo_do_drive(c),
                 'size': c.file_size,
-                'ext': (os.path.splitext(c.original_name or c.name or '')[1] or '').lower().lstrip('.'),
+                'ext': (os.path.splitext(c.name or c.file.name or '')[1] or '').lower().lstrip('.'),
                 'doc_kind': onlyoffice.doc_kind(c.name or '') or 'other',
                 'file_url': f'/api/drive/p/{token}/?item={c.id}',
             } for c in itens],
         })
     tipo = onlyoffice.doc_kind(node.name or '') or 'other'
     return Response({
-        'name': node.original_name or node.name,
+        'name': nome_de_arquivo_do_drive(node),
         'size': node.file_size,
-        'ext': (os.path.splitext(node.original_name or node.name or '')[1] or '').lower().lstrip('.'),
+        'ext': (os.path.splitext(node.name or node.file.name or '')[1] or '').lower().lstrip('.'),
         'doc_kind': tipo,
         'is_image': bool(node.is_image),
         'is_pdf': tipo == 'pdf',

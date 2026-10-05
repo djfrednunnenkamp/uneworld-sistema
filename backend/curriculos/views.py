@@ -68,7 +68,7 @@ class CurriculoViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     serializer_class = CurriculoSerializer
     pagination_class = StandardResultsPagination
     filter_backends = [AccentInsensitiveSearchFilter, filters.OrderingFilter]
-    search_fields = ['nome', 'email', 'telefone', 'cidade', 'arquivo_nome']
+    search_fields = ['nome', 'email', 'telefone', 'cidade']
     ordering_fields = ['nome', 'status', 'created_at']
     ordering = ['-created_at']
     # Igual aos leads: sem PUT. A triagem mexe em três campos (situação,
@@ -129,9 +129,10 @@ class CurriculoViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         except Exception:
             raise Http404
 
-        nome = obj.arquivo_nome or 'curriculo'
+        from core.nomesDeDownload import content_disposition, nome_de_curriculo
+        nome = nome_de_curriculo(obj)
         resp = FileResponse(fh, content_type='application/octet-stream')
-        resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(nome)}"
+        resp['Content-Disposition'] = content_disposition(nome)
         resp['X-Content-Type-Options'] = 'nosniff'
         return resp
 

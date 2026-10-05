@@ -504,10 +504,12 @@ LOGGING = {
     'filters': {
         # Silencia o CancelledError de cliente que desconecta no meio da requisição.
         'skip_client_cancelled': {'()': 'core.logging_filters.SkipClientCancelled'},
+        # 501 ("este servidor não faz isso") é estado previsto, não erro: vira INFO.
+        'nao_implementado': {'()': 'core.logging_filters.NaoImplementadoNaoEhErro'},
     },
     'handlers': {
         'console': {'class': 'logging.StreamHandler', 'formatter': 'standard',
-                    'filters': ['skip_client_cancelled']},
+                    'filters': ['skip_client_cancelled', 'nao_implementado']},
     },
     'root': {'handlers': ['console'], 'level': config('LOG_LEVEL', default='INFO')},
     'loggers': {
