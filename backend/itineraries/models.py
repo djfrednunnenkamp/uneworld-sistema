@@ -791,7 +791,11 @@ class ItineraryImage(models.Model):
                                              storage=public_media_storage, null=True, blank=True)
     thumbnail       = models.FileField('Miniatura do vídeo', upload_to=secure_itinerary_thumb_path,
                                        storage=public_media_storage, null=True, blank=True)
-    orig_name       = models.CharField('Nome original', max_length=255, blank=True, default='')
+    # O NOME DO ARQUIVO ENVIADO NÃO É GUARDADO (regra em `core/nomesDeDownload.py`):
+    # "WhatsApp Video 2026-01-14.mp4" não diz de qual roteiro é nem o que mostra,
+    # e o download monta o nome dos METADADOS (tipo, roteiro, posição, lugar,
+    # legenda) — editar a legenda muda o próximo download. O TAMANHO fica: ele é
+    # medida do arquivo, não nome, e a tela de processamento o mostra.
     orig_size       = models.BigIntegerField('Tamanho original (bytes)', null=True, blank=True)
     detected_mime   = models.CharField('MIME detectado', max_length=100, blank=True, default='')
     duration        = models.FloatField('Duração (s)', null=True, blank=True)

@@ -54,8 +54,9 @@ def _audit(action, img, msg=''):
                  'process_done':  'Processamento concluído',
                  'process_fail':  'Falha no processamento'}.get(action, action)
         changes = {label: msg or ('vídeo #%s' % img.pk)}
+        from .gallery_naming import download_basename
         log_event('update', model_name='ItineraryImage', model_label='Galeria de mídia',
-                  object_id=str(img.pk), object_repr=(img.orig_name or f'vídeo #{img.pk}'),
+                  object_id=str(img.pk), object_repr=download_basename(img),
                   changes=changes)
     except Exception:
         logger.debug('Falha ao auditar %s do vídeo #%s', action, getattr(img, 'pk', '?'), exc_info=True)
@@ -189,7 +190,8 @@ def process_video(image_id: int, *, force: bool = False, claimed: bool = False,
         _notify_gallery()
         return 'failed'
 
-    _audit('process_start', img, f'{img.orig_name or img.image.name} ({img.orig_size or "?"} bytes)')
+    from .gallery_naming import download_basename
+    _audit('process_start', img, f'{download_basename(img)} ({img.orig_size or "?"} bytes)')
     logger.info('vídeo #%s: início do processamento (tentativa %s)', image_id, img.processing_attempts)
 
     rep = _Reporter(image_id)

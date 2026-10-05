@@ -7,6 +7,18 @@ from django.contrib.auth.models import User
 from core.storages import public_media_storage
 
 
+# O NOME DO ARQUIVO NO DISCO É SORTEADO, e só a extensão vem de fora
+# (regra em `core/nomesDeDownload.py`). Era um `upload_to` de texto: o Django
+# então grava o arquivo com o NOME QUE O CLIENTE MANDOU, e esse nome fica no
+# banco dentro do caminho — "passengers/IMG_20260114_093512.jpg". Além de inútil,
+# o caminho virava adivinhável: quem soubesse o nome do arquivo acertava a URL.
+def passenger_photo_path(instance, filename):
+    """A foto do passageiro: `passengers/<uuid>.<ext>` (a extensão real é
+    quase sempre .webp — todo upload passa pelo `core.images`)."""
+    ext = os.path.splitext(filename)[1].lower() or '.webp'
+    return f'passengers/{uuid.uuid4().hex}{ext}'
+
+
 def secure_upload_path(instance, filename):
     ext = os.path.splitext(filename)[1].lower()
     return f"passenger_docs/{instance.passenger_id}/{uuid.uuid4().hex}{ext}"
@@ -142,7 +154,7 @@ class Passenger(ComBuscaNormalizada):
     # ── Sistema ────────────────────────────────────────────────────
     status     = models.CharField('Status', max_length=10, choices=STATUS_CHOICES, default='active')
     notes      = models.TextField('Observações', blank=True)
-    photo      = models.ImageField('Foto', upload_to='passengers/', storage=public_media_storage, null=True, blank=True)
+    photo      = models.ImageField('Foto', upload_to=passenger_photo_path, storage=public_media_storage, null=True, blank=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name='passengers_created', verbose_name='Criado por')
     created_at = models.DateTimeField('Criado em', auto_now_add=True)
@@ -229,7 +241,9 @@ class PassengerDocument(models.Model):
     doc_type      = models.CharField('Tipo', max_length=50)  # sem choices para suportar tipos customizados
     label         = models.CharField('Nome personalizado', max_length=200, blank=True)
     file          = models.FileField('Arquivo', upload_to=secure_upload_path)
-    original_name = models.CharField('Nome original', max_length=255)
+    # O NOME QUE O CLIENTE DEU AO ARQUIVO NÃO É GUARDADO (regra em
+    # `core/nomesDeDownload.py`): "IMG_20260114.jpg" não diz de quem é nem do
+    # que é, e o download monta o nome dos DADOS — tipo, pessoa e validade.
     file_size     = models.PositiveIntegerField('Tamanho (bytes)', default=0)
     mime_type     = models.CharField('Tipo MIME', max_length=100, blank=True)
     doc_number    = models.CharField('Número do documento', max_length=100, blank=True)
@@ -481,7 +495,6 @@ class DocumentUploadStaging(models.Model):
     doc_type  = models.CharField('Tipo do documento', max_length=30)
     lado      = models.CharField('Lado', max_length=6, choices=LADOS, default='frente')
     file      = models.FileField('Arquivo', upload_to=staging_upload_path)
-    original_name = models.CharField('Nome original', max_length=255, blank=True, default='')
     file_size = models.PositiveIntegerField('Tamanho', default=0)
     mime_type = models.CharField('Tipo MIME', max_length=100, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)

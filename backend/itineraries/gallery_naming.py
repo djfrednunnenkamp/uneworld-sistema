@@ -1,23 +1,30 @@
-"""Nome de download BONITO e SEGURO para mídia da Galeria — fonte ÚNICA (backend).
+"""Nome de download BONITO e SEGURO para mídia da Galeria — o construtor DESTE caso.
 
-Formato: ``Tipo - Cidade - País - Descrição - ID.ext`` (partes ausentes são
-puladas; o ID vai sempre por último para evitar colisões). O nome é calculado
-DINAMICAMENTE no download — editar metadados muda o próximo nome sem mover arquivo.
+Formato: ``Tipo - Roteiro - nº 2 - Cidade - País - Descrição - ID.ext`` (partes
+ausentes são puladas; o ID vai sempre por último para evitar colisões). O nome é
+calculado DINAMICAMENTE no download — editar metadados muda o próximo nome sem
+mover arquivo.
 
-Segurança: remove separadores de path e caracteres de controle, barra ``..``,
-colapsa espaços, limita o comprimento e monta um ``Content-Disposition`` conforme
-RFC 6266/5987 com ``filename`` (ASCII, fallback) + ``filename*`` (UTF-8, com acentos).
-Nunca usa nome vindo do usuário como caminho — o storage usa nomes uuid internos.
+O ROTEIRO E A POSIÇÃO entram porque foi o que o Fred pediu em 05/10/2026:
+*"lâmina tal do roteiro tal; imagem do roteiro tal número 2, que é a posição
+dela"*. Mídia do BANCO GERAL (a que não pertence a roteiro nenhum) continua só
+com tipo + lugar + legenda: não há roteiro para citar, e a posição dela não quer
+dizer nada fora de uma lista.
+
+A limpeza das partes e o cabeçalho `Content-Disposition` vêm de
+`core/nomesDeDownload.py` — a regra de saneamento do sistema é uma só, e é lá
+que também moram os nomes de documento, currículo, contrato e arquivo do Drive.
 """
 from __future__ import annotations
 
-import re
-import unicodedata
-from urllib.parse import quote
+from core.nomesDeDownload import content_disposition, extensao, limpar, montar
 
-# Proibidos: separadores de path do Windows/Unix + controle (inclui CR/LF → anti
-# CRLF injection no header) + DEL.
-_FORBIDDEN = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+# Compatibilidade: este módulo expôs `sanitize_component` desde o início e ele é
+# chamado de fora (serializers e testes). É a mesma função de `limpar`.
+sanitize_component = limpar
+
+__all__ = ['type_label', 'sanitize_component', 'download_basename',
+           'download_filename', 'content_disposition']
 
 
 def type_label(img) -> str:
@@ -27,18 +34,6 @@ def type_label(img) -> str:
     if img.kind == 'blocking':
         return 'Lâmina'
     return 'Vídeo' if img.is_video else 'Imagem'
-
-
-def sanitize_component(s, max_len=80) -> str:
-    """Limpa UMA parte do nome (não um path): tira proibidos/controle, `..`,
-    colapsa espaços e apara `.`/espaço das pontas. Preserva acentos."""
-    if not s:
-        return ''
-    s = unicodedata.normalize('NFC', str(s))
-    s = _FORBIDDEN.sub(' ', s)
-    s = s.replace('..', ' ')
-    s = re.sub(r'\s+', ' ', s).strip(' .')
-    return s[:max_len].strip(' .')
 
 
 def _geo_parts(img) -> list:
@@ -60,29 +55,36 @@ def _geo_parts(img) -> list:
     return parts
 
 
+def _itinerary_parts(img) -> list:
+    """[Nome do roteiro, "nº 2"] — vazio para mídia do banco geral.
+
+    A posição é `order + 1`: `order` é o campo pelo qual a lista se ordena (a
+    lâmina de `order` 0 é a primeira, a padrão do bloqueio), então somar um dá o
+    número que a pessoa vê na tela. Não vale uma consulta para contar irmãos: o
+    download de uma galeria inteira faria uma por arquivo.
+    """
+    if not getattr(img, 'itinerary_id', None):
+        return []
+    from core.nomesDeDownload import nome_do_roteiro
+    parts = [nome_do_roteiro(getattr(img, 'itinerary', None))]
+    order = getattr(img, 'order', None)
+    if isinstance(order, int):
+        parts.append(f'nº {order + 1}')
+    return parts
+
+
 def download_basename(img) -> str:
-    """Nome (sem extensão) a partir dos metadados: Tipo - Cidade - País - Descrição - ID."""
-    parts = [sanitize_component(type_label(img))]
-    parts += [sanitize_component(p) for p in _geo_parts(img)]
+    """Nome (sem extensão): Tipo - Roteiro - nº - Cidade - País - Descrição - ID."""
+    partes = [type_label(img)]
+    partes += _itinerary_parts(img)
+    partes += _geo_parts(img)
     if img.caption:
-        parts.append(sanitize_component(img.caption, max_len=100))
-    parts = [p for p in parts if p]        # remove vazios/None
-    parts.append(str(img.id))              # ID sempre por último (anti-colisão)
-    base = ' - '.join(parts)
-    base = re.sub(r'(?:\s*-\s*){2,}', ' - ', base)   # sem separadores duplicados
-    return base[:200].strip(' .-') or f'midia-{img.id}'
+        partes.append(limpar(img.caption, max_len=100))
+    partes.append(str(img.id))              # ID sempre por último (anti-colisão)
+    return montar(partes, reserva=f'midia-{img.id}', max_parte=100)
 
 
 def download_filename(img, ext: str) -> str:
     """Nome completo com extensão real (minúscula)."""
-    ext = ext if ext.startswith('.') else '.' + ext
-    return f'{download_basename(img)}{ext.lower()}'
-
-
-def content_disposition(filename: str) -> str:
-    """Header `Content-Disposition: attachment` com fallback ASCII + filename* UTF-8
-    (RFC 6266/5987). Cobre clientes antigos (filename) e modernos (filename*)."""
-    ascii_name = unicodedata.normalize('NFKD', filename).encode('ascii', 'ignore').decode('ascii')
-    ascii_name = ascii_name.replace('"', '').replace('\\', '').strip() or 'download'
-    # `quote` percent-encoda tudo que não é seguro (impede CRLF/aspas no header).
-    return "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (ascii_name, quote(filename))
+    ext = ext if str(ext).startswith('.') else '.' + str(ext)
+    return f'{download_basename(img)}{extensao(ext, padrao=ext.lower())}'

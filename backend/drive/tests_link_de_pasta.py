@@ -19,8 +19,7 @@ from users_api.models import UserPermissions
 
 
 def arquivo(dono, pasta, nome, dados=b'%PDF-1.4 teste'):
-    no = DriveNode.objects.create(owner=dono, parent=pasta, kind='file', name=nome,
-                                  original_name=nome, file_size=len(dados))
+    no = DriveNode.objects.create(owner=dono, parent=pasta, kind='file', name=nome, file_size=len(dados))
     no.file.save(nome, ContentFile(dados), save=True)
     return no
 

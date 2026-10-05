@@ -233,8 +233,7 @@ class ConferenciaDoQueChegaTest(TestCase):
         self.client = APIClient(); self.client.force_authenticate(self.op)
         self.pax = Passenger.objects.create(full_name='Afonso', birth_date=date(1957, 4, 4))
         self.doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='passport', file=_jpeg(), original_name='p.jpg',
-            origin='cliente', review_status='pending')
+            passenger=self.pax, doc_type='passport', file=_jpeg(),             origin='cliente', review_status='pending')
 
     def test_aprovar_marca_quem_conferiu(self):
         r = self.client.post(f'/api/passengers/documents/{self.doc.id}/conferir/', {}, format='json')
@@ -253,8 +252,7 @@ class ConferenciaDoQueChegaTest(TestCase):
         self.assertEqual(self.doc.review_note, 'Foto ilegível')
 
     def test_documento_da_agencia_nao_passa_por_conferencia(self):
-        doc = PassengerDocument.objects.create(passenger=self.pax, doc_type='rg', file=_jpeg(),
-                                               original_name='r.jpg')
+        doc = PassengerDocument.objects.create(passenger=self.pax, doc_type='rg', file=_jpeg())
         r = self.client.post(f'/api/passengers/documents/{doc.id}/conferir/', {}, format='json')
         self.assertEqual(r.status_code, 400)
 

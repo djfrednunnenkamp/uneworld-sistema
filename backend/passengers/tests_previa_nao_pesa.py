@@ -45,7 +45,7 @@ class PreviaNaoPesaTest(APITestCase):
         pax = Passenger.objects.create(first_name='Ana', last_name='Souza')
         pax.agencies.add(Agency.objects.create(name='Agência A'))
         self.doc = PassengerDocument.objects.create(
-            passenger=pax, doc_type='rg', original_name='rg.jpg', mime_type='image/jpeg',
+            passenger=pax, doc_type='rg', mime_type='image/jpeg',
             file=SimpleUploadedFile('rg.jpg', _jpeg(), content_type='image/jpeg'))
         self.url = f'/api/passengers/documents/{self.doc.id}/preview/'
 
@@ -70,8 +70,7 @@ class PreviaNaoPesaTest(APITestCase):
         """`?w=` num PDF não vira miniatura (quem desenha a primeira página é o
         pdf.js), então ele é abertura de verdade."""
         pdf = PassengerDocument.objects.create(
-            passenger=self.doc.passenger, doc_type='rg', original_name='rg.pdf',
-            mime_type='application/pdf',
+            passenger=self.doc.passenger, doc_type='rg',             mime_type='application/pdf',
             file=SimpleUploadedFile('rg.pdf', b'%PDF-1.4\ntrailer<<>>\n%%EOF\n',
                                     content_type='application/pdf'))
         self.client.get(f'/api/passengers/documents/{pdf.id}/preview/', {'w': 320})

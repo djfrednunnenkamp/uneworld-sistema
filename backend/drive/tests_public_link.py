@@ -37,8 +37,7 @@ class LinkPublicoTest(APITestCase):
                              documentos_upload=True, documentos_delete=True)
         self.client.force_authenticate(self.dono)
         self.node = DriveNode.objects.create(
-            owner=self.dono, kind='file', name='foto.png', original_name='foto.png',
-            file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'),
+            owner=self.dono, kind='file', name='foto.png',             file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'),
             mime_type='image/png', file_size=len(PNG))
 
     def _ligar(self):
@@ -160,8 +159,7 @@ class LinkPublicoTest(APITestCase):
     def test_arquivo_com_bytes_de_html_nunca_abre_inline(self):
         """Stored XSS: servido inline na origem da API, o HTML executaria ali."""
         veneno = DriveNode.objects.create(
-            owner=self.dono, kind='file', name='nota.png', original_name='nota.png',
-            file=SimpleUploadedFile('nota.png', b'<html><script>alert(1)</script>',
+            owner=self.dono, kind='file', name='nota.png',             file=SimpleUploadedFile('nota.png', b'<html><script>alert(1)</script>',
                                     content_type='image/png'),
             mime_type='image/png')
         self.client.post(f'/api/drive/{veneno.id}/public-link/')
@@ -216,8 +214,7 @@ class InfoDaPaginaPublicaTest(APITestCase):
                              documentos_upload=True, documentos_delete=True)
         self.client.force_authenticate(self.dono)
         self.node = DriveNode.objects.create(
-            owner=self.dono, kind='file', name='foto.png', original_name='foto.png',
-            file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'),
+            owner=self.dono, kind='file', name='foto.png',             file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'),
             mime_type='image/png', file_size=len(PNG))
         self.client.post(f'/api/drive/{self.node.id}/public-link/')
         self.token = DrivePublicLink.objects.get(node=self.node).token
@@ -276,8 +273,7 @@ class PrazoDoLinkTest(APITestCase):
                              documentos_public_link=True, documentos_upload=True)
         self.client.force_authenticate(self.dono)
         self.node = DriveNode.objects.create(
-            owner=self.dono, kind='file', name='foto.png', original_name='foto.png',
-            file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'))
+            owner=self.dono, kind='file', name='foto.png',             file=SimpleUploadedFile('foto.png', PNG, content_type='image/png'))
 
     def _ligar(self, **corpo):
         return self.client.post(f'/api/drive/{self.node.id}/public-link/', corpo, format='json')

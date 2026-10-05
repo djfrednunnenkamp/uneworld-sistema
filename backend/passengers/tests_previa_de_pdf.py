@@ -49,7 +49,7 @@ class PreviaDePdfTest(APITestCase):
 
     def _doc(self, nome, dados, mime):
         return PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='rg', original_name=nome, mime_type=mime,
+            passenger=self.pax, doc_type='rg', mime_type=mime,
             file=SimpleUploadedFile(nome, dados, content_type=mime))
 
     def test_documento_em_pdf_tem_endereco_de_previa(self):

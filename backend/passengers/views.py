@@ -824,7 +824,7 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             anterior.apagar_com_arquivo()
         espera = DocumentUploadStaging.objects.create(
             passenger=passenger, carimbo=carimbo, doc_type=tipo, lado=lado, file=arquivo,
-            original_name=(enviado.name or '')[:255], file_size=getattr(arquivo, 'size', 0) or 0,
+            file_size=getattr(arquivo, 'size', 0) or 0,
             mime_type=getattr(arquivo, 'content_type', '') or '')
         return Response({'ok': True, 'lado': lado, 'bytes': espera.file_size}, status=201)
 
@@ -899,7 +899,7 @@ class PassengerViewSet(SoftDeleteViewSetMixin, MergeViewSetMixin, viewsets.Model
             espera.file.open('rb')
             try:
                 return SimpleUploadedFile(
-                    espera.original_name or padrao, espera.file.read(),
+                    os.path.basename(espera.file.name) or padrao, espera.file.read(),
                     espera.mime_type or 'application/octet-stream')
             finally:
                 espera.file.close()
@@ -1249,7 +1249,6 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
 
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):
-        import re
         try:
             doc = self.get_queryset().get(pk=pk)
         except PassengerDocument.DoesNotExist:
@@ -1261,44 +1260,14 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         if not os.path.isfile(file_path):
             raise Http404
 
-        # Gera nome formatado: NomePassageiro_TipoDocumento_Data.ext
-        ext = os.path.splitext(file_path)[1].lower()
-
-        passenger_name = (
-            doc.passenger.full_name or
-            f"{doc.passenger.first_name} {doc.passenger.last_name}".strip() or
-            'Passageiro'
-        )
-        # Remove caracteres especiais e espaços
-        def slug(s):
-            s = s.strip()
-            s = re.sub(r'[áàãâä]', 'a', s, flags=re.I)
-            s = re.sub(r'[éèêë]',  'e', s, flags=re.I)
-            s = re.sub(r'[íìîï]',  'i', s, flags=re.I)
-            s = re.sub(r'[óòõôö]', 'o', s, flags=re.I)
-            s = re.sub(r'[úùûü]',  'u', s, flags=re.I)
-            s = re.sub(r'[ç]',     'c', s, flags=re.I)
-            s = re.sub(r'[^a-zA-Z0-9\s_-]', '', s)
-            s = re.sub(r'\s+', '_', s)
-            return s
-
-        doc_type_map = {
-            'passport':    'Passaporte',
-            'rg':          'Identidade',
-            'cnh':         'CNH',
-            'visa':        'Visto',
-            'birth_cert':  'Certidao_Nascimento',
-            'residence':   'Comprovante_Residencia',
-            'other':       'Documento',
-        }
-        doc_type_label = doc_type_map.get(doc.doc_type, doc.doc_type)
-
-        date_part = (
-            str(doc.issued_date) if doc.issued_date else
-            str(doc.uploaded_at.date())
-        )
-
-        filename = f"{slug(passenger_name)}_{slug(doc_type_label)}_{date_part}{ext}"
+        # O NOME DESCRITIVO É MONTADO NOS DADOS, numa regra só para todo o
+        # sistema (`core/nomesDeDownload.py`): tipo do documento, nome do
+        # passageiro e validade. Antes era um `slug()` local que tirava os
+        # acentos e trocava espaço por sublinhado — "maria_souza_passaporte" —,
+        # e o nome que o cliente tinha dado ao arquivo ainda vivia numa coluna
+        # do banco só para este momento.
+        from core.nomesDeDownload import nome_de_documento_de_passageiro
+        filename = nome_de_documento_de_passageiro(doc)
 
         # O QUE SE BAIXA É O QUE SE VÊ. O recorte é uma decisão de quem cuida do
         # documento (tirar a mesa, a mão, metade do teclado), e o arquivo baixado
@@ -1325,7 +1294,7 @@ class PassengerDocumentViewSet(viewsets.GenericViewSet):
         from audit.tracking import user_display
         from audit.files import meta_from_fieldfile
         user = get_current_user()
-        _m = meta_from_fieldfile(doc.file, original_name=getattr(doc, 'original_name', None) or None,
+        _m = meta_from_fieldfile(doc.file, original_name=filename,
                                  mime=getattr(doc, 'mime_type', None) or '', size=getattr(doc, 'file_size', None) or None)
         AuditLog.objects.create(
             user=user,
@@ -1677,7 +1646,7 @@ def doc_request_foto(request, token):
         anterior.apagar_com_arquivo()
     espera = DocumentUploadStaging.objects.create(
         request=pedido, doc_type=tipo, lado=lado, file=arquivo,
-        original_name=(enviado.name or '')[:255], file_size=getattr(arquivo, 'size', 0) or 0,
+        file_size=getattr(arquivo, 'size', 0) or 0,
         mime_type=getattr(arquivo, 'content_type', '') or '')
     return _sem_cache(Response({'ok': True, 'lado': lado, 'bytes': espera.file_size}, status=201))
 
@@ -1757,14 +1726,14 @@ def doc_request_submit(request, token):
         frente = esperando['frente'].file
         frente.open('rb')
         arquivo_final = SimpleUploadedFile(
-            esperando['frente'].original_name or os.path.basename(frente.name),
-            frente.read(), esperando['frente'].mime_type or 'application/octet-stream')
+            os.path.basename(frente.name), frente.read(),
+            esperando['frente'].mime_type or 'application/octet-stream')
         frente.close()
         verso_espera = esperando.get('verso')
         if verso_espera:
             verso_espera.file.open('rb')
             request.FILES['file_back'] = SimpleUploadedFile(
-                verso_espera.original_name or os.path.basename(verso_espera.file.name),
+                os.path.basename(verso_espera.file.name),
                 verso_espera.file.read(), verso_espera.mime_type or 'application/octet-stream')
             verso_espera.file.close()
         request.FILES['file'] = arquivo_final

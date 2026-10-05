@@ -1,6 +1,17 @@
+import os
+import uuid
+
 from django.db import models
 
 from core.storages import public_media_storage
+
+
+def flight_confirmation_path(instance, filename):
+    """Anexo de voo/seguro: nome sorteado. O `upload_to` de texto gravava o nome
+    do cliente no disco e no banco — "vouchers/flight_confirmations/Captura de
+    tela 2026-01-14.png" (regra em `core/nomesDeDownload.py`)."""
+    ext = os.path.splitext(filename)[1].lower() or '.webp'
+    return f'vouchers/flight_confirmations/{uuid.uuid4().hex}{ext}'
 
 # Template PADRÃO do voucher (usado quando a lista não tem blocos próprios e como
 # semente do template global em Configurações). Blocos flexíveis: o usuário
@@ -81,7 +92,7 @@ class VoucherFlightConfirmation(models.Model):
                                    verbose_name='De quem é')
     # Padrão no BANCO também: o container antigo do deploy insere sem esta coluna.
     kind       = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES, default=VOO, db_default=VOO, db_index=True)
-    image      = models.FileField('Anexo', upload_to='vouchers/flight_confirmations/', storage=public_media_storage)
+    image      = models.FileField('Anexo', upload_to=flight_confirmation_path, storage=public_media_storage)
     title      = models.CharField('Título', max_length=200, blank=True, default='')
     order      = models.PositiveIntegerField('Ordem', default=0, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -132,8 +132,7 @@ class CampoPersonalizadoDoDocumentoTest(TestCase):
 
     def test_corrigir_na_conferencia_nao_apaga_os_outros_campos(self):
         doc = PassengerDocument.objects.create(
-            passenger=self.pax, doc_type='passport', file=_jpeg(), original_name='p.jpg',
-            extra_fields={'nome_do_passageiro': 'MARIA', 'nome_da_mae': 'ANA'})
+            passenger=self.pax, doc_type='passport', file=_jpeg(),             extra_fields={'nome_do_passageiro': 'MARIA', 'nome_da_mae': 'ANA'})
         r = self.client.patch(f'/api/passengers/documents/{doc.id}/',
                               {'nome_do_passageiro': 'MARIA SOUZA'}, format='json')
         self.assertEqual(r.status_code, 200, r.data)

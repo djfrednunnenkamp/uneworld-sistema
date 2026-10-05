@@ -61,8 +61,7 @@ class PortaDoGuiaTest(TestCase):
         self.pasta = DriveNode.objects.create(owner=self.dono, kind='folder',
                                               name='Combo pré-viagem — Itália em Outubro')
         self.arquivo = DriveNode.objects.create(owner=self.dono, parent=self.pasta, kind='file',
-                                                name='passaportes.pdf', original_name='passaportes.pdf',
-                                                mime_type='application/pdf', file_size=5)
+                                                name='passaportes.pdf',                                                 mime_type='application/pdf', file_size=5)
         self.arquivo.file.save('passaportes.pdf', ContentFile(b'%PDF-1.4 teste'), save=True)
         self.link = DrivePublicLink.objects.create(node=self.pasta, created_by=self.dono,
                                                    lista_do_guia=self.lista)
@@ -146,8 +145,7 @@ class PortaDoGuiaTest(TestCase):
     def test_a_prova_de_um_link_nao_abre_o_link_vizinho(self):
         outra_pasta = DriveNode.objects.create(owner=self.dono, kind='folder', name='Outro combo')
         vizinho = DriveNode.objects.create(owner=self.dono, parent=outra_pasta, kind='file',
-                                           name='b.pdf', original_name='b.pdf',
-                                           mime_type='application/pdf', file_size=3)
+                                           name='b.pdf',                                            mime_type='application/pdf', file_size=3)
         vizinho.file.save('b.pdf', ContentFile(b'%PDF'), save=True)
         outro = DrivePublicLink.objects.create(node=outra_pasta, created_by=self.dono,
                                                lista_do_guia=self.lista)
@@ -265,8 +263,7 @@ class PortaDoGuiaTest(TestCase):
     def test_link_comum_do_drive_continua_sem_porta(self):
         """A porta é do material do guia. Uma foto mandada por WhatsApp não
         passa a pedir CPF de ninguém."""
-        solto = DriveNode.objects.create(owner=self.dono, kind='file', name='foto.pdf',
-                                         original_name='foto.pdf', mime_type='application/pdf',
+        solto = DriveNode.objects.create(owner=self.dono, kind='file', name='foto.pdf', mime_type='application/pdf',
                                          file_size=4)
         solto.file.save('foto.pdf', ContentFile(b'%PDF'), save=True)
         link = DrivePublicLink.objects.create(node=solto, created_by=self.dono)

@@ -38,15 +38,19 @@ class DriveNodeSerializer(serializers.ModelSerializer):
     public_url    = serializers.SerializerMethodField()
     can_edit      = serializers.SerializerMethodField()
     public_expires_at = serializers.SerializerMethodField()
+    # Como o arquivo se chama ao ser baixado: o título que a pessoa vê, com a
+    # extensão garantida (`core/nomesDeDownload.py`). Era `original_name` — o
+    # nome do dia do envio, que renomear deixava velho.
+    download_name = serializers.SerializerMethodField()
 
     class Meta:
         model  = DriveNode
-        fields = ['id', 'kind', 'name', 'parent', 'original_name', 'file_size',
+        fields = ['id', 'kind', 'name', 'parent', 'download_name', 'file_size',
                   'mime_type', 'is_image', 'ext', 'editable', 'doc_kind',
                   'download_url', 'preview_url', 'thumb_url',
                   'shared_with', 'shared_with_data', 'share_levels', 'owner', 'owner_name',
                   'is_owner', 'public_url', 'public_expires_at', 'scope', 'can_edit', 'created_at', 'updated_at', 'deleted_at']
-        read_only_fields = ['owner', 'scope', 'original_name', 'file_size', 'mime_type',
+        read_only_fields = ['owner', 'scope', 'file_size', 'mime_type',
                             'created_at', 'updated_at', 'deleted_at', 'share_levels']
         extra_kwargs = {'file': {'write_only': True}, 'shared_with': {'required': False}}
 
@@ -81,6 +85,12 @@ class DriveNodeSerializer(serializers.ModelSerializer):
         req = self.context.get('request')
         return _url_publica(req, link) if req else f'/p/{link.token}'
 
+    def get_download_name(self, obj):
+        if obj.kind != 'file':
+            return None
+        from core.nomesDeDownload import nome_de_arquivo_do_drive
+        return nome_de_arquivo_do_drive(obj)
+
     def get_download_url(self, obj):
         return f'/api/drive/{obj.id}/download/' if obj.kind == 'file' else None
 
@@ -97,7 +107,8 @@ class DriveNodeSerializer(serializers.ModelSerializer):
 
     def get_ext(self, obj):
         import os
-        return (os.path.splitext(obj.original_name or obj.name or '')[1] or '').lower().lstrip('.')
+        nome_no_disco = getattr(obj.file, 'name', '') or ''
+        return (os.path.splitext(obj.name or nome_no_disco or '')[1] or '').lower().lstrip('.')
 
     def get_editable(self, obj):
         """True se dá para abrir no editor OnlyOffice (Word/Excel/PPT/PDF/txt…)."""

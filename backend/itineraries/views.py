@@ -820,10 +820,14 @@ class ItineraryDocumentViewSet(viewsets.ModelViewSet):
         if not doc.file:
             return Response({'detail': 'Este item é um link, não um arquivo.'}, status=status.HTTP_400_BAD_REQUEST)
         from audit.files import meta_from_fieldfile
-        _m = meta_from_fieldfile(doc.file, original_name=getattr(doc, 'name', None) or None)
+        from core.nomesDeDownload import nome_de_documento_do_roteiro
+        # DE QUAL ROTEIRO É o documento entra no nome: três "Contrato.docx" de
+        # três roteiros na mesma pasta de Downloads não se distinguiam.
+        nome = nome_de_documento_do_roteiro(doc)
+        _m = meta_from_fieldfile(doc.file, original_name=nome)
         _audit(request, 'download', doc, model_name='ItineraryDocument', model_label='Documento do roteiro',
                changes=({'_file': _m} if _m else None))
-        return FileResponse(doc.file.open('rb'), as_attachment=True, filename=doc.name or doc.file.name.split('/')[-1])
+        return FileResponse(doc.file.open('rb'), as_attachment=True, filename=nome)
 
     @action(detail=True, methods=['get'], url_path='config')
     def config(self, request, pk=None):
@@ -1805,6 +1809,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         def safe(s):
             return (re.sub(r'[\\/:*?"<>|]+', '-', (s or '').strip()).strip('. ')[:60]).strip()
 
+        from .gallery_naming import download_basename
+
         buf = io.BytesIO()
         usados, incluidas = set(), 0
         with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as zf:
@@ -1814,12 +1820,13 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 im = imagens.get(iid)
                 if im is None or not im.image:
                     continue
-                base = safe(im.caption) or safe(im.city.name if im.city_id else '') or 'foto'
+                # A POSIÇÃO NA FRENTE (o ZIP é lido na ordem do roteiro) e o
+                # resto do nome descritivo, igual ao download de uma foto só.
                 ext = (im.image.name.rsplit('.', 1)[-1] if '.' in im.image.name else 'jpg').lower()[:5]
-                nome = f'{pos:02d}-{base}.{ext}'
+                nome = f'{pos:02d} - {download_basename(im)}.{ext}'
                 n = 2
                 while nome in usados:
-                    nome = f'{pos:02d}-{base}-{n}.{ext}'
+                    nome = f'{pos:02d} - {download_basename(im)} ({n}).{ext}'
                     n += 1
                 usados.add(nome)
                 try:
@@ -2101,9 +2108,8 @@ class ItineraryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         # Vídeo: a cópia precisa da própria versão normalizada + thumbnail — reprocessa
         # (idempotente). Herda os metadados do original enquanto processa.
         if new.is_video:
-            new.orig_name = src.orig_name or _os.path.basename(src.image.name or '')
             new.orig_size = src.orig_size
-            new.save(update_fields=['orig_name', 'orig_size'])
+            new.save(update_fields=['orig_size'])
             from .video_processing import schedule_processing
             new.status = 'pending'
             new.save(update_fields=['status'])
@@ -2716,17 +2722,19 @@ def _apply_dominant_color(img, source=None):
 def _start_video_processing(img, upload, request=None):
     """Registra os metadados do arquivo original e coloca o vídeo para NORMALIZAR
     (thread/worker). O card aparece como 'processando' até virar pronto/erro."""
-    import os as _os
-    img.orig_name = (getattr(upload, 'name', '') or '')[:255]
     img.orig_size = getattr(upload, 'size', None)
     img.detected_mime = (getattr(upload, 'content_type', '') or '')[:100]
     img.status = 'pending'
-    img.save(update_fields=['orig_name', 'orig_size', 'detected_mime', 'status'])
+    img.save(update_fields=['orig_size', 'detected_mime', 'status'])
     try:
         from audit.tracking import log_event
+        from .gallery_naming import download_basename
+        # O log diz o nome DESCRITIVO (o mesmo que o download vai dar), não o
+        # nome que veio do celular de quem enviou.
+        nome = download_basename(img)
         log_event('upload', model_name='ItineraryImage', model_label='Galeria de mídia',
-                  object_id=str(img.pk), object_repr=(img.orig_name or f'vídeo #{img.pk}'),
-                  changes={'Upload de vídeo': f'{img.orig_name} ({img.orig_size or "?"} bytes) — na fila'},
+                  object_id=str(img.pk), object_repr=nome,
+                  changes={'Upload de vídeo': f'{nome} ({img.orig_size or "?"} bytes) — na fila'},
                   user=getattr(request, 'user', None))
     except Exception:
         pass
@@ -3136,8 +3144,9 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
         import os as _os
         import zipfile
         from django.db.models import Q
-        from django.utils.text import slugify
         from django.http import HttpResponse
+
+        from .gallery_naming import download_basename, content_disposition
 
         p = request.query_params
         qs = (ItineraryImage.objects
@@ -3179,15 +3188,14 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
                 src = img.playable_file()
                 ext = _os.path.splitext(src.name or name)[1].lower() or ('.mp4' if is_vid else '')
                 folder = 'laminas' if img.kind == 'blocking' else ('videos' if is_vid else 'imagens')
-                label = (img.caption
-                         or (img.city.name if img.city_id else '')
-                         or (img.itinerary.name if img.itinerary_id else '')
-                         or 'arquivo')
-                base = f'{img.id}-{slugify(label)[:60] or "arquivo"}'
+                # O ARQUIVO DENTRO DO ZIP TEM O MESMO NOME QUE TERIA SOZINHO
+                # (`gallery_naming`): era `461-torre-eiffel.jpg` — id na frente,
+                # tudo minúsculo, sem dizer de que roteiro é.
+                base = download_basename(img)
                 fname = f'{folder}/{base}{ext}'
                 i = 2
                 while fname in used:
-                    fname = f'{folder}/{base}-{i}{ext}'
+                    fname = f'{folder}/{base} ({i}){ext}'
                     i += 1
                 used.add(fname)
                 try:
@@ -3214,7 +3222,11 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             pass
 
         resp = HttpResponse(buf.getvalue(), content_type='application/zip')
-        resp['Content-Disposition'] = 'attachment; filename="galeria.zip"'
+        # Até 05/10/2026 todo ZIP da galeria descia como "galeria.zip": baixar
+        # três seleções deixava galeria.zip, galeria(1).zip e galeria(2).zip na
+        # pasta de Downloads, sem dizer qual era qual.
+        resp['Content-Disposition'] = content_disposition(
+            f'Galeria - {n_files} arquivo' + ('s' if n_files != 1 else '') + '.zip')
         return resp
 
     @action(detail=True, methods=['get'], url_path='status')
@@ -3287,11 +3299,11 @@ class GalleryImageViewSet(viewsets.ModelViewSet):
             from audit.tracking import log_event
             from audit.files import meta_from_fieldfile
             _ch = {'Download': fname}
-            _m = meta_from_fieldfile(img.image, original_name=(img.orig_name or fname))
+            _m = meta_from_fieldfile(img.image, original_name=fname)
             if _m:
                 _ch['_file'] = _m
             log_event('download', model_name='ItineraryImage', model_label='Galeria de mídia',
-                      object_id=str(img.pk), object_repr=(img.orig_name or fname),
+                      object_id=str(img.pk), object_repr=fname,
                       changes=_ch, user=getattr(request, 'user', None))
         except Exception:
             pass
