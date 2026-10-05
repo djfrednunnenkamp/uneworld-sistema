@@ -430,10 +430,19 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         ate = parse_date((request.query_params.get('ate') or '').strip())
         if not de or not ate or ate < de:
             return Response({'error': 'Informe o período (de/ate) em AAAA-MM-DD.'}, status=400)
-        # A varredura é dia a dia por viagem: um pedido de dez anos seria um
-        # trabalho enorme para uma resposta que ninguém leria inteira.
-        if (ate - de).days > 400:
-            return Response({'error': 'O período não pode passar de um ano.'}, status=400)
+        # O TETO É DE DEZ ANOS — e era de um (Fred, 05/10/2026: *"botei esse
+        # time frame bem grande e não funciona"*, com 2026→2029 batendo em 400).
+        #
+        # O limite antigo protegia contra um custo que não existe: a varredura
+        # dia a dia é dos dias DA VIAGEM (duas semanas, em geral), não do
+        # período pedido — `aniversario_na_viagem` roda uma vez por inscrição.
+        # Pedir três anos não faz a conta ser mais funda, faz entrar mais
+        # viagem; e quantas viagens entram é a consulta logo abaixo que decide,
+        # presa ao que existe no banco. O que sobra para o teto é barrar o
+        # absurdo (do ano 1 ao 9999), e para isso dez anos basta — nenhuma
+        # operação de turismo vende além disso.
+        if (ate - de).days > 3700:
+            return Response({'error': 'O período não pode passar de dez anos.'}, status=400)
 
         # Só as viagens que ENCOSTAM no período — o resto não tem como ter um
         # aniversário dentro dele.

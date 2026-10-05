@@ -135,10 +135,19 @@ class APortaTest(APITestCase):
         self.assertEqual(self.client.get(URL).status_code, 400)
         self.assertEqual(self.client.get(URL, {'de': '2027-04-01', 'ate': 'xx'}).status_code, 400)
 
-    def test_periodo_grande_demais_e_recusado(self):
-        """A conta varre dia a dia cada viagem: um pedido de dez anos viraria
-        uma varredura inútil que ninguém olharia."""
-        self.assertEqual(self.client.get(URL, {'de': '2020-01-01', 'ate': '2030-01-01'}).status_code, 400)
+    def test_periodo_de_varios_anos_funciona(self):
+        """Era recusado acima de um ano, e o Fred pede justamente o contrário:
+        a viagem de 2029 já está vendida hoje. O custo não é do período (a
+        varredura é dos dias DA VIAGEM), então três anos entram."""
+        d = self.buscar(de='2026-10-05', ate='2029-10-16')
+        # Os dois da viagem de 2027, na ordem em que acontecem (25/03, 04/04).
+        self.assertEqual([x['passageiro_id'] for x in d['linhas']], [self.bia.id, self.ana.id])
+
+    def test_periodo_absurdo_e_recusado(self):
+        """O teto que sobra barra o pedido que não é pergunta de ninguém."""
+        r = self.client.get(URL, {'de': '2000-01-01', 'ate': '2030-01-01'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('dez anos', r.json()['error'])
 
 
 class AgenciaSoVeOQueEDelaTest(APITestCase):
