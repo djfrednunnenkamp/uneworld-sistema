@@ -7,11 +7,14 @@ resposta é contrato: array simples, na ordem, sem os excluídos.
 """
 import io
 import json
+import os
 import tempfile
 from unittest import mock
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from PIL import Image
 from rest_framework.test import APIClient
@@ -19,6 +22,7 @@ from rest_framework.test import APIClient
 from audit.models import AuditLog
 from users_api.permissions import get_user_permissions
 
+from .management.commands import semear_fotos_de_capa
 from .models import SiteHeroPhoto, SitePartner, SitePressItem
 from .serializers import SiteHeroPhotoSerializer, SitePartnerSerializer
 
@@ -78,7 +82,10 @@ class SeedDasListasTest(TestCase):
         self.assertTrue(primeiro.link.startswith('https://www.travel3.com.br/'))
         self.assertTrue(primeiro.logo_url.endswith('logo-travel3-2020.png'))
 
-    def test_fotos_de_capa_nao_sao_semeadas(self):
+    def test_migracao_nao_semeia_fotos_de_capa(self):
+        """As fotos de capa gravam ARQUIVO no storage, e migração roda na
+        criação de todo banco de teste: quem as semeia é o comando
+        `semear_fotos_de_capa` (ver `SeedDasFotosDeCapaTest`), não a migração."""
         self.assertEqual(SiteHeroPhoto.objects.count(), 0)
 
     def test_rodar_a_carga_de_novo_nao_duplica_nem_ressuscita(self):
@@ -89,6 +96,160 @@ class SeedDasListasTest(TestCase):
         semear(apps, None)
         self.assertEqual(SitePartner.objects.count(), 10)
         self.assertEqual(SitePressItem.objects.count(), 5)
+
+
+class SeedDasFotosDeCapaTest(TestCase):
+    """`semear_fotos_de_capa` deixa a lista com as 13 fotos que o site já
+    mostrava (o catálogo embutido do `uneworld-lp`), e só na primeira vez."""
+
+    TITULOS = ['Santorini', 'Machu Picchu', 'Roma', 'Sydney', 'Tailândia', 'Egito', 'Istambul',
+               'Japão', 'Paris', 'Safári na África', 'Patagônia', 'Índia', 'Porto de Sydney']
+
+    def setUp(self):
+        # Pasta própria por teste: dá para contar os arquivos que ficaram.
+        self.media = tempfile.mkdtemp()
+        ajuste = override_settings(MEDIA_ROOT=self.media)
+        ajuste.enable()
+        self.addCleanup(ajuste.disable)
+
+    def _semear(self):
+        saida = io.StringIO()
+        call_command('semear_fotos_de_capa', stdout=saida, stderr=saida)
+        return saida.getvalue()
+
+    def _arquivos_no_storage(self):
+        pasta = os.path.join(self.media, 'sitecontent', 'hero')
+        return sorted(os.listdir(pasta)) if os.path.isdir(pasta) else []
+
+    def test_treze_fotos_na_ordem_do_site(self):
+        self.assertIn('13 fotos semeadas', self._semear())
+        fotos = list(SiteHeroPhoto.objects.all())
+        self.assertEqual([f.title for f in fotos], self.TITULOS)
+        self.assertEqual([f.order for f in fotos], list(range(13)))
+        for f in fotos:
+            self.assertTrue(f.is_active, f.title)
+            self.assertFalse(f.is_deleted, f.title)
+            self.assertEqual(f.pages, [], f.title)       # vazio = todas as páginas
+
+    def test_ponto_focal_vem_do_enquadramento_do_site(self):
+        self._semear()
+        foco = {f.title: (f.focus_x, f.focus_y) for f in SiteHeroPhoto.objects.all()}
+        # X = o do celular; Y = o da faixa de banner (lib/hero-fotos.ts).
+        self.assertEqual(foco['Santorini'], (70, 55))
+        self.assertEqual(foco['Machu Picchu'], (55, 62))
+        self.assertEqual(foco['Japão'], (55, 42))
+        self.assertEqual(foco['Tailândia'], (50, 50))
+        self.assertEqual(foco['Porto de Sydney'], (60, 50))
+
+    def test_arquivos_gravados_no_storage_e_legiveis(self):
+        self._semear()
+        nomes = []
+        for foto in SiteHeroPhoto.objects.all():
+            nome = foto.image.name
+            nomes.append(nome)
+            # Mesmo padrão do upload normal: pasta do campo + uuid, sem o nome original.
+            self.assertRegex(nome, r'^sitecontent/hero/[0-9a-f]{32}\.webp$')
+            self.assertTrue(foto.image.storage.exists(nome), foto.title)
+            with foto.image.open('rb') as f:
+                gravado = f.read()
+            imagem = Image.open(io.BytesIO(gravado))
+            self.assertEqual(imagem.format, 'WEBP', foto.title)
+            self.assertGreaterEqual(imagem.size[0], 1600, foto.title)   # panorâmica, não miniatura
+            imagem.load()                                               # decodifica até o fim
+        self.assertEqual(len(set(nomes)), 13)
+        self.assertEqual(len(self._arquivos_no_storage()), 13)
+
+    def test_arquivos_entram_sem_recompressao(self):
+        """As fotos já estão otimizadas para o site: byte a byte as mesmas."""
+        self._semear()
+        for foto, (arquivo, *_resto) in zip(SiteHeroPhoto.objects.all(), semear_fotos_de_capa.FOTOS):
+            with foto.image.open('rb') as f, open(semear_fotos_de_capa.PASTA / arquivo, 'rb') as original:
+                self.assertEqual(f.read(), original.read(), arquivo)
+
+    def test_api_entrega_as_treze_com_url(self):
+        self._semear()
+        leitor = _cliente(_usuario('leitor_capas', home_content_view=True))
+        dados = leitor.get('/api/sitecontent/hero-photos/').data
+        self.assertEqual([f['title'] for f in dados], self.TITULOS)
+        for f in dados:
+            self.assertRegex(f['image_url'], r'sitecontent/hero/[0-9a-f]{32}\.webp$')
+
+    def test_rodar_de_novo_nao_duplica(self):
+        self._semear()
+        ids = list(SiteHeroPhoto.objects.values_list('id', flat=True))
+        self.assertIn('nada a semear', self._semear())
+        self.assertEqual(list(SiteHeroPhoto.objects.values_list('id', flat=True)), ids)
+        self.assertEqual(len(self._arquivos_no_storage()), 13)      # nem arquivo novo
+
+    def test_nao_ressuscita_o_que_foi_excluido(self):
+        """Lixeira conta: se o Fred apagou todas, a carga não as traz de volta."""
+        self._semear()
+        SiteHeroPhoto.objects.update(is_deleted=True)
+        self.assertIn('nada a semear', self._semear())
+        self.assertEqual(SiteHeroPhoto.objects.count(), 13)
+        self.assertEqual(SiteHeroPhoto.objects.filter(is_deleted=False).count(), 0)
+
+    def test_ignorar_lixeira_semeia_por_cima_de_foto_apagada(self):
+        """O caso de 04/10: uma foto de teste cadastrada e apagada antes de a
+        carga existir. Sem a opção a carga se recusa; com ela, entram as 13 e a
+        foto apagada continua na lixeira."""
+        SiteHeroPhoto.objects.create(title='Teste', image='sitecontent/hero/teste.webp', is_deleted=True)
+        self.assertIn('nada a semear', self._semear())
+        saida = io.StringIO()
+        call_command('semear_fotos_de_capa', ignorar_lixeira=True, stdout=saida, stderr=saida)
+        self.assertEqual(SiteHeroPhoto.objects.filter(is_deleted=False).count(), 13)
+        self.assertEqual(SiteHeroPhoto.objects.filter(is_deleted=True).count(), 1)
+
+    def test_ignorar_lixeira_nao_passa_por_cima_de_foto_no_ar(self):
+        SiteHeroPhoto.objects.create(title='Do Fred', image='sitecontent/hero/dele.webp')
+        saida = io.StringIO()
+        call_command('semear_fotos_de_capa', ignorar_lixeira=True, stdout=saida, stderr=saida)
+        self.assertIn('nada a semear', saida.getvalue())
+        self.assertEqual(SiteHeroPhoto.objects.count(), 1)
+
+    def test_nao_mexe_em_lista_que_ja_tem_foto(self):
+        SiteHeroPhoto.objects.create(title='Do Fred', image='sitecontent/hero/dele.webp')
+        self.assertIn('nada a semear', self._semear())
+        self.assertEqual(list(SiteHeroPhoto.objects.values_list('title', flat=True)), ['Do Fred'])
+        self.assertEqual(self._arquivos_no_storage(), [])
+
+    def test_storage_que_falha_no_meio_nao_deixa_metade(self):
+        """S3 fora do ar na 6ª foto: nenhuma linha, nenhum arquivo sobrando, e o
+        comando sai com erro (o entrypoint o tolera e tenta na próxima subida)."""
+        storage = SiteHeroPhoto._meta.get_field('image').storage
+        salvar = storage.save
+        chamadas = []
+
+        def falha_na_sexta(nome, conteudo, *a, **kw):
+            chamadas.append(nome)
+            if len(chamadas) == 6:
+                raise OSError('S3 indisponível')
+            return salvar(nome, conteudo, *a, **kw)
+
+        with mock.patch.object(storage, 'save', side_effect=falha_na_sexta):
+            with self.assertRaises(CommandError) as erro:
+                self._semear()
+        self.assertIn('nada foi gravado', str(erro.exception))
+        self.assertEqual(len(chamadas), 6)
+        self.assertEqual(SiteHeroPhoto.objects.count(), 0)
+        self.assertEqual(self._arquivos_no_storage(), [])
+        # A subida seguinte, com o storage de volta, semeia tudo.
+        self._semear()
+        self.assertEqual(SiteHeroPhoto.objects.count(), 13)
+        self.assertEqual(len(self._arquivos_no_storage()), 13)
+
+    def test_banco_que_falha_apaga_os_arquivos_enviados(self):
+        with mock.patch.object(SiteHeroPhoto.objects, 'bulk_create', side_effect=RuntimeError('banco caiu')):
+            with self.assertRaises(CommandError):
+                self._semear()
+        self.assertEqual(SiteHeroPhoto.objects.count(), 0)
+        self.assertEqual(self._arquivos_no_storage(), [])
+
+    def test_os_treze_arquivos_estao_no_repositorio(self):
+        """A carga depende de os `.webp` irem junto na imagem Docker."""
+        self.assertEqual(len(semear_fotos_de_capa.FOTOS), 13)
+        for arquivo, *_resto in semear_fotos_de_capa.FOTOS:
+            self.assertTrue((semear_fotos_de_capa.PASTA / arquivo).is_file(), arquivo)
 
 
 class PermissoesDasListasTest(_Base):
@@ -281,8 +442,25 @@ class FotosDeCapaTest(_Base):
         dados.setdefault('image', _upload('capa.png'))
         return self.editor.post(self.URL, dados, format='multipart')
 
-    def test_lista_comeca_vazia(self):
+    def test_sem_a_carga_inicial_a_lista_e_vazia(self):
+        # No servidor a lista nasce com as 13 do site (`semear_fotos_de_capa`,
+        # no entrypoint); o banco de teste não passa pelo entrypoint.
         self.assertEqual(self.leitor.get(self.URL).data, [])
+
+    def test_com_a_carga_inicial_a_lista_ja_abre_preenchida(self):
+        call_command('semear_fotos_de_capa', stdout=io.StringIO())
+        r = self.leitor.get(self.URL)
+        self.assertEqual(len(r.data), 13)
+        self.assertEqual([f['order'] for f in r.data], list(range(13)))
+        self.assertEqual(r.data[0]['title'], 'Santorini')
+        self.assertIn('sitecontent/hero/', r.data[0]['image_url'])
+        self.assertTrue(all(f['is_active'] and f['pages'] == [] for f in r.data))
+        # E são fotos como as outras: editar, excluir e cadastrar mais uma.
+        url = f"{self.URL}{r.data[0]['id']}/"
+        self.assertEqual(self.editor.patch(url, {'focus_x': 40}, format='json').data['focus_x'], 40)
+        self.assertEqual(self.editor.delete(url).status_code, 204)
+        self.assertEqual(self._criar().data['order'], 13)
+        self.assertEqual(len(self.leitor.get(self.URL).data), 13)
 
     def test_foto_e_obrigatoria_na_criacao(self):
         r = self.editor.post(self.URL, {'title': 'Santorini'}, format='multipart')

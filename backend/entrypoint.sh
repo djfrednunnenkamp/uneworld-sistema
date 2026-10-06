@@ -46,5 +46,15 @@ if [ "${PREPARAR_CATALOGO:-1}" = "1" ]; then
   (python manage.py preparar_catalogo_de_lugares || echo "preparo do catálogo falhou — o sistema segue de pé") &
 fi
 
+# AS FOTOS DE CAPA DO SITE NASCEM PREENCHIDAS — as 13 que o site já mostrava.
+#
+# É comando e não migração porque grava ARQUIVO no storage público (S3): o
+# motivo completo está em sitecontent/management/commands/semear_fotos_de_capa.py.
+# Mesmos cuidados do catálogo acima: em segundo plano (S3 lento não atrasa a
+# subida), erro não derruba nada, e ele só age se a lista NUNCA teve foto —
+# nas subidas seguintes é uma consulta ao banco e mais nada. Se falhar, não
+# deixa lista pela metade e tenta de novo na próxima subida.
+(python manage.py semear_fotos_de_capa || echo "carga das fotos de capa falhou — o sistema segue de pé") &
+
 echo "Iniciando Daphne (ASGI) na porta 8000..."
 RUN_SCHEDULER=1 exec daphne -b 0.0.0.0 -p 8000 core.asgi:application
