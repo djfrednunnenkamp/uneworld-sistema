@@ -1,12 +1,15 @@
 from rest_framework.routers import DefaultRouter
 from django.urls import path
 from .views import (PassengerViewSet, PassengerDocumentViewSet, DocumentRequestViewSet,
+                    DocumentInProgressViewSet,
                     doc_request_info, doc_request_verify, doc_request_submit, doc_request_foto, doc_request_descartar,
                     doc_request_lugares)
 
 router = DefaultRouter()
 router.register('documents', PassengerDocumentViewSet, basename='passenger-document')
 router.register('doc-requests', DocumentRequestViewSet, basename='passenger-doc-request')
+# A marca de "este documento está sendo feito" (ver `DocumentInProgress`).
+router.register('em-andamento', DocumentInProgressViewSet, basename='passenger-doc-progress')
 
 # A PORTA PÚBLICA (sem login) vem ANTES do router: `''` casaria `doc/<token>`
 # como se fosse o pk de um passageiro.

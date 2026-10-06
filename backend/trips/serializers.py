@@ -551,6 +551,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     departure_airport_data   = serializers.SerializerMethodField()
     selected_passport_data   = serializers.SerializerMethodField()
     selected_visa_data       = serializers.SerializerMethodField()
+    documentos_em_andamento  = serializers.SerializerMethodField()
     origin_country_data      = serializers.SerializerMethodField()
     origin_state_data        = serializers.SerializerMethodField()
     origin_city_data         = serializers.SerializerMethodField()
@@ -671,6 +672,40 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'auto': auto,
         }
 
+    def get_documentos_em_andamento(self, obj):
+        """O QUE ESTA PESSOA ESTÁ PROVIDENCIANDO — e até quando prometeu.
+
+        É o que permite às colunas do documento e do visto mostrarem três
+        estados em vez de dois: falta, está sendo feito, prometeu e furou. A
+        marca é da PESSOA (ver `passengers.DocumentInProgress`), por isso vale
+        em todas as listas em que ela está, e por isso viaja aqui dentro da
+        inscrição — a tela já tem a linha na mão e não precisa perguntar de
+        novo, de quarenta em quarenta.
+
+        `atrasado` vem decidido pelo servidor: a conta é com a data de hoje, e o
+        relógio do navegador de quem olha a lista não pode decidir a cor de uma
+        coluna que um e-mail também usa.
+        """
+        if obj.passenger_id is None:
+            return []
+        from django.utils import timezone
+        hoje = timezone.localdate()
+        # `em_andamento_abertos` vem do prefetch (trips/views.py). Sem ele, cada
+        # linha da lista faria uma consulta só para perguntar isto.
+        marcas = getattr(obj.passenger, 'em_andamento_abertos', None)
+        if marcas is None:
+            marcas = obj.passenger.documentos_em_andamento.filter(resolved_at__isnull=True)
+        return [{
+            'id': m.id,
+            'doc_type': m.doc_type,
+            'country': m.country,
+            'deadline': str(m.deadline) if m.deadline else None,
+            'notes': m.notes,
+            'atrasado': m.atrasado(hoje),
+            'dias_de_atraso': m.dias_de_atraso(hoje),
+            'created_by_name': (m.created_by.get_full_name() or m.created_by.username) if m.created_by else '',
+        } for m in marcas]
+
     def get_selected_visa_data(self, obj):
         """O VISTO desta pessoa nesta viagem — o mesmo desenho do documento.
 
@@ -740,7 +775,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'passenger_agency_ids', 'passenger_agency_names',
             'responsible_user', 'responsible_user_name',
             'is_block', 'block_agency', 'is_provisional', 'a_compartilhar', 'origin', 'reserva_de_agencia',
-            'requires_visa', 'selected_visa', 'selected_visa_data',
+            'requires_visa', 'selected_visa', 'selected_visa_data', 'documentos_em_andamento',
             'passenger_name', 'passenger_cpf', 'passenger_email', 'passenger_phone',
             'passenger_birth_date', 'passenger_nationality', 'passenger_gender',
             'passenger_passport', 'passenger_passports', 'passenger_rg', 'passenger_status',

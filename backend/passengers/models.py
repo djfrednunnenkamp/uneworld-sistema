@@ -535,3 +535,97 @@ class DocumentUploadStaging(models.Model):
         a falha em vez de engoli-la. Um sinal próprio aqui seria esse trabalho de
         novo, pior."""
         self.delete()
+
+
+class DocumentInProgress(models.Model):
+    """ESTÁ SENDO FEITO — a pessoa disse que vai entregar, e até quando.
+
+    A coluna do documento e a do visto, na lista de passageiros, respondem uma
+    pergunta binária: a pessoa está com o papel certo? Quando a resposta é não,
+    o selo fica vermelho — e ficava vermelho igual nos dois casos que pedem
+    ações opostas:
+
+      · *ninguém falou com ela ainda* — é preciso ligar e cobrar;
+      · *já falamos, ela está no Poli Federal e prometeu para o dia 20* — é
+        preciso ESPERAR, e cobrar no dia 21.
+
+    Quem olhava a lista não tinha como separar os dois, então ou cobrava de
+    novo quem já tinha prometido, ou deixava passar quem prometeu e sumiu. Esta
+    marca é a diferença: alguém registra o que a pessoa disse, e a coluna passa
+    a mostrar três estados em vez de dois — falta (✕ vermelho), está sendo
+    feito (↻ azul) e prometeu e furou (⏰ vermelho).
+
+    DA PESSOA, E NÃO DA VIAGEM (escolha do Fred, 06/10/2026). Refazer o
+    passaporte é um fato dela: quem está em três listas está refazendo UM
+    passaporte, com UM prazo. Marcar nas três seria três vezes o mesmo trabalho
+    e três prazos para desencontrar — e o aviso de atraso sai para os
+    responsáveis de CADA lista em que ela estiver, que é o que se queria.
+
+    MORRE SOZINHA. Chegando um documento daquele tipo (a pessoa mandou pelo
+    link, ou alguém cadastrou), a marca se fecha: ver `_baixa_automatica` no
+    fim deste arquivo. Ela não é apagada — fica com `resolved_at`, para o
+    histórico poder dizer que existiu, de quando até quando.
+    """
+    passenger   = models.ForeignKey(Passenger, on_delete=models.CASCADE,
+                                    related_name='documentos_em_andamento',
+                                    verbose_name='Passageiro')
+    # O MESMO vocabulário de `PassengerDocument.doc_type` (sem `choices` pelo
+    # mesmo motivo: os tipos são configuráveis). É ele que diz em qual coluna a
+    # marca aparece — 'visa' na do visto, o resto na do documento da viagem.
+    doc_type    = models.CharField('Tipo de documento', max_length=50)
+    # O PAÍS, quando ele importa. Um visto é sempre de um país (ver
+    # `trips/documentos.py`), e quem está tirando o dos Estados Unidos não está
+    # resolvendo a viagem que pede o do Japão. Vazio = vale para qualquer país.
+    country     = models.CharField('País do documento', max_length=120, blank=True)
+    deadline    = models.DateField('Prazo prometido')
+    notes       = models.TextField('Observações', blank=True)
+    created_by  = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='+', verbose_name='Marcado por')
+    created_at  = models.DateTimeField('Marcado em', auto_now_add=True)
+    # ── O fim da marca ───────────────────────────────────────────────────────
+    resolved_at = models.DateTimeField('Resolvido em', null=True, blank=True)
+    # Nulo quando a marca caiu SOZINHA (chegou o documento) — é assim que o
+    # histórico distingue "o documento chegou" de "alguém desmarcou na mão".
+    resolved_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name='+', verbose_name='Baixado por')
+    resolved_document = models.ForeignKey(PassengerDocument, null=True, blank=True,
+                                          on_delete=models.SET_NULL, related_name='+',
+                                          verbose_name='Documento que resolveu')
+
+    class Meta:
+        ordering            = ['deadline', 'created_at']
+        verbose_name        = 'Documento em andamento'
+        verbose_name_plural = 'Documentos em andamento'
+        constraints = [
+            # UMA ABERTA POR VEZ. Duas marcas do mesmo documento para a mesma
+            # pessoa seriam dois prazos para o mesmo fato, e a coluna teria de
+            # escolher um. As resolvidas não entram na conta: o histórico pode
+            # ter quantas forem (quem já refez o passaporte duas vezes).
+            models.UniqueConstraint(
+                fields=['passenger', 'doc_type', 'country'],
+                condition=models.Q(resolved_at__isnull=True),
+                name='um_documento_em_andamento_por_vez',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.passenger} — {self.doc_type} até {self.deadline}'
+
+    @property
+    def aberto(self):
+        return self.resolved_at is None
+
+    def dias_de_atraso(self, hoje=None):
+        """Quantos dias passaram do prazo (0 = em dia ou ainda no prazo).
+
+        O dia do prazo NÃO está atrasado: quem prometeu "até dia 20" tem o dia
+        20 inteiro. O atraso começa no 21.
+        """
+        from datetime import date
+        if not self.aberto or not self.deadline:
+            return 0
+        hoje = hoje or date.today()
+        return max(0, (hoje - self.deadline).days)
+
+    def atrasado(self, hoje=None):
+        return self.dias_de_atraso(hoje) > 0

@@ -68,6 +68,20 @@ PREFERENCIAS = [
         'tipos': ('task',),
     },
     {
+        'chave': 'documentos-em-atraso',
+        'nome': 'Documentos fora do prazo',
+        'descricao': 'Passageiros que prometeram entregar um documento e passaram da data combinada.',
+        'grupo': 'Avisos diários',
+        'permissoes': ('lists_view',),
+        'padrao': True, 'sempre': False, 'motivo': '',
+        'controles': ('hora_diaria',),
+        # SEM TIPO PRÓPRIO: este aviso não é um e-mail, é uma SEÇÃO do resumo do
+        # dia ('daily_digest'), montada em `agenda/scheduler.py` já com o que
+        # cada pessoa quis. Quem monta é que decide se a seção entra; não há o
+        # que o filtro do `_send` pudesse pegar aqui sem apagar o e-mail inteiro.
+        'tipos': (),
+    },
+    {
         'chave': 'aniversarios',
         'nome': 'Aniversários de passageiros',
         'descricao': 'Quem faz aniversário hoje, para a equipe cumprimentar.',

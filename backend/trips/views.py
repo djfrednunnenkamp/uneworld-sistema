@@ -773,7 +773,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         pl = self.get_object()
 
         if request.method == 'GET':
-            from passengers.models import PassengerDocument
+            from passengers.models import DocumentInProgress, PassengerDocument
             from config_api.models import ConfigCountry
             from .documentos import COM_FOTO
 
@@ -801,6 +801,15 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 Prefetch('passenger__documents',
                          queryset=PassengerDocument.objects.filter(doc_type__in=COM_FOTO),
                          to_attr='id_docs'),
+                # As marcas de "este documento está sendo feito" (abertas). Sem
+                # isto, cada linha da lista perguntaria ao banco se aquela
+                # pessoa está refazendo alguma coisa — quarenta consultas para
+                # desenhar duas colunas.
+                Prefetch('passenger__documentos_em_andamento',
+                         queryset=(DocumentInProgress.objects
+                                   .filter(resolved_at__isnull=True)
+                                   .select_related('created_by')),
+                         to_attr='em_andamento_abertos'),
             ).all())
 
             # Resolve códigos de país dos passaportes em UMA única consulta

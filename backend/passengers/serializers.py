@@ -2,10 +2,11 @@ import re
 
 from django.db.models import Q
 from rest_framework import serializers
+from rest_framework.validators import UniqueTogetherValidator
 from agencies.models import Agency
 from config_api.models import ConfigSpecialNeed
 from users_api.permissions import has_any_perm
-from .models import Passenger, PassengerDocument, DocumentRequest
+from .models import Passenger, PassengerDocument, DocumentRequest, DocumentInProgress
 from .validators import validate_document_file
 
 
@@ -751,3 +752,81 @@ def extras_do_tipo(doc_type, dados):
     if erros:
         raise serializers.ValidationError(erros)
     return saida
+
+
+class DocumentInProgressSerializer(serializers.ModelSerializer):
+    """A marca de "este documento está sendo feito", como a tela a lê.
+
+    `atrasado` e `dias_de_atraso` vêm CALCULADOS do servidor, e não da data
+    solta: a conta depende de que dia é hoje, e o navegador de quem olha a lista
+    pode estar com o relógio em qualquer fuso (ou errado). O e-mail de atraso e
+    a cor da coluna precisam concordar.
+    """
+    # SEM PAÍS é o caso normal (só o visto costuma precisar de um), mas o DRF o
+    # tornava OBRIGATÓRIO: ele entra na trava de "uma marca aberta por
+    # documento", e campo de trava sem valor-padrão vira campo exigido. O
+    # `default=''` devolve o campo ao que ele é — opcional — sem abrir mão da
+    # trava.
+    country            = serializers.CharField(required=False, allow_blank=True,
+                                               default='', max_length=120)
+    doc_type_display   = serializers.SerializerMethodField()
+    created_by_name    = serializers.SerializerMethodField()
+    resolved_by_name   = serializers.SerializerMethodField()
+    atrasado           = serializers.SerializerMethodField()
+    dias_de_atraso     = serializers.SerializerMethodField()
+
+    class Meta:
+        # A TRAVA ESCRITA EM GENTE. O DRF monta sozinho a validação da trava do
+        # banco ("uma marca aberta por documento"), e a frase dele é
+        # "os campos passenger, doc_type, country devem criar um set único" —
+        # quem lê isso na tela não descobre que a pessoa JÁ ESTÁ marcada, nem
+        # que a marca pode estar em outra lista. A regra é a mesma; só o texto
+        # muda.
+        validators = [
+            # O recorte é a FILA do queryset, e não `condition=`: a condição do
+            # DRF exige que o campo dela venha no corpo do pedido, e
+            # `resolved_at` não vem (é só de leitura) — o que fazia toda criação
+            # morrer com "resolved_at é obrigatório". Filtrar o queryset dá a
+            # mesma regra: a trava só olha as marcas ABERTAS.
+            UniqueTogetherValidator(
+                queryset=DocumentInProgress.objects.filter(resolved_at__isnull=True),
+                fields=('passenger', 'doc_type', 'country'),
+                message='Esta pessoa já está marcada como providenciando este documento — '
+                        'pode ter sido marcada por outra lista. Abra a marca para mudar o prazo.',
+            ),
+        ]
+        model  = DocumentInProgress
+        fields = ['id', 'passenger', 'doc_type', 'doc_type_display', 'country', 'deadline',
+                  'notes', 'created_by', 'created_by_name', 'created_at',
+                  'resolved_at', 'resolved_by', 'resolved_by_name', 'resolved_document',
+                  'atrasado', 'dias_de_atraso']
+        read_only_fields = ['created_by', 'created_at', 'resolved_at', 'resolved_by',
+                            'resolved_document']
+
+    def _hoje(self):
+        from django.utils import timezone
+        return timezone.localdate()
+
+    def get_atrasado(self, obj):        return obj.atrasado(self._hoje())
+    def get_dias_de_atraso(self, obj):  return obj.dias_de_atraso(self._hoje())
+
+    def get_doc_type_display(self, obj):
+        return dict(PassengerDocument.DOC_TYPE_CHOICES).get(obj.doc_type, obj.doc_type)
+
+    def _nome(self, user):
+        return (user.get_full_name() or user.username) if user else ''
+
+    def get_created_by_name(self, obj):   return self._nome(obj.created_by)
+    def get_resolved_by_name(self, obj):  return self._nome(obj.resolved_by)
+
+    def validate_deadline(self, value):
+        """Prazo no passado não é prazo — é um atraso cadastrado já vencido.
+
+        Recusamos só na CRIAÇÃO: uma marca antiga continua válida depois que o
+        prazo passa (é justamente o estado que ela existe para mostrar), e
+        editar a observação dela não pode exigir remarcar a data.
+        """
+        from django.utils import timezone
+        if self.instance is None and value and value < timezone.localdate():
+            raise serializers.ValidationError('O prazo já passou. Combine uma data de hoje em diante.')
+        return value

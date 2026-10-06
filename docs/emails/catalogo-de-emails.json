@@ -41,10 +41,10 @@
   {
     "chave": "resumo-do-dia",
     "nome": "Resumo do dia",
-    "descricao": "Um e-mail só com tudo o que o dia tem: prazos que vencem hoje, prazos de dois dias, pendências e aniversários. Existe para não mandar quatro e-mails.",
+    "descricao": "Um e-mail só com tudo o que o dia tem: prazos que vencem hoje, prazos de dois dias, documentos prometidos e não entregues, pendências e aniversários. Existe para não mandar cinco e-mails.",
     "disparo": "Automático, de hora em hora (agenda/scheduler.py), no horário que a pessoa escolheu em Calendário › Preferências — uma vez por dia.",
     "quem_recebe": "Quem ligou o resumo nas preferências do calendário",
-    "pode_desligar": "Sim, em Minha conta › Notificações (ou pelo administrador, em Usuários › Editar perfil): “Prazos de confirmação”, “Pendências”, “Aniversários de passageiros”",
+    "pode_desligar": "Sim, em Minha conta › Notificações (ou pelo administrador, em Usuários › Editar perfil): “Prazos de confirmação”, “Pendências”, “Aniversários de passageiros”, “Documentos fora do prazo”",
     "permissao": "lists_view, passengers_view_full",
     "assunto": "Resumo do dia — 15/04/2027 — UneWorld Turismo",
     "funcao": "agenda.email_service.send_daily_digest",

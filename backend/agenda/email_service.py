@@ -300,6 +300,45 @@ def _birthday_cards(entries: list) -> str:
     return cards
 
 
+def _documento_cards(entries: list) -> str:
+    """O DOCUMENTO QUE FOI PROMETIDO E NÃO CHEGOU.
+
+    O cartão diz as três coisas que quem lê precisa para agir sem abrir o
+    sistema: de quem é, o que é, e há quanto tempo passou do combinado. O
+    "prometido para" é o que dá a conversa de volta — quem cobra liga dizendo
+    "você tinha dito dia 20", e não "está faltando um documento".
+    """
+    cards = ''
+    for e in entries:
+        dias = e.get('dias', 0)
+        atraso = f'{dias} dia' + ('s' if dias != 1 else '') + ' de atraso'
+        cards += f"""
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:10px;border:1px solid #e2e8f0;border-left:4px solid #dc2626;border-radius:10px;overflow:hidden">
+          <tr>
+            <td style="padding:14px 16px">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="vertical-align:top">
+                    <p style="margin:0;font-size:14px;font-weight:700;color:#0f172a">{_esc(e['passenger_name'])}</p>
+                    <p style="margin:4px 0 0;font-size:12px;color:#64748b">
+                      {_esc(e['documento'])} &nbsp;&middot;&nbsp; Lista: <strong>{_esc(e['list_name'])}</strong>
+                    </p>
+                    <p style="margin:4px 0 0;font-size:12px;color:#64748b">
+                      Prometido para <strong style="color:#0f172a">{_esc(e['prazo'])}</strong>
+                    </p>
+                  </td>
+                  <td style="vertical-align:top;text-align:right;padding-left:12px;white-space:nowrap">
+                    <span style="display:inline-block;padding:4px 12px;border-radius:999px;background:#fee2e2;color:#dc2626;font-size:11px;font-weight:700">{atraso}</span>
+                  </td>
+                </tr>
+              </table>
+              {f'<p style="margin:8px 0 0;font-size:11px;color:#94a3b8">Marcado por {_esc(e["marcado_por"])}</p>' if e.get('marcado_por') else ''}
+            </td>
+          </tr>
+        </table>"""
+    return cards
+
+
 # ── Digest diário consolidado ─────────────────────────────────────────────────
 
 def send_daily_digest(
@@ -309,15 +348,22 @@ def send_daily_digest(
     deadline_2d: list,
     tasks: list,
     birthdays: list,
+    documentos: list = None,
 ) -> bool:
-    """Um único e-mail por destinatário com todas as notificações do dia."""
+    """Um único e-mail por destinatário com todas as notificações do dia.
+
+    `documentos` são os que alguém prometeu entregar e não entregou — cada
+    seção tem o SEU botão nas preferências (ver `agenda/preferencias_de_email.py`),
+    e o e-mail sai com o que a pessoa quis e sem o que ela desligou.
+    """
+    documentos = documentos or []
     if not email:
         return False
 
     date_str = today.strftime('%d/%m/%Y') if hasattr(today, 'strftime') else str(today)
     d2_str   = (today + timedelta(days=2)).strftime('%d/%m/%Y') if hasattr(today, 'strftime') else ''
 
-    total = len(deadline_today) + len(deadline_2d) + len(tasks) + len(birthdays)
+    total = len(deadline_today) + len(deadline_2d) + len(tasks) + len(birthdays) + len(documentos)
     if total == 0:
         return False
 
@@ -338,8 +384,20 @@ def send_daily_digest(
         inner += _deadline_cards(deadline_2d, 'Em 2 dias', '#dbeafe', '#1d4ed8')
         inner += '</div>'
 
-    if tasks:
+    if documentos:
+        # PRIMEIRO DEPOIS DOS PRAZOS, e não no fim: é o único item da lista em
+        # que alguém já prometeu e furou — tem dono, tem data e tem telefone
+        # para ligar. Enterrá-lo embaixo dos aniversários o faria rolar para
+        # fora da tela no celular.
         margin_top = '20px' if (deadline_today or deadline_2d) else '0'
+        inner += f'<div style="margin-top:{margin_top}">'
+        inner += _subsection('📄', 'Documentos fora do prazo', '#dc2626')
+        inner += '<p style="margin:0 0 12px;font-size:13px;color:#64748b">Passageiros que disseram que entregariam o documento e já passaram da data combinada.</p>'
+        inner += _documento_cards(documentos)
+        inner += '</div>'
+
+    if tasks:
+        margin_top = '20px' if (deadline_today or deadline_2d or documentos) else '0'
         inner += f'<div style="margin-top:{margin_top}">'
         inner += _subsection('✅', f'Pendências que vencem hoje ({date_str})', '#059669')
         inner += f'<p style="margin:0 0 12px;font-size:13px;color:#64748b">Tarefas com prazo em <strong style="color:#0f172a">{date_str}</strong> ainda não concluídas.</p>'
@@ -347,7 +405,7 @@ def send_daily_digest(
         inner += '</div>'
 
     if birthdays:
-        margin_top = '20px' if (deadline_today or deadline_2d or tasks) else '0'
+        margin_top = '20px' if (deadline_today or deadline_2d or documentos or tasks) else '0'
         inner += f'<div style="margin-top:{margin_top}">'
         inner += _subsection('🎂', f'Aniversários de hoje ({date_str})', '#7c3aed')
         inner += f'<p style="margin:0 0 12px;font-size:13px;color:#64748b">Passageiros que fazem aniversário hoje, <strong style="color:#0f172a">{date_str}</strong>.</p>'

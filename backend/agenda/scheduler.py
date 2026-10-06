@@ -269,6 +269,84 @@ def _recipients_of_list(pl, fixos):
     return destinos
 
 
+def _collect_documentos_atrasados(today):
+    """Documentos prometidos que passaram da data. Retorna (lista, {email: lista}).
+
+    A marca é da PESSOA (`passengers.DocumentInProgress`), e o aviso é de QUEM
+    responde pela viagem — por isso a mesma marca aparece uma vez para cada
+    lista viva em que ela está. Não é repetição à toa: quem cuida da Itália em
+    maio precisa saber que o passaporte dela não chegou, e quem cuida do Natal
+    em Gramado também, e são pessoas diferentes.
+
+    O QUE FICA DE FORA, de propósito:
+      · lista na lixeira e viagem que já aconteceu — cobrar documento de viagem
+        que acabou é mandar alguém correr atrás do que não serve mais;
+      · inscrição cancelada — a pessoa não vai mais;
+      · quem está DENTRO do prazo: o combinado é o combinado, e um aviso diário
+        desde o primeiro dia ensinaria a ignorar o aviso.
+    """
+    from passengers.models import DocumentInProgress
+    from trips.models import ListEnrollment
+
+    marcas = (DocumentInProgress.objects
+              .filter(resolved_at__isnull=True, deadline__lt=today,
+                      passenger__is_deleted=False)
+              .select_related('passenger', 'created_by'))
+    if not marcas:
+        return [], {}
+
+    por_passageiro = {}
+    for m in marcas:
+        por_passageiro.setdefault(m.passenger_id, []).append(m)
+
+    inscricoes = (ListEnrollment.objects
+                  .filter(passenger_id__in=por_passageiro, passenger_list__is_deleted=False)
+                  .exclude(enrollment_status='cancelado')
+                  .exclude(passenger_list__end_date__lt=today)
+                  .select_related('passenger', 'passenger_list')
+                  .prefetch_related('passenger_list__notification_users',
+                                    'passenger_list__notification_excluded_users'))
+
+    rotulos = _rotulos_de_documento()
+    entries, por_email = [], {}
+    fixos = _fixed_list_recipients()
+    for inscricao in inscricoes:
+        for m in por_passageiro.get(inscricao.passenger_id, []):
+            nome_doc = rotulos.get(m.doc_type, m.doc_type)
+            if m.country:
+                nome_doc = f'{nome_doc} ({m.country})'
+            entry = {
+                'passenger_name': inscricao.passenger.full_name,
+                'list_name':      inscricao.passenger_list.name,
+                'documento':      nome_doc,
+                'prazo':          m.deadline.strftime('%d/%m/%Y') if m.deadline else '—',
+                'dias':           m.dias_de_atraso(today),
+                'marcado_por':    (m.created_by.get_full_name() or m.created_by.username) if m.created_by else '',
+            }
+            entries.append(entry)
+            for email in _recipients_of_list(inscricao.passenger_list, fixos):
+                por_email.setdefault(email, []).append(entry)
+    return entries, por_email
+
+
+def _rotulos_de_documento():
+    """{chave: nome} dos tipos de documento — inclusive os que a casa criou.
+
+    O e-mail não pode dizer "passport": quem lê não é quem programou. Os tipos
+    são configuráveis (Configurações › Tipos de documento), então o catálogo
+    fixo do modelo não basta sozinho.
+    """
+    from passengers.models import PassengerDocument
+    rotulos = dict(PassengerDocument.DOC_TYPE_CHOICES)
+    try:
+        from config_api.models import CustomDocType
+        for t in CustomDocType.objects.all():
+            rotulos.setdefault(t.key, t.label)
+    except Exception:                      # noqa: BLE001 - rótulo bonito não derruba e-mail
+        pass
+    return rotulos
+
+
 def _collect_task_entries(today):
     from trips.models import ListTask
 
@@ -320,10 +398,11 @@ def _send_daily_notifications(today, current_hour):
 
     deadline_today, por_email_today = _collect_deadline_entries(today, days_ahead=0)
     deadline_2d,    por_email_2d    = _collect_deadline_entries(today, days_ahead=2)
+    documentos, por_email_docs      = _collect_documentos_atrasados(today)
     tasks     = _collect_task_entries(today)
     birthdays = _collect_birthday_entries(today)
 
-    if not deadline_today and not deadline_2d and not tasks and not birthdays:
+    if not deadline_today and not deadline_2d and not tasks and not birthdays and not documentos:
         return
 
     padrao = CalendarPreference()
@@ -345,8 +424,10 @@ def _send_daily_notifications(today, current_hour):
         d_2d    = deadline_2d    if quer_prazo else []
         t       = tasks          if pode_receber(user, 'pendencias')   else []
         b       = birthdays      if pode_receber(user, 'aniversarios') else []
+        docs    = documentos     if pode_receber(user, 'documentos-em-atraso') else []
 
-        if (d_today or d_2d or t or b) and send_daily_digest(user.email, today, d_today, d_2d, t, b):
+        if (d_today or d_2d or t or b or docs) and send_daily_digest(
+                user.email, today, d_today, d_2d, t, b, docs):
             _marcar(user, 'last_daily_sent', today)
 
     # Destinatários de LISTA (sem controle de horário por usuário). Cada um
@@ -354,8 +435,11 @@ def _send_daily_notifications(today, current_hour):
     # `filtrar_destinatarios` é chamado à mão aqui porque o resumo do dia é um
     # envelope: ele não tem um tipo só, e o filtro automático do `_send` não
     # saberia que o que vai dentro, neste caminho, é só prazo.
-    for email in (set(por_email_today) | set(por_email_2d)) - user_emails:
+    for email in (set(por_email_today) | set(por_email_2d) | set(por_email_docs)) - user_emails:
         d_today = por_email_today.get(email, [])
         d_2d    = por_email_2d.get(email, [])
-        if (d_today or d_2d) and filtrar_destinatarios([email], 'deadline'):
-            send_daily_digest(email, today, d_today, d_2d, [], [])
+        docs    = por_email_docs.get(email, [])
+        if (d_today or d_2d) and not filtrar_destinatarios([email], 'deadline'):
+            d_today, d_2d = [], []
+        if d_today or d_2d or docs:
+            send_daily_digest(email, today, d_today, d_2d, [], [], docs)

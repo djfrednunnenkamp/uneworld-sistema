@@ -19,9 +19,11 @@ from core.pagination import StandardResultsPagination
 from core.soft_delete import SoftDeleteViewSetMixin
 from core.merge import MergeViewSetMixin
 from users_api.permissions import RequirePermission, has_any_perm
-from .models import Passenger, PassengerDocument, DocumentRequest, DocumentUploadStaging
+from .models import (Passenger, PassengerDocument, DocumentRequest, DocumentUploadStaging,
+                     DocumentInProgress)
 from .serializers import (PassengerSerializer, PassengerListSerializer, PassengerDocumentSerializer,
-                          DocumentRequestSerializer, rotulo_do_tipo, campos_obrigatorios_do_tipo, extras_do_tipo,
+                          DocumentRequestSerializer, DocumentInProgressSerializer,
+                          rotulo_do_tipo, campos_obrigatorios_do_tipo, extras_do_tipo,
                           tem_verso)
 from core.search import AccentInsensitiveSearchFilter
 from core.csv_import import ImportError_
@@ -1775,3 +1777,52 @@ def doc_request_submit(request, token):
                    user=None)
     return _sem_cache(Response({'ok': True, 'faltando': [{'key': t, 'label': rotulo_do_tipo(t)} for t in restam]},
                                status=201))
+
+
+class DocumentInProgressViewSet(viewsets.ModelViewSet):
+    """A marca de "este documento está sendo feito" — criar, mudar o prazo, dar baixa.
+
+    Ela pertence à PESSOA e não à viagem (ver `DocumentInProgress`), por isso
+    mora aqui e não em `trips`: quem está refazendo o passaporte está refazendo
+    um só, e todas as listas em que ela estiver passam a mostrar o mesmo prazo.
+
+    Quem pode marcar é quem pode mexer no cadastro da pessoa (`passengers_edit`)
+    — é um fato do cadastro dela, do mesmo tamanho de um documento.
+    """
+    serializer_class   = DocumentInProgressSerializer
+    permission_classes = [RequirePermission('passengers_edit')]
+    pagination_class   = None
+
+    def get_queryset(self):
+        qs = (DocumentInProgress.objects
+              .select_related('passenger', 'created_by', 'resolved_by')
+              .filter(passenger__is_deleted=False))
+        passageiro = self.request.query_params.get('passenger')
+        if passageiro and str(passageiro).isdigit():
+            qs = qs.filter(passenger_id=int(passageiro))
+        # Por padrão só as ABERTAS: é o que a tela desenha. `?todas=1` traz o
+        # histórico (quem já refez o passaporte duas vezes tem duas linhas).
+        if self.request.query_params.get('todas') not in ('1', 'true'):
+            qs = qs.filter(resolved_at__isnull=True)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+    @action(detail=True, methods=['post'], url_path='baixar')
+    def baixar(self, request, pk=None):
+        """DEU BAIXA NA MÃO — "chegou", ou "era engano".
+
+        O caminho normal é a marca cair sozinha quando o documento entra no
+        cadastro (`passengers/signals.py`). Este é o outro: a pessoa resolveu
+        por fora, ou a marca foi criada errada. Guardamos QUEM baixou — é o que
+        distingue, no histórico, a baixa na mão da automática.
+        """
+        marca = self.get_object()
+        if marca.resolved_at:
+            return Response(self.get_serializer(marca).data)
+        from django.utils import timezone
+        marca.resolved_at = timezone.now()
+        marca.resolved_by = request.user
+        marca.save(update_fields=['resolved_at', 'resolved_by'])
+        return Response(self.get_serializer(marca).data)

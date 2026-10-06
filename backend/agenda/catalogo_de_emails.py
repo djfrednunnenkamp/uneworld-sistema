@@ -110,10 +110,16 @@ def _aniversarios():
     return [{'name': 'Carlos Pereira', 'birth_date': '14/09/1984'}]
 
 
+def _documentos_atrasados():
+    return [{'passenger_name': 'Marina Alves', 'list_name': 'Itália Clássica',
+             'documento': 'Passaporte', 'prazo': '02/04/2027', 'dias': 13,
+             'marcado_por': 'Maria Souza'}]
+
+
 def _ex_resumo_do_dia():
     with _capturar(agenda_email) as caixa:
         agenda_email.send_daily_digest('ana@exemplo.com.br', _amanha(), _prazos(), _prazos(),
-                                       _tarefas(), _aniversarios())
+                                       _tarefas(), _aniversarios(), _documentos_atrasados())
     return caixa
 
 
@@ -240,11 +246,12 @@ EMAILS = [
     },
     {
         'chave': 'resumo-do-dia',
-        'preferencia': ('prazos', 'pendencias', 'aniversarios'),
+        'preferencia': ('prazos', 'pendencias', 'aniversarios', 'documentos-em-atraso'),
         'nome': 'Resumo do dia',
         'funcao': 'agenda.email_service.send_daily_digest',
         'descricao': 'Um e-mail só com tudo o que o dia tem: prazos que vencem hoje, prazos de '
-                     'dois dias, pendências e aniversários. Existe para não mandar quatro e-mails.',
+                     'dois dias, documentos prometidos e não entregues, pendências e aniversários. '
+                     'Existe para não mandar cinco e-mails.',
         'disparo': 'Automático, de hora em hora (agenda/scheduler.py), no horário que a pessoa '
                    'escolheu em Calendário › Preferências — uma vez por dia.',
         'quem_recebe': 'Quem ligou o resumo nas preferências do calendário',
