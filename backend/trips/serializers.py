@@ -390,6 +390,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     # e a lista de passageiros mostra os dois em colunas irmãs.
     insurance_attachments  = serializers.SerializerMethodField()
     voucher_passengers     = serializers.SerializerMethodField()
+    voucher_passenger_ids  = serializers.SerializerMethodField()
 
     def get_voucher_entry_key(self, obj):
         m = self.context.get('voucher_by_passenger') or {}
@@ -410,6 +411,13 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_voucher_passengers(self, obj):
         m = self.context.get('voucher_by_passenger') or {}
         return m.get(obj.passenger_id, {}).get('passengers', []) if obj.passenger_id else []
+
+    def get_voucher_passenger_ids(self, obj):
+        """Os ids, na mesma ordem dos nomes — a lista precisa deles para
+        perguntar DE QUEM é o anexo (no voucher do casal são dois donos
+        possíveis, mais a opção "dos dois")."""
+        m = self.context.get('voucher_by_passenger') or {}
+        return m.get(obj.passenger_id, {}).get('passenger_ids', []) if obj.passenger_id else []
 
     def _p(self, obj): return obj.passenger  # helper
 
@@ -797,7 +805,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'ticket_status', 'connection_ticket_status',
             'selected_passport', 'selected_passport_data',
             'voucher_entry_key', 'flight_confirmation', 'flight_confirmations',
-            'insurance_attachments', 'voucher_passengers',
+            'insurance_attachments', 'voucher_passengers', 'voucher_passenger_ids',
             'passenger_special_needs',
             'order_in_list', 'enrolled_at', 'notes',
         ]

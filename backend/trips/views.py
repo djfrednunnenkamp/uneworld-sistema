@@ -882,6 +882,10 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                             'flight_confirmations': voos,
                             'insurance_attachments': seguros,
                             'passengers': en.get('passengers', []),
+                            # Os ids na MESMA ORDEM dos nomes: é com eles que a
+                            # lista pergunta de quem é o anexo que está sendo
+                            # enviado (a mesma pergunta da tela de vouchers).
+                            'passenger_ids': en.get('passenger_ids', []),
                         }
             except Exception:
                 voucher_by_passenger = {}

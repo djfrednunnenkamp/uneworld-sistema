@@ -195,3 +195,97 @@ class AnexoEDeCadaUmTest(TestCase):
              'image': SimpleUploadedFile('x.pdf', PDF, content_type='application/pdf')},
             format='multipart')
         self.assertEqual(r.status_code, 400, r.content)
+
+
+class ODonoPodeSerOsDoisTest(TestCase):
+    """A APÓLICE DO CASAL É UM DOCUMENTO SÓ.
+
+    Relato do Fred (06/10/2026): *"ele repetiu duas vezes o voucher do seguro no
+    PDF… não precisa ter um arquivo de seguro pra cada pessoa"*.
+
+    O que acontecia: a coluna da lista cobra o seguro de CADA um (regra de
+    24/09/2026, e ela continua certa para o bilhete aéreo), e anexar pela linha
+    de cada pessoa carimbava o arquivo no nome dela. Com a mesma apólice
+    anexada duas vezes — uma por linha —, o voucher saía com a mesma página
+    duas vezes.
+
+    O banco sempre soube dizer "é do voucher inteiro" (anexo sem dono); o que
+    faltava era poder DIZER isso, e poder corrigir depois o que entrou errado.
+    """
+
+    def setUp(self):
+        self.u = User.objects.create_user('op3', 'op3@x.com', 'pw12345678')
+        self.u.is_superuser = self.u.is_staff = True
+        self.u.save()
+        UserPermissions.objects.get_or_create(user=self.u)
+        self.client = APIClient()
+        self.client.force_authenticate(self.u)
+        self.pl = PassengerList.objects.create(name='China · Casal 2')
+        self.ele = Passenger.objects.create(first_name='Ele', last_name='Dois')
+        self.ela = Passenger.objects.create(first_name='Ela', last_name='Dois')
+        from config_api.models import ConfigAccommodation
+        ConfigAccommodation.objects.get_or_create(name='Duplo Casal', defaults={'capacity': 2, 'is_couple': True})
+        for p in (self.ele, self.ela):
+            ListEnrollment.objects.create(passenger_list=self.pl, passenger=p, accommodation='Duplo Casal')
+        self.key = 'room:Duplo Casal'
+
+    def _anexar(self, passenger=None, kind='seguro'):
+        dados = {'entry_key': self.key, 'kind': kind,
+                 'image': SimpleUploadedFile(f'{kind}.pdf', PDF, content_type='application/pdf')}
+        if passenger is not None:
+            dados['passenger'] = passenger.id
+        return self.client.post(f'/api/vouchers/{self.pl.id}/flight_confirmation/', dados, format='multipart')
+
+    def _entrada(self):
+        from vouchers import build
+        voucher = VoucherList.objects.get(passenger_list=self.pl)
+        return next(e for e in build.build_entries(self.pl, voucher=voucher) if e['key'] == self.key)
+
+    def test_a_apolice_dos_dois_entra_uma_vez_e_vale_para_os_dois(self):
+        from vouchers.build import anexos_de
+        self.assertEqual(self._anexar().status_code, 200)
+        entrada = self._entrada()
+        # Uma página no PDF…
+        self.assertEqual(len(entrada['insurance_attachments']), 1)
+        # …e a coluna dos DOIS resolvida: ninguém precisa anexar de novo.
+        self.assertEqual(len(anexos_de(entrada, self.ele.id, 'insurance_attachments')), 1)
+        self.assertEqual(len(anexos_de(entrada, self.ela.id, 'insurance_attachments')), 1)
+
+    def test_o_dono_pode_ser_corrigido_depois(self):
+        """O que entrou no nome de um e era dos dois se arruma sem excluir e
+        subir o arquivo de novo — que nem sempre ainda está à mão."""
+        from vouchers.build import anexos_de
+        self._anexar(self.ele)
+        fc = VoucherFlightConfirmation.objects.get()
+        self.assertEqual(len(anexos_de(self._entrada(), self.ela.id, 'insurance_attachments')), 0)
+
+        r = self.client.patch(f'/api/vouchers/{self.pl.id}/flight_confirmation/',
+                              {'id': fc.id, 'passenger': ''}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        fc.refresh_from_db()
+        self.assertIsNone(fc.passenger_id)
+        self.assertEqual(len(anexos_de(self._entrada(), self.ela.id, 'insurance_attachments')), 1)
+
+    def test_trocar_o_dono_nao_apaga_o_titulo(self):
+        """O PATCH serve a duas coisas; mexer numa não pode zerar a outra."""
+        self._anexar(self.ele)
+        fc = VoucherFlightConfirmation.objects.get()
+        self.client.patch(f'/api/vouchers/{self.pl.id}/flight_confirmation/',
+                          {'id': fc.id, 'title': 'Apólice 2027'}, format='json')
+        self.client.patch(f'/api/vouchers/{self.pl.id}/flight_confirmation/',
+                          {'id': fc.id, 'passenger': self.ela.id}, format='json')
+        fc.refresh_from_db()
+        self.assertEqual(fc.title, 'Apólice 2027')
+        self.assertEqual(fc.passenger_id, self.ela.id)
+
+    def test_a_lista_manda_os_ids_para_a_pergunta_ser_feita(self):
+        """Sem os ids do voucher, a tela da lista não tem como oferecer "dos
+        dois" — era por isso que ela anexava sempre no nome da linha."""
+        from trips.models import ListEnrollment as LE
+        self._anexar()
+        r = self.client.get(f'/api/trips/lists/{self.pl.id}/passageiros/')
+        self.assertEqual(r.status_code, 200, r.content)
+        linha = next(x for x in r.json() if x['passenger'] == self.ele.id)
+        self.assertEqual(sorted(linha['voucher_passenger_ids']), sorted([self.ele.id, self.ela.id]))
+        self.assertEqual(len(linha['insurance_attachments']), 1, 'o anexo dos dois aparece na linha dos dois')
+        self.assertTrue(LE.objects.filter(passenger_list=self.pl).exists())

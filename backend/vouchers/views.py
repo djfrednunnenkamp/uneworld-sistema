@@ -661,7 +661,8 @@ class VoucherViewSet(viewsets.ViewSet):
           POST   (multipart: entry_key + image [+ title, kind]) → ANEXA um arquivo;
           DELETE (?id=<fc_id>)                    → remove UM;
           DELETE (?entry_key=<key>[&kind=])       → remove TODOS daquele tipo;
-          PATCH  ({id, title})                    → renomeia UM (título vazio = sem título)."""
+          PATCH  ({id, title})                    → renomeia UM (título vazio = sem título);
+          PATCH  ({id, passenger})                → troca o DONO ('' = dos dois)."""
         pl = PassengerList.objects.filter(pk=pk, is_deleted=False).first()
         if not pl:
             return Response({'error': 'Lista não encontrada.'}, status=status.HTTP_404_NOT_FOUND)
@@ -673,8 +674,21 @@ class VoucherViewSet(viewsets.ViewSet):
             fc = VoucherFlightConfirmation.objects.filter(voucher=voucher, id=request.data.get('id')).first()
             if not fc:
                 return Response({'error': 'Comprovante não encontrado.'}, status=status.HTTP_404_NOT_FOUND)
-            fc.title = (request.data.get('title') or '').strip()[:200]
-            fc.save(update_fields=['title', 'updated_at'])
+            campos = []
+            if 'title' in request.data:
+                fc.title = (request.data.get('title') or '').strip()[:200]
+                campos.append('title')
+            # DE QUEM É O ANEXO. `passenger` vazio (ou ausente do valor) = DOS
+            # DOIS, que é o caso comum do seguro: a apólice do casal é um
+            # documento só, com os dois nomes dentro. Sem poder dizer isso, quem
+            # anexava pela linha de cada um acabava com o mesmo PDF duas vezes
+            # no voucher (relato do Fred, 06/10/2026).
+            if 'passenger' in request.data:
+                pid = request.data.get('passenger')
+                fc.passenger_id = int(pid) if str(pid or '').strip().isdigit() else None
+                campos.append('passenger')
+            if campos:
+                fc.save(update_fields=[*campos, 'updated_at'])
             return self.retrieve(request, pk=pk)
 
         # DELETE: por id (uma) OU por entry_key (todas do voucher).
