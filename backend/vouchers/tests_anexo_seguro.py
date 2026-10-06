@@ -198,19 +198,19 @@ class AnexoEDeCadaUmTest(TestCase):
 
 
 class ODonoPodeSerOsDoisTest(TestCase):
-    """A APÓLICE DO CASAL É UM DOCUMENTO SÓ.
+    """A APÓLICE É DE CADA UM — mas às vezes sai uma só, para os dois.
 
-    Relato do Fred (06/10/2026): *"ele repetiu duas vezes o voucher do seguro no
-    PDF… não precisa ter um arquivo de seguro pra cada pessoa"*.
+    A regra não mudou e não muda (Fred, 06/10/2026): *"por padrão é uma apólice
+    individual por pessoa"*. Cada um tem a sua, como cada um tem o seu bilhete,
+    e é por isso que a coluna da lista cobra de um sem deixar o outro verde.
 
-    O que acontecia: a coluna da lista cobra o seguro de CADA um (regra de
-    24/09/2026, e ela continua certa para o bilhete aéreo), e anexar pela linha
-    de cada pessoa carimbava o arquivo no nome dela. Com a mesma apólice
-    anexada duas vezes — uma por linha —, o voucher saía com a mesma página
-    duas vezes.
+    A EXCEÇÃO é a apólice que sai num documento só, com os dois nomes dentro.
+    Sem poder dizer isso, quem a anexava pela linha de cada pessoa acabava com
+    o mesmo PDF duas vezes no voucher — e o voucher saía com a página repetida.
 
-    O banco sempre soube dizer "é do voucher inteiro" (anexo sem dono); o que
-    faltava era poder DIZER isso, e poder corrigir depois o que entrou errado.
+    O banco sempre soube representar "é do voucher inteiro" (anexo sem dono);
+    o que faltava era poder DIZER isso, e poder corrigir depois o que entrou
+    com o dono errado.
     """
 
     def setUp(self):
@@ -241,7 +241,7 @@ class ODonoPodeSerOsDoisTest(TestCase):
         voucher = VoucherList.objects.get(passenger_list=self.pl)
         return next(e for e in build.build_entries(self.pl, voucher=voucher) if e['key'] == self.key)
 
-    def test_a_apolice_dos_dois_entra_uma_vez_e_vale_para_os_dois(self):
+    def test_a_apolice_unica_entra_uma_vez_e_vale_para_os_dois(self):
         from vouchers.build import anexos_de
         self.assertEqual(self._anexar().status_code, 200)
         entrada = self._entrada()
