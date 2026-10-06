@@ -112,10 +112,35 @@ def reap_idle_connections():
             logger.info('[FAXINA CONEXÕES] %s conexão(ões) Postgres ociosa(s) há mais de %s min encerrada(s).', n, REAP_IDLE_MINUTES)
 
 
+def _todo_mundo_que_recebe():
+    """Todo usuário ativo com e-mail — e não só quem tinha ligado o resumo.
+
+    A lista mudou de lado: o resumo e o lembrete agora nascem LIGADOS (ver
+    `agenda/preferencias_de_email.py`), então perguntar "quem ligou?" ao banco
+    deixaria de fora justamente quem nunca abriu a tela de preferências, que é
+    quase todo mundo. Quem não quer, desliga — e aí `pode_receber` responde não.
+    """
+    from django.contrib.auth import get_user_model
+    return (get_user_model().objects
+            .filter(is_active=True)
+            .exclude(email='')
+            .exclude(email__isnull=True)
+            .select_related('permissions', 'calendar_preference'))
+
+
+def _marcar(user, campo, dia):
+    """Grava "já cuidei disto hoje" — criando o registro de preferências se a
+    pessoa nunca teve um."""
+    from .models import CalendarPreference
+    pref, _ = CalendarPreference.objects.get_or_create(user=user)
+    setattr(pref, campo, dia)
+    pref.save(update_fields=[campo])
+
+
 def run_once():
-    from django.db.models import Q
     from django.utils import timezone
     from .models import CalendarPreference
+    from .preferencias_de_email import pode_receber
     from .services import send_digest_email, send_reminder_email
 
     # Usa o fuso configurado (TIME_ZONE/USE_TZ). date.today()/datetime.now() usariam o
@@ -125,21 +150,27 @@ def run_once():
     today        = now.date()
     current_hour = now.hour
 
-    prefs = CalendarPreference.objects.select_related('user').filter(
-        Q(digest_enabled=True) | Q(reminder_enabled=True)
-    )
+    # Valores de quem nunca salvou preferência nenhuma: os padrões do próprio
+    # modelo, sem criar registro no banco para todo mundo de hora em hora.
+    padrao = CalendarPreference()
 
-    for pref in prefs:
-        if pref.digest_enabled and pref.last_digest_sent != today and current_hour >= pref.digest_send_hour:
-            is_due = pref.digest_frequency == 'daily' or today.weekday() == 0
-            if is_due and send_digest_email(pref.user):
-                pref.last_digest_sent = today
-                pref.save(update_fields=['last_digest_sent'])
+    for user in _todo_mundo_que_recebe():
+        pref = getattr(user, 'calendar_preference', None) or padrao
+        if current_hour < pref.digest_send_hour:
+            continue
 
-        if pref.reminder_enabled and pref.last_reminder_sent != today and current_hour >= pref.digest_send_hour:
-            if send_reminder_email(pref.user, pref.reminder_days_before):
-                pref.last_reminder_sent = today
-                pref.save(update_fields=['last_reminder_sent'])
+        if pode_receber(user, 'resumo-do-calendario') and pref.last_digest_sent != today:
+            if pref.digest_frequency == 'daily' or today.weekday() == 0:
+                send_digest_email(user)
+                # O dia fica marcado MESMO quando não houve nada para contar.
+                # Sem isso, uma agenda vazia faria o sistema recolher os eventos
+                # desta pessoa de hora em hora até a meia-noite, todo dia, à
+                # procura de um e-mail que já se sabe que não vai sair.
+                _marcar(user, 'last_digest_sent', today)
+
+        if pode_receber(user, 'lembrete-de-prazos') and pref.last_reminder_sent != today:
+            send_reminder_email(user, pref.reminder_days_before)
+            _marcar(user, 'last_reminder_sent', today)
 
     _send_daily_notifications(today, current_hour)
     _purge_drive_trash()
@@ -278,10 +309,13 @@ def _collect_birthday_entries(today):
 
 def _send_daily_notifications(today, current_hour):
     """Envia UM único e-mail por destinatário consolidando prazos, pendências e aniversários.
-    Respeita o horário configurado e não reenvia se já enviou hoje."""
-    from django.db.models import Q
-    from users_api.models import UserPermissions
+    Respeita o horário configurado e não reenvia se já enviou hoje.
+
+    Cada seção tem o SEU botão (`agenda/preferencias_de_email.py`): o e-mail sai
+    com o que a pessoa quer e sem o que ela desligou — e não sai de jeito nenhum
+    quando ela desligou tudo, ou quando não pode ver nada daquilo."""
     from .models import CalendarPreference
+    from .preferencias_de_email import filtrar_destinatarios, pode_receber
     from .email_service import send_daily_digest
 
     deadline_today, por_email_today = _collect_deadline_entries(today, days_ahead=0)
@@ -292,42 +326,36 @@ def _send_daily_notifications(today, current_hour):
     if not deadline_today and not deadline_2d and not tasks and not birthdays:
         return
 
-    eligible_birthday_ids = set(
-        UserPermissions.objects.filter(passengers_view_full=True).values_list('user_id', flat=True)
-    )
-
-    # Apenas usuários cujo horário configurado já chegou E ainda não receberam hoje
-    prefs = CalendarPreference.objects.filter(
-        Q(receive_deadline_emails=True) | Q(receive_task_emails=True) | Q(receive_birthday_emails=True)
-    ).filter(
-        send_hour__lte=current_hour
-    ).exclude(
-        last_daily_sent=today
-    ).select_related('user')
-
+    padrao = CalendarPreference()
     user_emails = set()
-    for pref in prefs:
-        user = pref.user
-        if not user.email or '@' not in user.email:
+    for user in _todo_mundo_que_recebe():
+        if '@' not in (user.email or ''):
+            continue
+        pref = getattr(user, 'calendar_preference', None) or padrao
+        if current_hour < pref.send_hour or pref.last_daily_sent == today:
+            # O endereço entra na lista mesmo assim: quem já recebeu hoje (ou
+            # ainda não chegou na hora dele) não pode levar um SEGUNDO e-mail
+            # pelo caminho dos destinatários de lista, logo abaixo.
+            user_emails.add(user.email)
             continue
         user_emails.add(user.email)
 
-        d_today = deadline_today if pref.receive_deadline_emails else []
-        d_2d    = deadline_2d    if pref.receive_deadline_emails else []
-        t       = tasks          if pref.receive_task_emails     else []
-        b = []
-        if pref.receive_birthday_emails and (user.is_superuser or user.id in eligible_birthday_ids):
-            b = birthdays
+        quer_prazo = pode_receber(user, 'prazos')
+        d_today = deadline_today if quer_prazo else []
+        d_2d    = deadline_2d    if quer_prazo else []
+        t       = tasks          if pode_receber(user, 'pendencias')   else []
+        b       = birthdays      if pode_receber(user, 'aniversarios') else []
 
-        if d_today or d_2d or t or b:
-            if send_daily_digest(user.email, today, d_today, d_2d, t, b):
-                pref.last_daily_sent = today
-                pref.save(update_fields=['last_daily_sent'])
+        if (d_today or d_2d or t or b) and send_daily_digest(user.email, today, d_today, d_2d, t, b):
+            _marcar(user, 'last_daily_sent', today)
 
     # Destinatários de LISTA (sem controle de horário por usuário). Cada um
     # recebe SÓ os avisos das listas em que está — não o digest inteiro.
+    # `filtrar_destinatarios` é chamado à mão aqui porque o resumo do dia é um
+    # envelope: ele não tem um tipo só, e o filtro automático do `_send` não
+    # saberia que o que vai dentro, neste caminho, é só prazo.
     for email in (set(por_email_today) | set(por_email_2d)) - user_emails:
         d_today = por_email_today.get(email, [])
         d_2d    = por_email_2d.get(email, [])
-        if d_today or d_2d:
+        if (d_today or d_2d) and filtrar_destinatarios([email], 'deadline'):
             send_daily_digest(email, today, d_today, d_2d, [], [])

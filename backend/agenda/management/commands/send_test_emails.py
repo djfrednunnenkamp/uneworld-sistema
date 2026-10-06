@@ -88,6 +88,19 @@ class Command(BaseCommand):
              lambda: send_invite(to, 'Maria', 'https://uneworld.com.br/convite?token=exemplo456', 'Frederico Nunnenkamp')),
         ]
 
+        # A PREFERÊNCIA NÃO VALE AQUI. Quem roda este comando quer VER os
+        # templates; se o endereço de teste for o de alguém que desligou algum
+        # deles, metade sairia e a outra metade não — e pareceria template
+        # quebrado. O que a pessoa pede de dedo sempre sai (a mesma ideia do
+        # `a_pedido` em `agenda/preferencias_de_email.py`).
+        from unittest.mock import patch
+        with patch('agenda.preferencias_de_email.filtrar_destinatarios',
+                   side_effect=lambda emails, tipo, **_: list(emails)):
+            self._disparar(templates)
+
+        self.stdout.write('\nPronto.\n')
+
+    def _disparar(self, templates):
         for label, fn in templates:
             try:
                 ok = fn()
@@ -95,5 +108,3 @@ class Command(BaseCommand):
                 self.stdout.write(f'  {status}  {label}')
             except Exception as e:
                 self.stdout.write(self.style.ERROR(f'  ❌  {label}: {e}'))
-
-        self.stdout.write('\nPronto.\n')

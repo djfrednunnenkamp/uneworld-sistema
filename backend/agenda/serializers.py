@@ -1,14 +1,37 @@
 from rest_framework import serializers
 
 from .models import CalendarPreference, EmailLog
+from .preferencias_de_email import aplicar_mapa, para_o_front
 
 
 class CalendarPreferenceSerializer(serializers.ModelSerializer):
+    # ── Os e-mails ───────────────────────────────────────────────────────────
+    # `emails` é a caixa inteira (nome, descrição, grupo, permissões, se sai
+    # sempre) já com o liga-desliga desta pessoa — é dela que as duas telas
+    # desenham a lista, e é por isso que um e-mail novo aparece nelas sem
+    # ninguém mexer no front.
+    # `email_prefs` é o que volta ao salvar: {chave: ligado}.
+    # Os campos antigos (receive_*_emails, digest_enabled, reminder_enabled)
+    # saíram daqui de propósito: tinham virado um segundo lugar para a mesma
+    # decisão, e quem lesse um não sabia do outro.
+    emails      = serializers.SerializerMethodField(read_only=True)
+    email_prefs = serializers.DictField(child=serializers.BooleanField(),
+                                        write_only=True, required=False)
+
+    def get_emails(self, obj):
+        return para_o_front(obj.user)
+
+    def update(self, instance, validated_data):
+        mapa = validated_data.pop('email_prefs', None)
+        if mapa is not None:
+            instance.emails_desligados = aplicar_mapa(instance, mapa)
+            instance.save(update_fields=['emails_desligados'])
+        return super().update(instance, validated_data)
+
     class Meta:
         model  = CalendarPreference
-        fields = ['time_format', 'digest_enabled', 'digest_frequency', 'digest_send_hour',
-                  'reminder_enabled', 'reminder_days_before',
-                  'receive_deadline_emails', 'receive_task_emails', 'receive_birthday_emails',
+        fields = ['time_format', 'digest_frequency', 'digest_send_hour',
+                  'reminder_days_before', 'emails', 'email_prefs',
                   'send_hour', 'side_panel_enabled', 'side_panel_position',
                   'contract_create_layout', 'contract_edit_layout', 'contract_review_open_mode',
                   'dashboard_currencies', 'dashboard_chart_range', 'dashboard_list_statuses', 'lamina_recent_colors',

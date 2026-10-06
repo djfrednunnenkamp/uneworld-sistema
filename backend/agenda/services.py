@@ -125,12 +125,18 @@ def collect_events(start: date, end: date, user=None, list_id=None):
     return events
 
 
-def send_digest_email(user, days_ahead=14):
+def send_digest_email(user, days_ahead=14, a_pedido=False):
     """Envia um resumo dos eventos dos próximos `days_ahead` dias para o e-mail do usuário."""
     if not user.email:
         return False
     today = date.today()
     events = collect_events(today, today + timedelta(days=days_ahead), user)
+    # AGENDA VAZIA NÃO VIRA E-MAIL. O resumo passou a nascer ligado para todo
+    # mundo (ver `agenda/preferencias_de_email.py`); sem esta linha, metade da
+    # casa receberia todo dia um e-mail dizendo "nenhum evento encontrado" — e
+    # desligaria o resumo por causa dele, não por causa do resumo.
+    if not events:
+        return False
     events.sort(key=lambda e: e['start'])
     return email_service.send_calendar_summary(
         email=user.email,
@@ -138,6 +144,7 @@ def send_digest_email(user, days_ahead=14):
         events=events,
         subject=f'Resumo do calendário — próximos {days_ahead} dias',
         intro=f'Confira o que está agendado para os próximos {days_ahead} dias.',
+        a_pedido=a_pedido,
     )
 
 
@@ -157,4 +164,5 @@ def send_reminder_email(user, days_before):
         events=deadlines,
         subject=f'Lembrete: prazos de confirmação nos próximos {days_before} dias',
         intro=f'Você tem prazos de confirmação vencendo nos próximos {days_before} dias.',
+        email_type='reminder',
     )

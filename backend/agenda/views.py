@@ -70,12 +70,35 @@ class UserCalendarPreferenceView(APIView):
         return Response(serializer.data)
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def emails_do_sistema(request):
+    """A CAIXA: todo e-mail que o sistema manda, com nome, descrição, grupo, a
+    permissão que ele exige e se pode ser desligado.
+
+    Serve às duas telas de notificação. A de Usuários precisa dela antes de
+    existir usuário nenhum (ao CRIAR alguém, o administrador já escolhe o que a
+    pessoa vai receber), e por isso esta porta não pede um id."""
+    from .preferencias_de_email import catalogo
+    return Response({'emails': catalogo()})
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def send_now(request):
-    ok = send_digest_email(request.user)
+    """O resumo do calendário, agora, porque a pessoa pediu.
+
+    `a_pedido` existe para este botão: quem desligou o resumo automático pode
+    muito bem querer ver o de hoje, e a preferência governa o que chega
+    SOZINHO. Sem isso, a tela diria "enviado" e a caixa de entrada ficaria
+    vazia."""
+    ok = send_digest_email(request.user, a_pedido=True)
     if not ok:
-        return Response({'detail': 'Não foi possível enviar o e-mail.'}, status=400)
+        # A causa quase sempre é esta, e dizer "não foi possível" mandava a
+        # pessoa conferir o e-mail, o spam e o servidor por causa de uma agenda
+        # vazia.
+        return Response({'detail': 'Não há nada agendado para os próximos 14 dias — '
+                                   'não haveria o que escrever no resumo.'}, status=400)
     return Response({'ok': True})
 
 

@@ -35,6 +35,16 @@ def _send(to: str, subject: str, html: str, email_type: str = 'other') -> bool:
     """Envia por Resend (padrão). Sem RESEND_API_KEY mas com EMAIL_HOST, cai no SMTP
     do Django (ex.: Mailgun). Sem nenhum dos dois, apenas simula/loga."""
     from agenda.models import EmailLog
+    from agenda.preferencias_de_email import filtrar_destinatarios
+    # Mesma trava do outro serviço: quem desligou este tipo de e-mail não o
+    # recebe, qualquer que seja o caminho que o disparou. Convite, redefinição
+    # de senha e link de arquivos passam sempre — estão marcados como `sempre`
+    # na caixa (`agenda/preferencias_de_email.py`), e pelos motivos que estão
+    # escritos lá.
+    if not filtrar_destinatarios([to], email_type):
+        logger.debug('E-mail "%s" não enviado: o destinatário o desligou.', email_type)
+        return True
+
     html_preview = _redact_sensitive(_html_for_preview(html))
     masked = mask_email(to)
 

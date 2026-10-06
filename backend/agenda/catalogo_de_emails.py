@@ -10,6 +10,12 @@ e-mail com dados de exemplo, chamando a MESMA função que o sistema chama de
 verdade. Assim o retrato nunca é uma cópia desatualizada do template — é o
 template.
 
+Cada item diz também de QUEM ele é: `preferencia` aponta para o botão que liga e
+desliga aquele e-mail, em `agenda/preferencias_de_email.py`. Um e-mail sem dono
+não existe — o teste recusa. É assim que um e-mail criado amanhã aparece
+sozinho nas duas telas de notificação (Minha conta › Notificações e Usuários ›
+Editar perfil), em vez de sair de fininho sem ninguém poder recusá-lo.
+
 `manage.py catalogo_de_emails` transforma isto em planilha, JSON e HTML.
 `agenda/tests_catalogo_de_emails.py` quebra quando alguém cria um e-mail novo e
 esquece de descrevê-lo aqui.
@@ -27,7 +33,10 @@ def _capturar(modulo):
     caixa = {}
     original = modulo._send
 
-    def falso(to, subject, html, email_type='other'):
+    def falso(to, subject, html, email_type='other', **resto):
+        # `**resto` por desenho: o retrato tem de continuar saindo quando o
+        # envio ganhar um parâmetro novo (foi o que aconteceu com `a_pedido`).
+        # O catálogo descreve o e-mail, não a assinatura da função.
         caixa['assunto'] = subject
         caixa['html'] = html
         caixa['tipo'] = email_type
@@ -127,6 +136,17 @@ def _ex_resumo_do_calendario():
     return caixa
 
 
+def _ex_lembrete_de_prazos():
+    with _capturar(agenda_email) as caixa:
+        agenda_email.send_calendar_summary(
+            'ana@exemplo.com.br', 'Ana',
+            [e for e in _eventos_do_calendario() if e['type'] == 'deadline'],
+            'Lembrete: prazos de confirmação nos próximos 3 dias',
+            'Você tem prazos de confirmação vencendo nos próximos 3 dias.',
+            email_type='reminder')
+    return caixa
+
+
 def _ex_prazos_hoje():
     with _capturar(agenda_email) as caixa:
         agenda_email.send_deadline_reminder(['ana@exemplo.com.br'], _amanha(), _prazos(), days_ahead=0)
@@ -182,6 +202,7 @@ def _ex_reserva_agencia():
 EMAILS = [
     {
         'chave': 'convite',
+        'preferencia': 'convite',
         'nome': 'Convite para acessar o sistema',
         'funcao': 'users_api.email_service.send_invite',
         'descricao': 'Dá as boas-vindas e leva ao endereço onde a pessoa cria a própria senha. '
@@ -193,6 +214,7 @@ EMAILS = [
     },
     {
         'chave': 'redefinir-senha',
+        'preferencia': 'redefinir-senha',
         'nome': 'Redefinição de senha',
         'funcao': 'users_api.email_service.send_reset_password',
         'descricao': 'Leva ao endereço de trocar a senha. O link é de uso único e tem prazo; '
@@ -204,6 +226,7 @@ EMAILS = [
     },
     {
         'chave': 'link-do-material',
+        'preferencia': 'link-do-material',
         'nome': 'Link de arquivos (combo pré-viagem)',
         'funcao': 'users_api.email_service.send_public_link',
         'descricao': 'Manda o ENDEREÇO de uma pasta guardada no sistema, nunca os arquivos: anexo '
@@ -217,6 +240,7 @@ EMAILS = [
     },
     {
         'chave': 'resumo-do-dia',
+        'preferencia': ('prazos', 'pendencias', 'aniversarios'),
         'nome': 'Resumo do dia',
         'funcao': 'agenda.email_service.send_daily_digest',
         'descricao': 'Um e-mail só com tudo o que o dia tem: prazos que vencem hoje, prazos de '
@@ -228,6 +252,7 @@ EMAILS = [
     },
     {
         'chave': 'resumo-do-calendario',
+        'preferencia': 'resumo-do-calendario',
         'nome': 'Resumo do calendário',
         'funcao': 'agenda.email_service.send_calendar_summary',
         'descricao': 'Os compromissos dos próximos dias em forma de agenda: embarques, prazos e '
@@ -238,7 +263,20 @@ EMAILS = [
         'exemplo': _ex_resumo_do_calendario,
     },
     {
+        'chave': 'lembrete-de-prazos',
+        'preferencia': 'lembrete-de-prazos',
+        'nome': 'Lembrete de prazos do calendário',
+        'funcao': 'agenda.email_service.send_calendar_summary',
+        'descricao': 'Só os prazos de confirmação que vencem nos próximos dias — o mesmo desenho do '
+                     'resumo, com uma lista só dentro.',
+        'disparo': 'Automático, pela rotina da agenda, na antecedência que a pessoa escolheu em '
+                   'Minha conta › Notificações.',
+        'quem_recebe': 'O usuário, pela própria agenda',
+        'exemplo': _ex_lembrete_de_prazos,
+    },
+    {
         'chave': 'prazos-hoje',
+        'preferencia': 'prazos',
         'nome': 'Prazos que vencem hoje',
         'funcao': 'agenda.email_service.send_deadline_reminder',
         'descricao': 'Lista os prazos de confirmação que vencem hoje, com a lista de passageiros '
@@ -249,6 +287,7 @@ EMAILS = [
     },
     {
         'chave': 'prazos-em-dias',
+        'preferencia': 'prazos',
         'nome': 'Prazos que vencem em X dias',
         'funcao': 'agenda.email_service.send_deadline_reminder',
         'descricao': 'O mesmo aviso de prazos, com antecedência — o texto e o selo mudam para o '
@@ -259,6 +298,7 @@ EMAILS = [
     },
     {
         'chave': 'pendencias',
+        'preferencia': 'pendencias',
         'nome': 'Pendências que vencem hoje',
         'funcao': 'agenda.email_service.send_task_reminder',
         'descricao': 'As tarefas da lista de passageiros que vencem hoje, com o responsável de cada uma.',
@@ -268,6 +308,7 @@ EMAILS = [
     },
     {
         'chave': 'aniversarios',
+        'preferencia': 'aniversarios',
         'nome': 'Aniversários de hoje',
         'funcao': 'agenda.email_service.send_birthday_reminder',
         'descricao': 'Quem faz aniversário hoje, com a agência de cada um — para a equipe cumprimentar.',
@@ -277,6 +318,7 @@ EMAILS = [
     },
     {
         'chave': 'reserva-responsavel',
+        'preferencia': 'reserva',
         'nome': 'Assentos reservados (responsável)',
         'funcao': 'agenda.email_service.send_reservation_notice',
         'descricao': 'Avisa que assentos foram reservados NO NOME da pessoa, com roteiro, período, '
@@ -287,6 +329,7 @@ EMAILS = [
     },
     {
         'chave': 'reserva-agencia',
+        'preferencia': 'reserva',
         'nome': 'Assentos reservados (agência)',
         'funcao': 'agenda.email_service.send_reservation_notice',
         'descricao': 'O mesmo fato, escrito para a agência: diz de quem é a reserva em vez de '

@@ -14,13 +14,25 @@ class CalendarPreference(models.Model):
     ]
 
     user                 = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='calendar_preference')
-    digest_enabled       = models.BooleanField('Resumo automático por e-mail', default=False)
+    # Legado: quem manda no resumo e no lembrete agora é `emails_desligados`
+    # ('resumo-do-calendario' e 'lembrete-de-prazos'). A FREQUÊNCIA, o horário e
+    # a antecedência continuam valendo — são o "como", não o "se".
+    digest_enabled       = models.BooleanField('Resumo automático por e-mail (legado)', default=False)
     digest_frequency     = models.CharField('Frequência do resumo', max_length=10, choices=DIGEST_FREQ_CHOICES, default='daily')
-    reminder_enabled     = models.BooleanField('Lembrete de prazos por e-mail', default=False)
+    reminder_enabled     = models.BooleanField('Lembrete de prazos por e-mail (legado)', default=False)
     reminder_days_before = models.PositiveSmallIntegerField('Avisar com quantos dias de antecedência', default=3)
-    receive_deadline_emails  = models.BooleanField('Receber e-mails de prazos de confirmação', default=False)
-    receive_task_emails      = models.BooleanField('Receber e-mails de pendências', default=False)
-    receive_birthday_emails  = models.BooleanField('Receber e-mails de aniversários de passageiros', default=False)
+    # ── O QUE A PESSOA DESLIGOU ───────────────────────────────────────────
+    # A lista do que ela NÃO quer receber (chaves de
+    # `agenda/preferencias_de_email.py`). É o avesso de uma lista de assinaturas,
+    # e de propósito: e-mail novo não está em lista nenhuma e, por isso, nasce
+    # LIGADO para todo mundo — inclusive para quem salvou esta tela ano passado.
+    # Os três campos abaixo são o modelo antigo (opt-in, desligado por padrão) e
+    # não mandam mais em nada; ficam só até a próxima limpeza de colunas.
+    emails_desligados        = models.JSONField('E-mails que o usuário desligou', default=list,
+                                                blank=True, db_default=[])
+    receive_deadline_emails  = models.BooleanField('Receber e-mails de prazos de confirmação (legado)', default=False)
+    receive_task_emails      = models.BooleanField('Receber e-mails de pendências (legado)', default=False)
+    receive_birthday_emails  = models.BooleanField('Receber e-mails de aniversários de passageiros (legado)', default=False)
     side_panel_enabled   = models.BooleanField('Exibir painel lateral do calendário', default=True)
     side_panel_position  = models.CharField('Posição do painel lateral', max_length=5, choices=SIDE_PANEL_POSITION_CHOICES, default='right')
     TIME_FORMAT_CHOICES = [('24h', '24 horas'), ('12h', '12 horas (AM/PM)')]
@@ -158,8 +170,10 @@ class EmailLog(models.Model):
         ('task',           'Pendência'),
         ('birthday',       'Aniversário de passageiro'),
         ('reservation',    'Reserva de assentos'),
+        ('reminder',       'Lembrete de prazos'),
         ('reset_password', 'Redefinição de senha'),
         ('invite',         'Convite'),
+        ('public_link',    'Link de arquivos'),
         ('other',          'Outro'),
     ]
 

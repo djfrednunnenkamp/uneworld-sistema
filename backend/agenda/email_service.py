@@ -106,11 +106,24 @@ def _html_for_preview(html: str) -> str:
     )
 
 
-def _send(to, subject, html, email_type='other'):
+def _send(to, subject, html, email_type='other', a_pedido=False):
     """Envia por Resend (padrão). Se não houver RESEND_API_KEY mas houver EMAIL_HOST,
     cai no SMTP do Django (ex.: Mailgun). Sem nenhum dos dois, apenas simula/loga."""
     from .models import EmailLog
+    from .preferencias_de_email import filtrar_destinatarios
     to_list = to if isinstance(to, list) else [to]
+
+    # QUEM DESLIGOU ESTE E-MAIL SAI DA LISTA AQUI, e não em cada lugar que
+    # manda e-mail. É o único ponto por onde todo envio deste serviço passa —
+    # o caminho que alguém escrever amanhã, sem ter lido
+    # `preferencias_de_email.py`, obedece do mesmo jeito.
+    to_list = filtrar_destinatarios(to_list, email_type, a_pedido=a_pedido)
+    if not to_list:
+        # Ninguém quis: não é falha. Devolver False faria o agendador tentar de
+        # novo amanhã, e o amanhã seguinte, para sempre.
+        logger.debug('E-mail "%s" não enviado: nenhum destinatário quer recebê-lo.', email_type)
+        return True
+
     to_str  = ', '.join(to_list)
     html_preview = _html_for_preview(html)
     masked = ', '.join(mask_email(t) for t in to_list)
@@ -397,7 +410,11 @@ def _calendar_sections(events) -> str:
     return ''.join(out)
 
 
-def send_calendar_summary(email: str, first_name: str, events: list, subject: str, intro: str) -> bool:
+def send_calendar_summary(email: str, first_name: str, events: list, subject: str, intro: str,
+                          email_type: str = 'digest', a_pedido: bool = False) -> bool:
+    """O mesmo desenho serve a dois e-mails, e eles têm botões SEPARADOS: o
+    resumo periódico ('digest') e o lembrete de prazos ('reminder'). Sem dizer
+    qual é qual, quem desligasse um perderia o outro junto."""
     first_name = _esc(first_name)
     body = f"""
       <tr><td style="padding:28px 32px">
@@ -407,7 +424,8 @@ def send_calendar_summary(email: str, first_name: str, events: list, subject: st
         <p style="margin:0 0 24px;font-size:14px;color:#64748b;line-height:1.65">{intro}</p>
         {_calendar_sections(events)}
       </td></tr>"""
-    return _send(email, f'{subject} — UneWorld Turismo', _wrap(body, '#2e6db4'), 'digest')
+    return _send(email, f'{subject} — UneWorld Turismo', _wrap(body, '#2e6db4'), email_type,
+                 a_pedido=a_pedido)
 
 
 # ── Templates individuais (mantidos para compatibilidade) ─────────────────────
