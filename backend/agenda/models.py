@@ -87,6 +87,17 @@ class CalendarPreference(models.Model):
     # sabe onde tudo fica prefere a lista corrida, que cabe mais itens na tela —
     # e essa é uma preferência de olho, não de permissão.
     nav_groups           = models.BooleanField('Mostrar blocos na barra lateral', default=True)
+    # ── O CURSO DENTRO DO SISTEMA ─────────────────────────────────────────
+    # As telas cujo guia a pessoa já viu (chaves de `utils/roteirosDoGuia.js`).
+    # Vive no servidor, e não no navegador: quem aprendeu no computador da
+    # agência não vai reaprender tudo ao abrir no celular, e quem nunca viu
+    # continua sendo convidado onde quer que entre.
+    guias_vistos         = models.JSONField('Guias que o usuário já viu', default=list,
+                                            blank=True, db_default=[])
+    # "Pare de me oferecer o guia" — a pessoa continua podendo abri-lo pelo
+    # botão de ajuda, que é o que separa calar de tirar.
+    guia_oferta          = models.BooleanField('Oferecer o guia em telas novas', default=True,
+                                               db_default=True)
     # Como a barra lateral aparece. São três jeitos porque são três hábitos
     # diferentes: quem lê os nomes, quem já decorou os ícones e quer a tela toda
     # para o conteúdo, e quem prefere a barra fora do caminho até precisar dela.
