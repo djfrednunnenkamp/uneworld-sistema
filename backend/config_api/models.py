@@ -113,6 +113,28 @@ class ConfigSpecialNeed(models.Model):
         return self.name
 
 
+class ConfigAllergy(models.Model):
+    """Catálogo de ALERGIAS dos passageiros (ex.: Amendoim, Látex, Picada de
+    abelha, Pólen). O passageiro referencia N destas (M2M).
+
+    É lista à parte das necessidades especiais de propósito: necessidade
+    especial é o que a viagem precisa PROVIDENCIAR (cadeira de rodas, assento
+    com mais espaço); alergia é o que a viagem precisa EVITAR, e quem lê as duas
+    informações costuma ser gente diferente — a aérea e o hotel de um lado, o
+    guia e a cozinha do outro. Misturadas numa lista só, a busca por "quem é
+    alérgico a quê" devolveria também os cadeirantes.
+    """
+    name = models.CharField('Nome', max_length=200, unique=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name = 'Alergia'
+        verbose_name_plural = 'Alergias'
+
+    def __str__(self):
+        return self.name
+
+
 class ConfigCopyPreset(models.Model):
     """PRESET DE CÓPIA DA LISTA — o da OPERADORA, não o de uma pessoa.
 

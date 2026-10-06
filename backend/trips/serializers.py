@@ -436,6 +436,12 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
     def get_passenger_special_needs(self, obj):
         return [n.name for n in obj.passenger.special_needs.all()] if obj.passenger else []
 
+    # A alergia viaja com a inscrição pelo mesmo motivo da necessidade especial:
+    # é o guia, na estrada, quem precisa dela — e ele tem a lista, não a ficha.
+    passenger_allergies = serializers.SerializerMethodField()
+    def get_passenger_allergies(self, obj):
+        return [a.name for a in obj.passenger.allergies.all()] if obj.passenger else []
+
     def get_passenger_name(self, obj):       return obj.passenger.full_name   if obj.passenger else ''
     def get_passenger_cpf(self, obj):        return obj.passenger.cpf         if obj.passenger else ''
     def get_passenger_email(self, obj):      return obj.passenger.email       if obj.passenger else ''
@@ -806,7 +812,7 @@ class ListEnrollmentSerializer(serializers.ModelSerializer):
             'selected_passport', 'selected_passport_data',
             'voucher_entry_key', 'flight_confirmation', 'flight_confirmations',
             'insurance_attachments', 'voucher_passengers', 'voucher_passenger_ids',
-            'passenger_special_needs',
+            'passenger_special_needs', 'passenger_allergies',
             'order_in_list', 'enrolled_at', 'notes',
         ]
         # `origin` é história de como a linha chegou aqui — quem edita não a reescreve.

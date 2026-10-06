@@ -99,6 +99,13 @@ class Passenger(ComBuscaNormalizada):
         'config_api.ConfigSpecialNeed',
         blank=True, verbose_name='Necessidades especiais', related_name='passengers'
     )
+    # Alergias (catálogo em Configurações). Multi-seleção, lista à parte das
+    # necessidades especiais: necessidade é o que se PROVIDENCIA, alergia é o
+    # que se EVITA, e quem lê cada uma costuma ser gente diferente.
+    allergies = models.ManyToManyField(
+        'config_api.ConfigAllergy',
+        blank=True, verbose_name='Alergias', related_name='passengers'
+    )
 
     # ── Documentos ─────────────────────────────────────────────────
     cpf              = models.CharField('CPF', max_length=20, blank=True, db_index=True)

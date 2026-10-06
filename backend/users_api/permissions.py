@@ -228,6 +228,7 @@ PERMISSION_FIELDS = [
     # Configurações — granular
     'settings_insurance_view', 'settings_insurance_edit',
     'settings_special_needs_view', 'settings_special_needs_edit', 'settings_special_needs_delete', 'settings_special_needs_bulk_delete', 'settings_special_needs_bulk_import', 'settings_special_needs_export',
+    'settings_allergies_view', 'settings_allergies_edit', 'settings_allergies_delete', 'settings_allergies_bulk_delete', 'settings_allergies_bulk_import', 'settings_allergies_export',
     'settings_professions_view', 'settings_professions_edit', 'settings_professions_delete', 'settings_professions_bulk_delete', 'settings_professions_bulk_import', 'settings_professions_import_web', 'settings_professions_export',
     'settings_languages_view', 'settings_languages_edit', 'settings_languages_delete', 'settings_languages_bulk_delete', 'settings_languages_bulk_import', 'settings_languages_import_web', 'settings_languages_export',
     'settings_countries_view', 'settings_countries_edit', 'settings_countries_delete', 'settings_countries_bulk_delete', 'settings_countries_bulk_import', 'settings_countries_import_web', 'settings_countries_export',

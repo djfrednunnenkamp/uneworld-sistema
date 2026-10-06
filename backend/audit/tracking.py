@@ -182,6 +182,7 @@ TRACKED_MODELS = {
     'Lamina':                   'Lâmina',
     'VoucherTemplate':          'Template de voucher',
     'ConfigSpecialNeed':        'Necessidade especial',
+    'ConfigAllergy':            'Alergia',
     'ConfigCostCategory':       'Categoria de custo',
     'ConfigTrainingCategory':   'Categoria de treinamento',
     'ConfigSpeaker':            'Palestrante',

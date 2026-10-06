@@ -791,6 +791,7 @@ class PassengerListViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 'origin_country', 'origin_state', 'origin_city__state__country', 'origin_airport',
             ).prefetch_related(
                 'additionals', 'crew_roles', 'passenger__agencies', 'passenger__special_needs',
+                'passenger__allergies',
                 Prefetch('passenger__documents', queryset=passport_docs_qs, to_attr='passport_docs'),
                 # Os candidatos a documento DESTA viagem — sem isto o serializer
                 # fazia 1 query por passageiro sem documento escolhido.

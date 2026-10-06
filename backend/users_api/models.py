@@ -407,6 +407,15 @@ class UserPermissions(models.Model):
     settings_copy_presets     = models.BooleanField(default=False)
 
     # Configurações — granular por seção
+    # Alergias (Configurações › Alergias). Seção nova: só granular, sem a
+    # flag "legado" das antigas — e com `db_default` para o INSERT do servidor
+    # com código antigo não quebrar durante o deploy.
+    settings_allergies_view            = models.BooleanField(default=False, db_default=False)
+    settings_allergies_edit            = models.BooleanField(default=False, db_default=False)
+    settings_allergies_delete          = models.BooleanField(default=False, db_default=False)
+    settings_allergies_bulk_delete     = models.BooleanField(default=False, db_default=False)
+    settings_allergies_bulk_import     = models.BooleanField(default=False, db_default=False)
+    settings_allergies_export          = models.BooleanField(default=False, db_default=False)
     settings_special_needs_view        = models.BooleanField(default=False)
     settings_special_needs_edit        = models.BooleanField(default=False)
     settings_special_needs_delete      = models.BooleanField(default=False)
