@@ -92,6 +92,15 @@ class CalendarPreference(models.Model):
     # Vive no servidor, e não no navegador: quem aprendeu no computador da
     # agência não vai reaprender tudo ao abrir no celular, e quem nunca viu
     # continua sendo convidado onde quer que entre.
+    # ── AS FONTES DO CALENDÁRIO QUE A PESSOA LIGOU/DESLIGOU ─────────────
+    # O mapa {chave: ligada} das "agendas" da barra lateral do calendário
+    # (viagens, prazos, pendências, aniversários, eventos…), como no Google
+    # Agenda. Chave AUSENTE = ligada: fonte nova nasce visível para todo
+    # mundo, inclusive para quem salvou esta tela ano passado — o mesmo
+    # raciocínio de 'emails_desligados'. As chaves moram no front
+    # ('utils/fontesDoCalendario.js'), que é quem desenha a lista.
+    calendar_fontes      = models.JSONField('Fontes visíveis no calendário', default=dict,
+                                            blank=True, db_default={})
     guias_vistos         = models.JSONField('Guias que o usuário já viu', default=list,
                                             blank=True, db_default=[])
     # "Pare de me oferecer o guia" — a pessoa continua podendo abri-lo pelo
@@ -171,6 +180,63 @@ class CalendarPreference(models.Model):
 
     def __str__(self):
         return f'Preferências de {self.user}'
+
+
+class CalendarEvent(models.Model):
+    """Evento criado À MÃO no calendário — reunião, prazo combinado, lembrete.
+
+    Pedido do Fred (07/10/2026): *"a gente vai poder criar eventos num dia
+    específico… uma reunião, que dia termina a revisão… com a descrição, o
+    lugar… se é um evento privado fica só pra mim, ou eu crio um evento que é
+    pra todo mundo"* — o gesto do Google Agenda, dentro do sistema.
+
+    O que ele NÃO é: viagem, prazo de confirmação, pendência e aniversário
+    continuam NASCENDO dos cadastros (collect_events) — este modelo guarda só
+    o que não existe em lugar nenhum do sistema e alguém quis marcar no
+    calendário. É a peça que faltava da matriz de fontes, e é deliberadamente
+    genérico (tipo + visibilidade + dia/hora/local/descrição) para crescer por
+    DADO, não por coluna: um tipo novo de evento amanhã é uma choice nova, não
+    uma tabela nova.
+
+    VISIBILIDADE tem dois degraus de propósito — 'privado' (só quem criou) e
+    'todos' (a operadora inteira). Um terceiro degrau ("algumas pessoas")
+    exigiria convite, aceite e sincronização; quando for preciso, entra como
+    um M2M ao lado sem mexer nestes dois.
+    """
+
+    KIND_CHOICES = [
+        ('evento',   'Evento'),
+        ('reuniao',  'Reunião'),
+        ('prazo',    'Prazo'),
+        ('lembrete', 'Lembrete'),
+    ]
+    VISIBILITY_CHOICES = [
+        ('privado', 'Só para mim'),
+        ('todos',   'Todos da operadora'),
+    ]
+
+    created_by  = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                    related_name='calendar_events', verbose_name='Criado por')
+    title       = models.CharField('Título', max_length=200)
+    kind        = models.CharField('Tipo', max_length=10, choices=KIND_CHOICES, default='evento')
+    visibility  = models.CharField('Visibilidade', max_length=10, choices=VISIBILITY_CHOICES, default='privado')
+    date        = models.DateField('Dia', db_index=True)
+    # Evento de vários dias: null = um dia só. Hora: null = dia inteiro.
+    end_date    = models.DateField('Até o dia', null=True, blank=True)
+    start_time  = models.TimeField('Começa às', null=True, blank=True)
+    end_time    = models.TimeField('Termina às', null=True, blank=True)
+    location    = models.CharField('Local', max_length=200, blank=True)
+    description = models.TextField('Descrição', blank=True)
+    created_at  = models.DateTimeField('Criado em', auto_now_add=True)
+    updated_at  = models.DateTimeField('Atualizado em', auto_now=True)
+
+    class Meta:
+        ordering            = ['date', 'start_time', 'id']
+        verbose_name        = 'Evento do calendário'
+        verbose_name_plural = 'Eventos do calendário'
+
+    def __str__(self):
+        return f'[{self.get_kind_display()}] {self.title} em {self.date}'
 
 
 class EmailLog(models.Model):

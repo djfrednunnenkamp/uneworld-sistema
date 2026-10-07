@@ -1,12 +1,15 @@
 from django.urls import path
 
 from .views import (CalendarPreferenceView, UserCalendarPreferenceView,
+                    CalendarEventCreateView, CalendarEventDetailView,
                     calendar_events, send_now, emails_do_sistema,
                     EmailLogListView, EmailLogDetailView, email_preview_enabled,
                     email_resend_action, resend_webhook_view)
 
 urlpatterns = [
     path('events/',                         calendar_events,                      name='calendar-events'),
+    path('custom-events/',                  CalendarEventCreateView.as_view(),    name='calendar-custom-events'),
+    path('custom-events/<int:pk>/',         CalendarEventDetailView.as_view(),    name='calendar-custom-event'),
     path('preferences/',                    CalendarPreferenceView.as_view(),     name='calendar-preferences'),
     path('preferences/<int:user_id>/',      UserCalendarPreferenceView.as_view(), name='calendar-preferences-user'),
     path('emails/',                         emails_do_sistema,                    name='emails-do-sistema'),

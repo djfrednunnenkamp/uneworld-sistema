@@ -8,8 +8,8 @@ from rest_framework.views import APIView
 
 from users_api.permissions import RequirePermission
 
-from .models import CalendarPreference
-from .serializers import CalendarPreferenceSerializer
+from .models import CalendarEvent, CalendarPreference
+from .serializers import CalendarEventSerializer, CalendarPreferenceSerializer
 from .services import collect_events, send_digest_email
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,64 @@ def calendar_events(request):
     list_id_str = request.query_params.get('list_id')
     list_id = int(list_id_str) if list_id_str and list_id_str.isdigit() else None
     return Response({'events': collect_events(start, end, request.user, list_id=list_id)})
+
+
+class CalendarEventCreateView(APIView):
+    """Criar um evento à mão no calendário.
+
+    A LEITURA não mora aqui: os eventos criados saem junto com tudo o mais por
+    `/agenda/events/` (collect_events) — uma porta só para o calendário
+    desenhar, em vez de o front costurar duas listas.
+
+    Usuário de agência cria só evento PRIVADO: 'todos' significa "todos da
+    operadora", e a agenda interna não é a vitrine dele. Forçado aqui, e não
+    escondido só no front, porque visibilidade é regra de dado."""
+    permission_classes = [RequirePermission('calendar_view')]
+
+    def post(self, request):
+        serializer = CalendarEventSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        from users_api.permissions import agency_scope_ids
+        visibility = serializer.validated_data.get('visibility', 'privado')
+        if visibility == 'todos' and agency_scope_ids(request.user) is not None:
+            visibility = 'privado'
+        serializer.save(created_by=request.user, visibility=visibility)
+        return Response(serializer.data, status=201)
+
+
+class CalendarEventDetailView(APIView):
+    """Editar e excluir um evento à mão — só de quem o criou (ou superusuário).
+
+    Um evento 'todos' é visível à casa inteira, mas continua tendo dono: quem
+    marcou a reunião é quem a desmarca. O superusuário entra como vassoura —
+    o evento órfão de quem saiu de férias não pode ficar intocável."""
+    permission_classes = [RequirePermission('calendar_view')]
+
+    def _get(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        ev = get_object_or_404(CalendarEvent, pk=pk)
+        if not (request.user.is_superuser or ev.created_by_id == request.user.id):
+            return None
+        return ev
+
+    def patch(self, request, pk):
+        ev = self._get(request, pk)
+        if ev is None:
+            return Response({'detail': 'Só quem criou o evento pode alterá-lo.'}, status=403)
+        serializer = CalendarEventSerializer(ev, data=request.data, partial=True, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        from users_api.permissions import agency_scope_ids
+        if serializer.validated_data.get('visibility') == 'todos' and agency_scope_ids(request.user) is not None:
+            serializer.validated_data['visibility'] = 'privado'
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        ev = self._get(request, pk)
+        if ev is None:
+            return Response({'detail': 'Só quem criou o evento pode excluí-lo.'}, status=403)
+        ev.delete()
+        return Response(status=204)
 
 
 class CalendarPreferenceView(APIView):

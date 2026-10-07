@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import CalendarPreference, EmailLog
+from .models import CalendarPreference, EmailLog, CalendarEvent
 from .preferencias_de_email import aplicar_mapa, para_o_front
 
 
@@ -30,7 +30,7 @@ class CalendarPreferenceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = CalendarPreference
-        fields = ['time_format', 'digest_frequency', 'digest_send_hour',
+        fields = ['time_format', 'digest_frequency', 'digest_send_hour', 'calendar_fontes',
                   'reminder_days_before', 'emails', 'email_prefs',
                   'send_hour', 'side_panel_enabled', 'side_panel_position',
                   'contract_create_layout', 'contract_edit_layout', 'contract_review_open_mode',
@@ -354,3 +354,42 @@ class EmailLogDetailSerializer(serializers.ModelSerializer):
         model  = EmailLog
         fields = ['id', 'sent_at', 'to', 'subject', 'email_type', 'email_type_display', 'success', 'html_body',
                   'status', 'delivered_at', 'opened_at']
+
+
+class CalendarEventSerializer(serializers.ModelSerializer):
+    """O evento criado à mão, de ida e volta.
+
+    `created_by_id`/`created_by_name` e `editable` são calculados: quem pode
+    mexer é quem criou (ou o superusuário), e o front usa isso para decidir
+    entre mostrar o botão de editar ou só a ficha do evento."""
+    created_by_id   = serializers.IntegerField(source='created_by.id', read_only=True)
+    created_by_name = serializers.SerializerMethodField(read_only=True)
+    editable        = serializers.SerializerMethodField(read_only=True)
+
+    def get_created_by_name(self, obj):
+        u = obj.created_by
+        return (u.get_full_name() or u.username) if u else ''
+
+    def get_editable(self, obj):
+        user = self.context.get('request').user if self.context.get('request') else None
+        return bool(user and (user.is_superuser or obj.created_by_id == user.id))
+
+    def validate(self, data):
+        """As duas regras de sanidade do intervalo — o resto é opcional mesmo.
+        `self.instance` entra na conta para o PATCH parcial não escapar delas."""
+        date       = data.get('date',       getattr(self.instance, 'date', None))
+        end_date   = data.get('end_date',   getattr(self.instance, 'end_date', None))
+        start_time = data.get('start_time', getattr(self.instance, 'start_time', None))
+        end_time   = data.get('end_time',   getattr(self.instance, 'end_time', None))
+        if end_date and date and end_date < date:
+            raise serializers.ValidationError({'end_date': 'O fim não pode vir antes do começo.'})
+        if start_time and end_time and (not end_date or end_date == date) and end_time <= start_time:
+            raise serializers.ValidationError({'end_time': 'O horário de término precisa ser depois do início.'})
+        return data
+
+    class Meta:
+        model  = CalendarEvent
+        fields = ['id', 'title', 'kind', 'visibility', 'date', 'end_date',
+                  'start_time', 'end_time', 'location', 'description',
+                  'created_by_id', 'created_by_name', 'editable', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']

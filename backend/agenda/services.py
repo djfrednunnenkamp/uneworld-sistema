@@ -122,6 +122,71 @@ def collect_events(start: date, end: date, user=None, list_id=None):
                         'url':   f'/passageiros/{p.id}',
                     })
 
+    # ── Aniversários da EQUIPE (funcionários da operadora) ──
+    # Fonte pedida pelo Fred (07/10/2026). "Equipe" é quem não é conta de
+    # agência: staff, superusuário ou usuário interno sem vínculo de agência —
+    # o mesmo recorte do agency_scope_ids, pelo avesso. Só aparece para quem é
+    # de dentro (scope None): a agência não tem por que ver o aniversário do
+    # financeiro da operadora.
+    # A data de aniversário mora no UserPermissions (o perfil do usuário, ver
+    # users_api.models) — por isso a consulta parte dele, não do User.
+    if not list_id and scope is None:
+        from users_api.models import UserPermissions
+        colegas = (UserPermissions.objects
+                   .filter(user__is_active=True, birth_date__isnull=False)
+                   .filter(Q(user__is_staff=True) | Q(user__is_superuser=True)
+                           | Q(user__agency_memberships__isnull=True))
+                   .select_related('user')
+                   .distinct())
+        days = (end - start).days + 1
+        for i in range(days):
+            d = start + timedelta(days=i)
+            for c in colegas:
+                if c.birth_date.month == d.month and c.birth_date.day == d.day:
+                    u = c.user
+                    events.append({
+                        'id':    f'staff-birthday-{u.id}-{d.year}',
+                        'type':  'staff_birthday',
+                        'title': f'🎉 {u.get_full_name() or u.username}',
+                        'start': d.isoformat(),
+                        'end':   d.isoformat(),
+                    })
+
+    # ── Eventos criados à mão (CalendarEvent) ──
+    # Entram na MESMA lista: o calendário desenha uma coleção só. O privado é
+    # de quem criou; o 'todos' é da operadora inteira — e só dela (conta de
+    # agência não vê a agenda interna, pelo mesmo recorte do resto). O filtro
+    # por lista zera a fonte: evento à mão não pertence a lista nenhuma.
+    if user is not None and not list_id:
+        from .models import CalendarEvent
+        proprios = Q(created_by=user)
+        custom_qs = CalendarEvent.objects.filter(date__lte=end).filter(
+            Q(end_date__isnull=True, date__gte=start) | Q(end_date__gte=start)
+        ).select_related('created_by')
+        if scope is None:
+            custom_qs = custom_qs.filter(proprios | Q(visibility='todos'))
+        else:
+            custom_qs = custom_qs.filter(proprios)
+        for ev in custom_qs:
+            criador = ev.created_by
+            events.append({
+                'id':              f'custom-{ev.id}',
+                'type':            'custom',
+                'kind':            ev.kind,
+                'title':           ev.title,
+                'start':           ev.date.isoformat(),
+                'end':             (ev.end_date or ev.date).isoformat(),
+                'start_time':      ev.start_time.strftime('%H:%M') if ev.start_time else None,
+                'end_time':        ev.end_time.strftime('%H:%M') if ev.end_time else None,
+                'location':        ev.location,
+                'description':     ev.description,
+                'visibility':      ev.visibility,
+                'created_by_id':   criador.id if criador else None,
+                'created_by_name': (criador.get_full_name() or criador.username) if criador else '',
+                'editable':        bool(user.is_superuser or (criador and criador.id == user.id)),
+                'event_id':        ev.id,
+            })
+
     return events
 
 
