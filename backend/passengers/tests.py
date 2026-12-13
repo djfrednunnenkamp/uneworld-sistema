@@ -38,8 +38,7 @@ class DocumentDownloadAuthTest(APITestCase):
         self.passenger = Passenger.objects.create(full_name='Fulano', nationality='BRASILEIRA')
         # mime_type malicioso vindo do cliente — não deve ser usado na resposta.
         self.doc = PassengerDocument.objects.create(
-            passenger=self.passenger, doc_type='rg', original_name='rg.pdf',
-            mime_type='text/html')
+            passenger=self.passenger, doc_type='rg',             mime_type='text/html')
         self.doc.file.save('rg.pdf', ContentFile(PDF_BYTES), save=True)
         self.url_dl = f'/api/passengers/documents/{self.doc.id}/download/'
         self.url_pv = f'/api/passengers/documents/{self.doc.id}/preview/'

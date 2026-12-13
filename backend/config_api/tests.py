@@ -7,11 +7,11 @@ from decimal import Decimal
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APITestCase
 
 from users_api.models import UserPermissions
-from .models import ConfigExchangeRate
+from .models import ConfigExchangeRate, ConfigPaymentPlan, SystemSettings
 from . import exchange_runner
 from .exchange_runner import safe_get
 from .exchange_service import fetch_from_url
@@ -181,3 +181,175 @@ class OperatingCompanyContractAccessTest(APITestCase):
         self.client.force_authenticate(make_user('nobody'))
         r = self.client.get('/api/config/operating-company/')
         self.assertEqual(r.status_code, 403)
+
+
+class DocModelConfigTest(APITestCase):
+    """Central 'Modelos de documentos': rascunho não afeta produção; publicar sobe
+    versão + histórico; validação whitelist; permissões separadas (editar × publicar)."""
+    def setUp(self):
+        from .models import DocumentTemplateConfig
+        self.M = DocumentTemplateConfig
+        self.editor = make_user('editor', settings_doc_models_view=True, settings_doc_models_edit=True)
+        self.publisher = make_user('pub', settings_doc_models_view=True, settings_doc_models_edit=True, settings_doc_models_publish=True)
+        self.viewer = make_user('viewer', settings_doc_models_view=True)
+        self.nobody = make_user('nobody')
+        self.code = 'pimaco-a4356'
+
+    def _draft(self, user, body):
+        self.client.force_authenticate(user)
+        return self.client.patch(f'/api/config/doc-models/{self.code}/draft/', body, format='json')
+
+    def test_save_draft_validates_whitelist_and_range(self):
+        r = self._draft(self.editor, {'horizontalGapMm': 1.0})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.M.objects.get(model_code=self.code).draft_json, {'horizontalGapMm': 1.0})
+        # chave desconhecida → 400
+        self.assertEqual(self._draft(self.editor, {'evil': 1}).status_code, 400)
+        # fora do limite → 400
+        self.assertEqual(self._draft(self.editor, {'horizontalGapMm': 999}).status_code, 400)
+        # não numérico → 400
+        self.assertEqual(self._draft(self.editor, {'marginLeftMm': 'x'}).status_code, 400)
+
+    def test_draft_does_not_affect_published(self):
+        self._draft(self.editor, {'horizontalGapMm': 2.5})
+        # published (o que o gerador lê) continua vazio
+        self.client.force_authenticate(self.viewer)
+        r = self.client.get('/api/config/doc-models/published/')
+        self.assertNotIn(self.code, r.json())
+
+    def test_publish_requires_permission(self):
+        self._draft(self.editor, {'horizontalGapMm': 1.0})
+        self.client.force_authenticate(self.editor)   # tem edit, não tem publish
+        self.assertEqual(self.client.post(f'/api/config/doc-models/{self.code}/publish/').status_code, 403)
+
+    def test_publish_bumps_version_and_feeds_generator(self):
+        self._draft(self.publisher, {'horizontalGapMm': 1.5})
+        self.client.force_authenticate(self.publisher)
+        r = self.client.post(f'/api/config/doc-models/{self.code}/publish/')
+        self.assertEqual(r.status_code, 200)
+        row = self.M.objects.get(model_code=self.code)
+        self.assertEqual(row.version, 1)
+        self.assertEqual(row.published_json, {'horizontalGapMm': 1.5})
+        # agora o endpoint do gerador entrega a calibração publicada
+        pub = self.client.get('/api/config/doc-models/published/').json()
+        self.assertEqual(pub[self.code], {'horizontalGapMm': 1.5})
+
+    def test_publish_history_and_rollback(self):
+        self.client.force_authenticate(self.publisher)
+        self._draft(self.publisher, {'horizontalGapMm': 1.0}); self.client.post(f'/api/config/doc-models/{self.code}/publish/')
+        self._draft(self.publisher, {'horizontalGapMm': 2.0}); self.client.post(f'/api/config/doc-models/{self.code}/publish/')
+        row = self.M.objects.get(model_code=self.code)
+        self.assertEqual(row.version, 2)
+        self.assertEqual(len(row.history), 1)                 # v1 guardada
+        self.assertEqual(row.history[0]['config'], {'horizontalGapMm': 1.0})
+        # rollback para v1 cria NOVA versão (não apaga histórico)
+        r = self.client.post(f'/api/config/doc-models/{self.code}/rollback/', {'version': 1}, format='json')
+        self.assertEqual(r.status_code, 200)
+        row.refresh_from_db()
+        self.assertEqual(row.published_json, {'horizontalGapMm': 1.0})
+        self.assertEqual(row.version, 3)
+        self.assertGreaterEqual(len(row.history), 2)
+
+    def test_restore_default_clears_published(self):
+        self.client.force_authenticate(self.publisher)
+        self._draft(self.publisher, {'horizontalGapMm': 3.0}); self.client.post(f'/api/config/doc-models/{self.code}/publish/')
+        self.client.post(f'/api/config/doc-models/{self.code}/restore/')
+        self.assertEqual(self.M.objects.get(model_code=self.code).published_json, {})
+
+    def test_no_permission_cannot_read_admin_list(self):
+        self.client.force_authenticate(self.nobody)
+        self.assertEqual(self.client.get('/api/config/doc-models/').status_code, 403)
+
+
+class FormasDePagamentoAceitasTest(TestCase):
+    """Um modelo de pagamento pode aceitar VÁRIAS formas.
+
+    Antes era uma só, e oferecer "boleto ou Pix" obrigava a duplicar o modelo
+    inteiro — mesma entrada, mesmas parcelas, só a palavra mudando. Agora ele
+    guarda a lista; o campo antigo continua existindo como a PRINCIPAL (a
+    primeira), que é o que o contrato aplica e o que os textos antigos leem.
+    """
+
+    def test_lista_manda_e_o_campo_antigo_e_a_primeira(self):
+        p = ConfigPaymentPlan.objects.create(
+            name='Entrada + 10x', payment_methods=['Boleto', 'Pix', 'Cartão de crédito'])
+        p.refresh_from_db()
+        self.assertEqual(p.payment_method, 'Boleto')
+        self.assertEqual(p.payment_methods, ['Boleto', 'Pix', 'Cartão de crédito'])
+
+    def test_quem_grava_so_o_campo_antigo_ganha_a_lista(self):
+        """Cliente velho, importação de planilha, código que não conhece a lista."""
+        p = ConfigPaymentPlan.objects.create(name='Só cartão', payment_method='Cartão de crédito')
+        p.refresh_from_db()
+        self.assertEqual(p.payment_methods, ['Cartão de crédito'])
+
+    def test_lista_sai_limpa_e_manda_na_ordem(self):
+        p = ConfigPaymentPlan.objects.create(
+            name='Bagunçado', payment_method='Pix',
+            payment_methods=['  Boleto ', 'boleto', '', 'Pix'])
+        p.refresh_from_db()
+        # Sem vazio e sem repetido (nem com outra caixa). E quem manda na ordem é
+        # a LISTA: o campo antigo passa a ser a primeira dela, não o contrário —
+        # senão salvar o modelo mudaria a ordem que a pessoa escolheu na tela.
+        self.assertEqual(p.payment_methods, ['Boleto', 'Pix'])
+        self.assertEqual(p.payment_method, 'Boleto')
+
+    def test_entrada_tem_a_lista_dela(self):
+        p = ConfigPaymentPlan.objects.create(
+            name='Entrada no Pix', has_down_payment=True,
+            down_payment_methods=['Pix', 'Dinheiro'], payment_methods=['Cartão de crédito'])
+        p.refresh_from_db()
+        self.assertEqual(p.down_payment_method, 'Pix')
+        self.assertEqual(p.payment_method, 'Cartão de crédito')
+
+    def test_sem_forma_nenhuma_fica_vazio(self):
+        p = ConfigPaymentPlan.objects.create(name='Sem forma')
+        p.refresh_from_db()
+        self.assertEqual(p.payment_methods, [])
+        self.assertEqual(p.payment_method, '')
+
+
+class PadraoDeTextoTest(TestCase):
+    """O padrão de formatação do texto dos roteiros.
+
+    Fonte, corpo, alinhamento e entrelinha em UM lugar. Não fica gravado no
+    texto — é CSS aplicado na tela —, então mudar o padrão muda também o que já
+    estava escrito, e destacar uma palavra dentro do roteiro continua ganhando
+    dele.
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser('chefe', 'chefe@x.com', 'x')
+        self.comum = User.objects.create_user('vendedor', 'v@x.com', 'x')
+
+    def test_nasce_com_um_padrao_utilizavel(self):
+        s = SystemSettings.get()
+        self.assertEqual(s.text_font_size, 15)
+        self.assertEqual(s.text_align, 'left')
+        self.assertEqual(s.text_line_height, 160)
+        self.assertEqual(s.text_font_family, '')   # vazio = fonte do sistema
+
+    def test_corpo_e_entrelinha_ficam_dentro_do_utilizável(self):
+        self.client.force_login(self.admin)
+        r = self.client.patch('/api/config/system-settings/',
+                              data={'text_font_size': 99, 'text_line_height': 9},
+                              content_type='application/json')
+        self.assertEqual(r.status_code, 200)
+        # Corpo 99px ou entrelinha 0,09 não é escolha, é engano — e deixa o
+        # editor impossível de usar.
+        self.assertEqual(r.json()['text_font_size'], 32)
+        self.assertEqual(r.json()['text_line_height'], 100)
+
+    def test_quem_escreve_lê_o_padrão_mesmo_sem_ser_admin(self):
+        """A tela precisa mostrar o texto com a cara que ele vai ter."""
+        self.client.force_login(self.comum)
+        dados = self.client.get('/api/config/system-settings/').json()
+        for campo in ('text_font_family', 'text_font_size', 'text_align', 'text_line_height'):
+            self.assertIn(campo, dados)
+
+    def test_mudar_o_padrão_continua_sendo_de_admin(self):
+        self.client.force_login(self.comum)
+        r = self.client.patch('/api/config/system-settings/', data={'text_align': 'justify'},
+                              content_type='application/json')
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(SystemSettings.get().text_align, 'left')

@@ -41,6 +41,10 @@ def reverse_geocode(latitude, longitude):
     """Endereço legível a partir de lat/lng via Nominatim (OpenStreetMap) —
     gratuito, mas com limite de 1 requisição/segundo, então só deve ser
     chamado em ações pontuais (login/logout), nunca em todo AuditLog criado."""
+    # Suíte de testes não consulta serviço de fora (ver core/testing.py).
+    from core.testing import em_teste
+    if em_teste():
+        return None
     if latitude is None or longitude is None:
         return ''
     try:

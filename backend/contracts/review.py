@@ -18,10 +18,22 @@ def _s(v):
     return str(v) if v is not None else None
 
 
+def _m(v):
+    """Valor monetário para exibição nas mensagens de alerta: 2 casas + separador
+    de milhar no padrão pt-BR (ponto no milhar, vírgula nos centavos). O Decimal cru
+    mostrava coisas como US$ 1599.826200; agora sai US$ 1.599,83."""
+    if v is None:
+        return '—'
+    # Formata US (1,599.83) e troca os separadores para pt-BR (1.599,83).
+    s = f'{Decimal(str(v)):,.2f}'
+    return s.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+
 def build_review_data(contract):
+    from .card_payment import dados_do_cartao
     from .serializers import _default_exchange_rate, avista_discount_usd
 
-    lines = list(contract.accommodation_lines.select_related('accommodation_type').all())
+    lines = list(contract.accommodation_lines.select_related('accommodation_type', 'ship_cabin').all())
     adjustments = list(contract.adjustments.all())
     installments = list(contract.installments.all())
 
@@ -32,11 +44,61 @@ def build_review_data(contract):
     default_rate = _d(default_rate)
 
     # Tabela de preços do roteiro (valor/pessoa + taxas por tipo de acomodação).
+    # IMPORTANTE: o contrato é criado a partir da FOTO PUBLICADA do roteiro
+    # (published_data), NÃO do estado vivo. Editar o roteiro depois de publicar não
+    # muda o contrato — então a comparação também tem de ser contra a foto, senão
+    # alertamos "diferem do roteiro" à toa. Além disso só comparamos quando as moedas
+    # batem: comparar número cru entre moedas diferentes não faz sentido.
+    #
+    # E quando o roteiro tem MAIS DE UMA SAÍDA o preço muda por saída — o mesmo tipo
+    # de acomodação aparece uma vez por saída, com valores diferentes. O contrato guarda
+    # a saída escolhida (itinerary_flight/terrestre_departure); só as linhas dessa saída
+    # formam a baseline (senão a última saída sobrescreve e acusamos divergência falsa).
+    dep_flight = contract.itinerary_flight_departure_id
+    dep_terr = contract.itinerary_terrestre_departure_id
+
+    def _in_scope(fdep, tdep):
+        if dep_flight is not None:
+            return fdep == dep_flight
+        if dep_terr is not None:
+            return tdep == dep_terr
+        return fdep is None and tdep is None
+
+    # Chave unificada de acomodação: hotel por tipo, cabine por (capacidade, rótulo).
+    def _snap_key(il):
+        at = il.get('accommodation_type')
+        if at is not None:
+            return ('acc', at)
+        lbl = il.get('accommodation_label') or ''
+        if il.get('ship_cabin') is not None or lbl:
+            return ('cab', il.get('capacity'), lbl)
+        return None
+
+    def _line_key(l):
+        if l.accommodation_type_id:
+            return ('acc', l.accommodation_type_id)
+        if l.ship_cabin_id or l.accommodation_label:
+            return ('cab', l.capacity, l.accommodation_label or '')
+        return None
+
     itin_map = {}
     if contract.itinerary_id:
-        for il in contract.itinerary.accommodation_lines.all():
-            if il.accommodation_type_id is not None:
-                itin_map[il.accommodation_type_id] = (_d(il.value_per_person), _d(il.taxes))
+        itin = contract.itinerary
+        contract_cur = contract.base_currency or 'USD'
+        if itin.is_published and isinstance(itin.published_data, dict):
+            snap = itin.published_data
+            if (snap.get('base_currency') or 'USD') == contract_cur:
+                for il in (snap.get('accommodation_lines') or []):
+                    k = _snap_key(il)
+                    if k is not None and _in_scope(il.get('flight_departure'), il.get('terrestre_departure')):
+                        itin_map[k] = (_d(il.get('value_per_person')), _d(il.get('taxes')))
+        elif (itin.base_currency or 'USD') == contract_cur:
+            # Roteiro sem foto publicada (não deveria ocorrer num contrato): cai no
+            # estado vivo, ainda respeitando a moeda.
+            for il in itin.accommodation_lines.all():
+                k = _line_key(il)
+                if k is not None and _in_scope(il.flight_departure_id, il.terrestre_departure_id):
+                    itin_map[k] = (_d(il.value_per_person), _d(il.taxes))
 
     flags = []
 
@@ -53,11 +115,10 @@ def build_review_data(contract):
                        f'na ordem certa antes de aprovar.',
         })
 
-    # Comissão da agência: na conferência o valor/pessoa é exibido COMISSIONADO
-    # (base × (1+%)), igual ao resto do sistema; o subtotal soma normal e a comissão
-    # é ABATIDA do total mais abaixo. value_subtotal (base) é o que gera a comissão.
+    # Comissão da agência: NÃO é somada ao valor/pessoa nem ao total (já embutida no
+    # nosso markup). Exibida à parte como fatia informativa. comm_factor = 1.
     comm_rate = _d(contract.agency.commission_rate) if (contract.agency_id and contract.agency.commission_rate) else Decimal('0')
-    comm_factor = Decimal('1') + (comm_rate / Decimal('100'))
+    comm_factor = Decimal('1')
 
     # ── Linhas de acomodação (com comparação vs roteiro) ──
     accom_items = []
@@ -71,8 +132,18 @@ def build_review_data(contract):
         subtotal = (vp_comm + tx) * qty
         accom_total += subtotal
         value_subtotal += vp * qty          # base (sem comissão) — gera a comissão
-        name = l.accommodation_type.name if l.accommodation_type_id else '—'
-        base = itin_map.get(l.accommodation_type_id)
+        name = (l.accommodation_type.name if l.accommodation_type_id
+                else l.accommodation_label or '—')
+        # A REFERÊNCIA É A QUE O CONTRATO GUARDOU. O contrato calcula o preço da
+        # precificação viva do roteiro (margem, taxa final, overrides); a tabela
+        # `accommodation_lines` do roteiro é outra projeção, quase sempre velha —
+        # comparar com ela acusava divergência em contrato que ninguém tocou. Só
+        # quando a linha não tem referência guardada (contrato antigo, linha
+        # escrita à mão) é que se cai na projeção, como antes.
+        if l.itinerary_value_per_person_usd is not None:
+            base = (_d(l.itinerary_value_per_person_usd), _d(l.itinerary_taxes_usd) or Decimal('0'))
+        else:
+            base = itin_map.get(_line_key(l))
         changed = False
         base_vp = base_tx = None
         if base is not None:
@@ -92,8 +163,8 @@ def build_review_data(contract):
             flags.append({
                 'level': 'warn', 'code': 'accom_changed',
                 'message': f'"{name}": valor por pessoa/taxas diferem do roteiro '
-                           f'(roteiro: {base_vp}/pessoa + {base_tx} taxas · '
-                           f'contrato: {vp}/pessoa + {tx} taxas).',
+                           f'(roteiro: {_m(base_vp)}/pessoa + {_m(base_tx)} taxas · '
+                           f'contrato: {_m(vp)}/pessoa + {_m(tx)} taxas).',
             })
 
     # ── Ajustes genéricos (extras/descontos) ──
@@ -116,8 +187,30 @@ def build_review_data(contract):
             flags.append({
                 'level': 'warn', 'code': 'discount',
                 'message': f'Desconto aplicado{(" — " + a.description) if a.description else ""}: '
-                           f'US$ {amount}.',
+                           f'US$ {_m(amount)}.',
             })
+
+    # ── Opcionais (adicional por pessoa, vendido à parte) ──
+    # Não está no preço do pacote: entra aqui pelo que cada um leva. A conta é a
+    # mesma de ContractSerializer._recalc_totals — se divergir, a conferência
+    # acusaria diferença num contrato correto.
+    optional_items = []
+    optionals_total = Decimal('0')
+    for o in contract.optionals.prefetch_related('passengers'):
+        pax = list(o.passengers.all())
+        unit = _d(o.unit_value_usd) or Decimal('0')
+        subtotal = unit * len(pax)
+        if o.kind == 'sem_aereo':
+            subtotal = -subtotal          # retirada do aéreo desconta
+        optionals_total += subtotal
+        optional_items.append({
+            'kind': o.kind,
+            'name': o.name or '—',
+            'unit_value_usd': _s(unit),
+            'passengers': [p.full_name for p in pax],
+            'quantity': len(pax),
+            'subtotal_usd': _s(subtotal),
+        })
 
     # ── Comissão da agência (embutida no total) ──
     commission = Decimal('0')
@@ -147,7 +240,7 @@ def build_review_data(contract):
         }
         flags.append({
             'level': 'warn', 'code': 'commission_discount',
-            'message': f'Dedução da comissão da agência: US$ {comm_disc}.',
+            'message': f'Dedução da comissão da agência: US$ {_m(comm_disc)}.',
         })
 
     # ── Câmbio alterado manualmente ──
@@ -164,20 +257,18 @@ def build_review_data(contract):
     entrada_brl = sum((_d(i.value_brl) or Decimal('0')) for i in installments if i.kind == 'entrada')
     parcelas_brl = sum((_d(i.value_brl) or Decimal('0')) for i in installments if i.kind == 'parcela')
     paid_total = entrada_brl + parcelas_brl
-    # Total exibido na conferência (revisão/fatura): acomodações − comissão da
-    # agência (a comissão é ABATIDA, não somada) + ajustes + dedução de comissão.
-    # Só muda a exibição da conferência; o total armazenado do contrato, as parcelas
-    # e o PDF continuam como estão (comissão embutida/somada).
-    # Desconto à vista (global) — abate do total quando o pagamento é à vista, na
-    # mesma base do _recalc_totals (bruto: acomodações + ajustes + comissão − dedução).
-    avista_disc = avista_discount_usd(contract.payment_type, accom_total + adj_total + commission - comm_disc, rate, contract.itinerary)
+    # Total exibido na conferência = o que o cliente paga = acomodações (venda +
+    # taxas) + ajustes − abatimento − desconto à vista. A comissão da agência NÃO
+    # entra (já embutida no markup); é mostrada à parte só como referência. Bate com
+    # o total armazenado (_recalc_totals) e com o PDF.
+    avista_disc = avista_discount_usd(contract.payment_type, accom_total + optionals_total + adj_total - comm_disc, rate, contract.itinerary)
     if avista_disc > 0:
         flags.append({
             'level': 'good', 'code': 'avista_discount',
-            'message': f'Desconto à vista aplicado: US$ {avista_disc}'
-                       f'{f" (≈ R$ {avista_disc * rate})" if rate is not None else ""}.',
+            'message': f'Desconto à vista aplicado: US$ {_m(avista_disc)}'
+                       f'{f" (≈ R$ {_m(avista_disc * rate)})" if rate is not None else ""}.',
         })
-    review_total_usd = accom_total + adj_total - commission + comm_disc - avista_disc
+    review_total_usd = accom_total + optionals_total + adj_total - comm_disc - avista_disc
     review_total_brl = (review_total_usd * rate) if rate is not None else _d(contract.total_brl)
     # As parcelas representam o que o cliente paga (total REAL do contrato), então a
     # conferência "entrada + parcelas x total" compara com o total armazenado — assim
@@ -192,8 +283,8 @@ def build_review_data(contract):
             totals_diff = _s(diff)
             flags.append({
                 'level': 'error', 'code': 'totals_mismatch',
-                'message': f'Entrada + parcelas (R$ {paid_total}) não batem com o total do '
-                           f'contrato (R$ {total_brl}). Diferença: R$ {diff}.',
+                'message': f'Entrada + parcelas (R$ {_m(paid_total)}) não batem com o total do '
+                           f'contrato (R$ {_m(total_brl)}). Diferença: R$ {_m(diff)}.',
             })
 
     # ── Sugestão de pagamento (do roteiro) alterada pelo usuário ──
@@ -232,12 +323,12 @@ def build_review_data(contract):
             diff_e = entrada_brl - expected_entrada
             if diff_e > Decimal('0.01'):
                 flags.append({'level': 'good', 'code': 'payment_entrada_up',
-                    'message': f'Entrada MAIOR que a sugerida: R$ {entrada_brl} '
-                               f'(sugerido R$ {expected_entrada}) — favorável.'})
+                    'message': f'Entrada MAIOR que a sugerida: R$ {_m(entrada_brl)} '
+                               f'(sugerido R$ {_m(expected_entrada)}) — favorável.'})
             elif diff_e < Decimal('-0.01'):
                 flags.append({'level': 'warn', 'code': 'payment_entrada_down',
-                    'message': f'Entrada menor que a sugerida: R$ {entrada_brl} '
-                               f'(sugerido R$ {expected_entrada}).'})
+                    'message': f'Entrada menor que a sugerida: R$ {_m(entrada_brl)} '
+                               f'(sugerido R$ {_m(expected_entrada)}).'})
 
         # Parcelas: MENOS que o sugerido = favorável (verde); MAIS = alerta.
         if plan_count is not None and int(parcelas_count) != int(plan_count):
@@ -280,7 +371,7 @@ def build_review_data(contract):
         # Comprovante de pagamento + quem pagou a UneWorld (config da agência: PIX
         # da agência → agência → Une; senão cliente → Une).
         'payment_receipt': f'/api/contracts/{contract.id}/receipt/' if contract.payment_receipt else None,
-        'receipt_payer': 'agencia' if (contract.agency_id and getattr(contract.agency, 'use_agency_pix', False)) else 'cliente',
+        'receipt_payer': contract.receipt_payer or ('agencia' if (contract.agency_id and getattr(contract.agency, 'use_agency_pix', False)) else 'cliente'),
         'agency_name': str(contract.agency) if contract.agency_id else None,
         'payer_name': payer_name,
         'package_name': contract.package_name or None,
@@ -296,6 +387,8 @@ def build_review_data(contract):
         'accom_subtotal_usd': _s(accom_total),
         'adjustments': adj_items,
         'adjustments_total_usd': _s(adj_total),
+        'optionals': optional_items,
+        'optionals_total_usd': _s(optionals_total),
         'commission': {
             'pct': _s(commission_pct), 'amount_usd': _s(commission),
         } if commission_pct is not None else None,
@@ -310,5 +403,7 @@ def build_review_data(contract):
         'totals_diff_brl': totals_diff,
         'review_note': contract.review_note or '',
         'payment_plan_applied': plan,
+        # Cartão: por qual adquirente esta venda vai passar (escolha do financeiro).
+        'card': dados_do_cartao(contract),
         'flags': flags,
     }

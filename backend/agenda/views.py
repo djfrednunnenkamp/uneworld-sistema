@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
@@ -7,9 +8,11 @@ from rest_framework.views import APIView
 
 from users_api.permissions import RequirePermission
 
-from .models import CalendarPreference
-from .serializers import CalendarPreferenceSerializer
+from .models import CalendarEvent, CalendarPreference
+from .serializers import CalendarEventSerializer, CalendarPreferenceSerializer
 from .services import collect_events, send_digest_email
+
+logger = logging.getLogger(__name__)
 
 
 @api_view(['GET'])
@@ -28,6 +31,64 @@ def calendar_events(request):
     list_id_str = request.query_params.get('list_id')
     list_id = int(list_id_str) if list_id_str and list_id_str.isdigit() else None
     return Response({'events': collect_events(start, end, request.user, list_id=list_id)})
+
+
+class CalendarEventCreateView(APIView):
+    """Criar um evento à mão no calendário.
+
+    A LEITURA não mora aqui: os eventos criados saem junto com tudo o mais por
+    `/agenda/events/` (collect_events) — uma porta só para o calendário
+    desenhar, em vez de o front costurar duas listas.
+
+    Usuário de agência cria só evento PRIVADO: 'todos' significa "todos da
+    operadora", e a agenda interna não é a vitrine dele. Forçado aqui, e não
+    escondido só no front, porque visibilidade é regra de dado."""
+    permission_classes = [RequirePermission('calendar_view')]
+
+    def post(self, request):
+        serializer = CalendarEventSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        from users_api.permissions import agency_scope_ids
+        visibility = serializer.validated_data.get('visibility', 'privado')
+        if visibility == 'todos' and agency_scope_ids(request.user) is not None:
+            visibility = 'privado'
+        serializer.save(created_by=request.user, visibility=visibility)
+        return Response(serializer.data, status=201)
+
+
+class CalendarEventDetailView(APIView):
+    """Editar e excluir um evento à mão — só de quem o criou (ou superusuário).
+
+    Um evento 'todos' é visível à casa inteira, mas continua tendo dono: quem
+    marcou a reunião é quem a desmarca. O superusuário entra como vassoura —
+    o evento órfão de quem saiu de férias não pode ficar intocável."""
+    permission_classes = [RequirePermission('calendar_view')]
+
+    def _get(self, request, pk):
+        from django.shortcuts import get_object_or_404
+        ev = get_object_or_404(CalendarEvent, pk=pk)
+        if not (request.user.is_superuser or ev.created_by_id == request.user.id):
+            return None
+        return ev
+
+    def patch(self, request, pk):
+        ev = self._get(request, pk)
+        if ev is None:
+            return Response({'detail': 'Só quem criou o evento pode alterá-lo.'}, status=403)
+        serializer = CalendarEventSerializer(ev, data=request.data, partial=True, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        from users_api.permissions import agency_scope_ids
+        if serializer.validated_data.get('visibility') == 'todos' and agency_scope_ids(request.user) is not None:
+            serializer.validated_data['visibility'] = 'privado'
+        serializer.save()
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        ev = self._get(request, pk)
+        if ev is None:
+            return Response({'detail': 'Só quem criou o evento pode excluí-lo.'}, status=403)
+        ev.delete()
+        return Response(status=204)
 
 
 class CalendarPreferenceView(APIView):
@@ -67,12 +128,35 @@ class UserCalendarPreferenceView(APIView):
         return Response(serializer.data)
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def emails_do_sistema(request):
+    """A CAIXA: todo e-mail que o sistema manda, com nome, descrição, grupo, a
+    permissão que ele exige e se pode ser desligado.
+
+    Serve às duas telas de notificação. A de Usuários precisa dela antes de
+    existir usuário nenhum (ao CRIAR alguém, o administrador já escolhe o que a
+    pessoa vai receber), e por isso esta porta não pede um id."""
+    from .preferencias_de_email import catalogo
+    return Response({'emails': catalogo()})
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def send_now(request):
-    ok = send_digest_email(request.user)
+    """O resumo do calendário, agora, porque a pessoa pediu.
+
+    `a_pedido` existe para este botão: quem desligou o resumo automático pode
+    muito bem querer ver o de hoje, e a preferência governa o que chega
+    SOZINHO. Sem isso, a tela diria "enviado" e a caixa de entrada ficaria
+    vazia."""
+    ok = send_digest_email(request.user, a_pedido=True)
     if not ok:
-        return Response({'detail': 'Não foi possível enviar o e-mail.'}, status=400)
+        # A causa quase sempre é esta, e dizer "não foi possível" mandava a
+        # pessoa conferir o e-mail, o spam e o servidor por causa de uma agenda
+        # vazia.
+        return Response({'detail': 'Não há nada agendado para os próximos 14 dias — '
+                                   'não haveria o que escrever no resumo.'}, status=400)
     return Response({'ok': True})
 
 
@@ -164,7 +248,17 @@ def email_resend_action(request, pk):
     except User.MultipleObjectsReturned:
         user = User.objects.filter(email__iexact=log.to.strip()).first()
 
+    # Fronteira de privilégio (A-01): não-super não pode disparar reset/convite para
+    # uma conta superusuária (mesma regra de admin_send_reset/send_user_invite). Sem
+    # isso, com email_log_preview + este reenvio, um não-super forjaria um novo token
+    # de reset do superusuário e o leria no preview → takeover.
+    from users_api.views import _can_target_user
+    if not _can_target_user(request.user, user):
+        return Response({'detail': 'Você não tem permissão para esta ação.'}, status=403)
+
     if log.email_type == 'reset_password':
+        # Invalida links de reset anteriores ainda não usados (só o novo vale).
+        PasswordResetToken.objects.filter(user=user, used=False).update(used=True)
         token = PasswordResetToken.objects.create(user=user)
         url = f"{settings.FRONTEND_URL}/redefinir-senha?token={token.token}"
         send_reset_password(user.email, user.first_name, url)
@@ -218,6 +312,10 @@ def _verify_resend_signature(request) -> bool:
         Webhook(secret).verify(request.body, headers)
         return True
     except WebhookVerificationError:
+        # Assinatura inválida: pode ser configuração errada do secret ou tentativa de
+        # forjar eventos de entrega. Registra para observabilidade (sem alterar a resposta).
+        logger.warning('Webhook Resend rejeitado: assinatura inválida (svix-id=%s).',
+                       request.headers.get('svix-id', ''))
         return False
 
 

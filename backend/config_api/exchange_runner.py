@@ -11,6 +11,7 @@ Camadas de segurança:
 O script deve definir a variável `result` com a taxa (número). Não há Django
 aqui de propósito (o subprocesso fica leve e sem acesso ao banco)."""
 import ipaddress
+import os
 import multiprocessing
 import socket
 from decimal import Decimal, InvalidOperation
@@ -155,6 +156,12 @@ def run_script(source, timeout=DEFAULT_TIMEOUT):
     """
     if not (source or '').strip():
         return (False, 'Script vazio.', '')
+    # O sandbox nasce com `spawn`: processo novo, sem o ambiente de teste do
+    # Django. Sem este carimbo, um script que busque cotação na internet sairia
+    # para a rede DE DENTRO da suíte — a trava do processo pai não alcança o filho.
+    from core.testing import em_teste, VARIAVEL_DE_TESTE
+    if em_teste():
+        os.environ[VARIAVEL_DE_TESTE] = '1'
     ctx = multiprocessing.get_context('spawn')
     q = ctx.Queue()
     p = ctx.Process(target=_run_target, args=(source, q), daemon=True)

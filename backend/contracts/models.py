@@ -1,8 +1,10 @@
 import os
 import uuid
+from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from core.busca_normalizada import ComBuscaNormalizada
 
 
 def secure_signed_path(instance, filename):
@@ -19,7 +21,11 @@ def secure_receipt_path(instance, filename):
     return f"contracts/receipts/{uuid.uuid4().hex}{ext}"
 
 
-class Contract(models.Model):
+class Contract(ComBuscaNormalizada):
+    # O que entra no índice de busca (`core/busca_normalizada.py`):
+    # os mesmos campos que o `search_fields` do ViewSet procura.
+    CAMPOS_DE_BUSCA = ('reservation_number', 'package_name',)
+
     """Contrato de viagem por adesão — replica a capa do modelo em PDF da UneWorld.
     Os dados da Operadora não ficam aqui: vêm de config_api.OperatingCompany
     (config única) no momento de gerar o PDF."""
@@ -44,6 +50,12 @@ class Contract(models.Model):
     # compatibilidade com contratos antigos).
     itinerary    = models.ForeignKey('itineraries.Itinerary', on_delete=models.SET_NULL, null=True, blank=True,
                                      related_name='contracts', verbose_name='Roteiro')
+    # Ponto de partida escolhido do roteiro (quando ele tem mais de uma saída —
+    # o preço muda conforme a saída). Só um dos dois é preenchido (aéreo XOR terrestre).
+    itinerary_flight_departure    = models.ForeignKey('itineraries.ItineraryDeparture', on_delete=models.SET_NULL,
+                                                       null=True, blank=True, related_name='+', verbose_name='Partida (aéreo)')
+    itinerary_terrestre_departure = models.ForeignKey('itineraries.ItineraryTerrestreDeparture', on_delete=models.SET_NULL,
+                                                       null=True, blank=True, related_name='+', verbose_name='Partida (terrestre)')
     # Contratante pode ser um passageiro já cadastrado OU dados preenchidos à
     # mão (payer_*) quando quem paga não está cadastrado no sistema — inclusive
     # uma empresa (payer_type='juridica'), não necessariamente uma pessoa física.
@@ -72,6 +84,24 @@ class Contract(models.Model):
     base_currency             = models.CharField('Moeda base', max_length=3, default='USD')
     PAYMENT_TYPE_CHOICES = [('a_vista', 'À vista'), ('parcelado', 'Parcelado')]
     payment_type              = models.CharField('Forma de pagamento', max_length=10, choices=PAYMENT_TYPE_CHOICES, default='parcelado')
+    # Quando o contrato é pago com cartão, o financeiro escolhe por qual contrato
+    # de adquirência a venda vai passar — é ele que determina a taxa descontada.
+    # Fica vazio quando o pagamento não é com cartão.
+    payment_gateway           = models.ForeignKey('config_api.PaymentGateway', on_delete=models.SET_NULL,
+                                                  null=True, blank=True, related_name='contracts',
+                                                  verbose_name='Gateway de pagamento')
+    # A TABELA DE TAXAS congelada no momento em que o gateway foi escolhido.
+    # A tabela das Configurações muda quando a operadora renegocia a adquirência;
+    # sem esta foto, renegociar reescreveria o líquido de todos os contratos
+    # antigos, e o Financeiro passaria a mostrar para uma venda de meses atrás
+    # uma taxa que ela nunca teve. Formato:
+    #   {'gateway_id', 'gateway_name', 'frozen_at', 'fees': {'12': {'Visa': '2.100', …}}}
+    # Guarda a tabela INTEIRA daquele gateway (não só a taxa do plano contratado)
+    # para o número de parcelas ainda poder mudar sem descongelar o resto.
+    card_fee_snapshot         = models.JSONField('Taxas do cartão congeladas', null=True, blank=True, default=None)
+    # O endereço onde ESTE cliente paga. A adquirente gera a cobrança por venda,
+    # com o valor daquela venda — por isso o link é do contrato, não do gateway.
+    payment_url               = models.URLField('Link de pagamento', max_length=500, blank=True, default='')
     total_usd                 = models.DecimalField('Soma total (USD)', max_digits=12, decimal_places=2, null=True, blank=True)
     total_brl                 = models.DecimalField('Total em (BRL)', max_digits=12, decimal_places=2, null=True, blank=True)
     exchange_rate             = models.DecimalField('Câmbio', max_digits=10, decimal_places=4, null=True, blank=True)
@@ -109,24 +139,38 @@ class Contract(models.Model):
     SIGNATURE_CHOICES = [('fisica', 'Física (imprimir e assinar)'), ('digital', 'Digital')]
     signature_type = models.CharField('Forma de assinatura', max_length=10, choices=SIGNATURE_CHOICES, default='fisica')
 
-    # Etapa do ciclo de vida: em edição → enviado para assinatura → (assinado) →
-    # em revisão (operadora confere) → aprovado. 'assinado' fica como estado
-    # legado; ao completar a assinatura o contrato vai direto para 'revisao'.
+    # Ciclo de vida (NOVO fluxo): a assinatura acontece DEPOIS das conferências.
+    #   em edição
+    #     →(enviar p/ revisão) em revisão (operadora confere os dados)
+    #     →(aprovar) verificação do financeiro (a_faturar)
+    #     →(enviar p/ assinatura) enviado → (assinado)  ← etapa "Assinatura"
+    #     →(assinatura completa) conferência do pagamento (conf_pagamento; o
+    #        financeiro confere se o pagamento entrou)
+    #     →(confirmar pagamento) em pagamento
+    #     →(automático, após a última parcela vencer) pagos (faturado)
+    # 'assinado' e 'aprovado' ficam como estados legados/intermediários.
     STAGE_CHOICES = [
         ('em_edicao', 'Em edição'),
-        ('enviado', 'Enviado para assinatura'),
-        ('assinado', 'Assinado'),
         ('revisao', 'Em revisão'),
-        ('aprovado', 'Aprovado'),        # legado — hoje aprovar já manda para 'a_faturar'
-        ('a_faturar', 'A faturar'),
-        ('faturado', 'Faturado'),
+        ('a_faturar', 'Verificação do financeiro'),
+        ('enviado', 'Para assinatura'),
+        ('assinado', 'Assinado'),
+        ('conf_pagamento', 'Conferência do pagamento'),
+        ('em_pagamento', 'Em pagamento'),
+        ('faturado', 'Pagos'),
+        ('aprovado', 'Aprovado'),        # legado — aprovar já manda para 'a_faturar'
     ]
-    stage       = models.CharField('Etapa', max_length=12, choices=STAGE_CHOICES, default='em_edicao', db_index=True)
+    stage       = models.CharField('Etapa', max_length=16, choices=STAGE_CHOICES, default='em_edicao', db_index=True)
     # Revisão da operadora (após a assinatura completa).
     review_note = models.TextField('Observação/motivo da revisão', blank=True, default='')
     reviewed_at = models.DateTimeField('Revisado em', null=True, blank=True)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                     related_name='contracts_reviewed', verbose_name='Revisado por')
+    # Pagante / rota do pagamento — escolhido na Verificação do financeiro. Vazio =
+    # usa o padrão da agência (use_agency_pix). 'agencia' = a agência repassa; 'cliente'
+    # = o cliente paga direto na UneWorld.
+    RECEIPT_PAYER_CHOICES = [('cliente', 'Cliente → UneWorld'), ('agencia', 'Agência → UneWorld')]
+    receipt_payer = models.CharField('Pagante', max_length=10, blank=True, default='', choices=RECEIPT_PAYER_CHOICES)
     # Faturamento (após aprovado → a_faturar → faturado).
     invoice_number = models.CharField('Número da fatura', max_length=60, blank=True, default='')
     invoice_date   = models.DateField('Data da fatura', null=True, blank=True)
@@ -146,6 +190,11 @@ class Contract(models.Model):
     # os dados do contrato. Guardado para o aviso de divergências ficar persistente.
     signed_verification = models.JSONField('Conferência do assinado', null=True, blank=True)
     # Momentos das transições de etapa (para a coluna de data por aba).
+    # O DIA EM QUE O FINANCEIRO LIBEROU. É daqui que contam os prazos do cartão:
+    # o cliente só passa o cartão depois desse ok, então é essa a data da compra
+    # para a adquirente (ver contracts/repasseDoCartao.py).
+    finance_approved_at = models.DateTimeField('Liberado pelo financeiro em', null=True, blank=True)
+
     sent_at   = models.DateTimeField('Enviado para assinatura em', null=True, blank=True)
     signed_at = models.DateTimeField('Assinado em', null=True, blank=True)
 
@@ -155,12 +204,27 @@ class Contract(models.Model):
     autentique_data        = models.JSONField('Dados da Autentique', null=True, blank=True)
 
     status     = models.CharField('Status', max_length=20, choices=STATUS_CHOICES, default='ativo')
+    # Contrato de ADENDO: quando preenchido, este contrato é um adendo (aditivo) de
+    # outro contrato — nasce herdando o cabeçalho e as pessoas do original, mas com
+    # valores/pagamentos próprios (ex.: upgrade). É independente (assinatura e
+    # pagamento próprios); o original fica intacto. null = contrato normal.
+    parent_contract = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
+                                        related_name='addenda', verbose_name='Contrato de origem (adendo)')
+    # Reserva de origem: quando o contrato nasce de uma reserva do hub de Reservas.
+    # Uma reserva pode gerar VÁRIOS contratos (consumo parcial dos passageiros).
+    source_reservation = models.ForeignKey('reservations.Reservation', null=True, blank=True,
+                                           on_delete=models.SET_NULL, related_name='contracts_from',
+                                           verbose_name='Reserva de origem')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
                                    related_name='contracts_created')
-    # Vendedor que aparece no contrato (e-mail/telefone). Por padrão é o próprio
-    # criador; só pode ser outro usuário se quem cria tiver contracts_change_seller.
+    # Vendedor da OPERADORA (interno). Por padrão é o próprio criador; só pode ser
+    # outro usuário se quem cria tiver contracts_change_seller. Aparece no contrato.
     seller     = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-                                   related_name='contracts_as_seller', verbose_name='Vendedor')
+                                   related_name='contracts_as_seller', verbose_name='Vendedor da operadora')
+    # Vendedor da AGÊNCIA (quem, na agência intermediadora, vendeu). Membro da
+    # agência do contrato com a tag "Vendedor". Para usuário de agência é ele mesmo.
+    agency_seller = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name='contracts_as_agency_seller', verbose_name='Vendedor da agência')
     created_at = models.DateTimeField('Criado em', auto_now_add=True)
     updated_at = models.DateTimeField('Atualizado em', auto_now=True)
     is_deleted = models.BooleanField('Excluído', default=False, db_index=True)
@@ -176,10 +240,37 @@ class Contract(models.Model):
 
 
 class ContractAccommodationLine(models.Model):
-    """Linha da tabela 'Tipos de Acomodação / Valores por Pessoa' da capa."""
+    """Linha da tabela 'Tipos de Acomodação / Valores por Pessoa' da capa.
+    Uma linha é OU hotel (accommodation_type) OU cabine de navio (ship_cabin);
+    accommodation_label/capacity ficam denormalizados p/ rótulo e snapshot."""
     contract            = models.ForeignKey(Contract, on_delete=models.CASCADE, related_name='accommodation_lines')
-    accommodation_type  = models.ForeignKey('config_api.ConfigAccommodation', on_delete=models.PROTECT, related_name='+')
+    accommodation_type  = models.ForeignKey('config_api.ConfigAccommodation', on_delete=models.PROTECT,
+                                             null=True, blank=True, related_name='+')
+    ship_cabin          = models.ForeignKey('config_api.ConfigShipCabin', on_delete=models.SET_NULL,
+                                             null=True, blank=True, related_name='+')
+    accommodation_label  = models.CharField('Rótulo da acomodação', max_length=200, blank=True, default='')
+    capacity             = models.PositiveIntegerField('Capacidade', null=True, blank=True)
+    # Moeda de EXIBIÇÃO/edição desta linha: '' = moeda base do contrato; 'BRL' = a
+    # linha foi digitada em reais. Os valores abaixo continuam SEMPRE na moeda base
+    # (canônico p/ o total); 'BRL' só faz o front mostrar/editar convertido (× câmbio).
+    currency             = models.CharField('Moeda da linha', max_length=3, blank=True, default='')
     value_per_person_usd = models.DecimalField('Valor por pessoa (USD)', max_digits=10, decimal_places=2, default=0)
+    # O QUE O ROTEIRO OFERECIA quando esta linha foi puxada — a referência da
+    # venda, congelada aqui.
+    #
+    # A conferência precisa saber se alguém mexeu no preço à mão, e para isso
+    # comparava com a tabela `ItineraryAccommodationLine` do roteiro. Só que o
+    # contrato NÃO puxa dali: ele calcula da precificação viva, com a matemática
+    # dos "Preços finais" (margem, taxa final, price_overrides). Aquela tabela é
+    # uma projeção que só se materializa quando alguém abre a sub-aba
+    # "Acomodações (contrato)" — quase sempre velha. Resultado: contrato que
+    # ninguém tocou aparecia como "valor por pessoa diferente do roteiro".
+    #
+    # Guardando aqui o número que o roteiro ofereceu, a comparação passa a ser
+    # entre duas coisas do próprio contrato: o que veio e o que está. Nulo =
+    # linha antiga (ou escrita à mão) e a conferência cai na projeção, como antes.
+    itinerary_value_per_person_usd = models.DecimalField('Valor por pessoa (roteiro)', max_digits=10, decimal_places=2, null=True, blank=True)
+    itinerary_taxes_usd            = models.DecimalField('Taxas (roteiro)', max_digits=10, decimal_places=2, null=True, blank=True)
     taxes_usd            = models.DecimalField('Taxas (USD)', max_digits=10, decimal_places=2, default=0)
     quantity              = models.PositiveIntegerField('Quantidade', default=1)
     order                 = models.PositiveIntegerField('Ordem', default=0)
@@ -195,6 +286,10 @@ class ContractGuest(models.Model):
                                            related_name='contract_guest_entries')
     accommodation_type = models.ForeignKey('config_api.ConfigAccommodation', on_delete=models.SET_NULL,
                                            null=True, blank=True, related_name='+')
+    ship_cabin         = models.ForeignKey('config_api.ConfigShipCabin', on_delete=models.SET_NULL,
+                                           null=True, blank=True, related_name='+')
+    accommodation_label = models.CharField('Rótulo da acomodação', max_length=200, blank=True, default='')
+    capacity            = models.PositiveIntegerField('Capacidade', null=True, blank=True)
     # Agrupamento de quarto: hóspedes com o mesmo room_group dividem a mesma
     # acomodação (quem fica com quem). Null = ainda sem quarto.
     room_group         = models.PositiveIntegerField('Quarto', null=True, blank=True)
@@ -222,6 +317,41 @@ class ContractInstallment(models.Model):
 
     class Meta:
         ordering = ['order']
+
+    # ── Recebimento (baixa) ───────────────────────────────────────────────────
+    # A parcela não guarda "recebida sim/não": guarda RECEBIMENTOS
+    # (ContractInstallmentPayment). Assim o caso real de pagar metade agora e o
+    # resto depois cabe sem gambiarra, e o saldo continua sendo dinheiro a
+    # receber. Mesmo desenho do "Custo real" dos roteiros (ItineraryCostPayment).
+
+    def total_recebido(self):
+        "Soma dos recebimentos lançados nesta parcela (BRL)."
+        return sum((p.value_brl for p in self.payments.all()), Decimal('0'))
+
+
+class ContractInstallmentPayment(models.Model):
+    """Recebimento REAL de uma parcela — quanto entrou, quando e por quem.
+
+    Uma parcela pode ter vários: o cliente paga metade hoje e o resto na semana
+    que vem. Enquanto a soma for menor que o valor da parcela, a diferença
+    continua sendo dinheiro a receber. A soma NUNCA pode passar do valor da
+    parcela (isso seria um recebimento que não corresponde a nada devido) — quem
+    cobra essa regra é a view, que conhece o valor líquido."""
+    installment = models.ForeignKey(ContractInstallment, on_delete=models.CASCADE, related_name='payments')
+    paid_at     = models.DateField('Recebido em')
+    value_brl   = models.DecimalField('Valor recebido (BRL)', max_digits=12, decimal_places=2)
+    note        = models.CharField('Observação', max_length=300, blank=True, default='')
+    created_at  = models.DateTimeField(auto_now_add=True)
+    created_by  = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='installment_payments_created', verbose_name='Lançado por')
+
+    class Meta:
+        ordering = ['paid_at', 'id']
+        verbose_name = 'Recebimento de parcela'
+        verbose_name_plural = 'Recebimentos de parcela'
+
+    def __str__(self):
+        return f'R$ {self.value_brl} em {self.paid_at} (parcela {self.installment_id})'
 
 
 class ContractAdjustment(models.Model):
@@ -251,3 +381,51 @@ class ContractAdjustment(models.Model):
         if self.mode == 'valor_brl':
             return (self.value_brl / rate) if rate else 0
         return self.value_usd
+
+
+class ContractOptional(models.Model):
+    """UM OPCIONAL VENDIDO NESTE CONTRATO — e QUEM leva.
+
+    O opcional é um adicional vendido à parte (passeio de balão, seguro extra),
+    descrito na lista "Opcionais" do roteiro (`Itinerary.info_optionals`) e
+    precificado em Valores › Opcionais (`ItineraryCostItem.optional_id`), por
+    pessoa. Quem compra o pacote não paga por ele: paga quem quiser.
+
+    Por isso a escolha é POR PESSOA e não do contrato inteiro — é o que o
+    `ContractAdjustment` (linha solta de valor, sem dono) nunca soube dizer. Aqui
+    o vínculo é com o PASSAGEIRO, não com o `ContractGuest`: os hóspedes são
+    apagados e recriados a cada gravação (`_save_children`), e uma FK para eles
+    perderia a escolha em todo salvamento.
+
+    `optional_id` é o `data-id` do `<li>` da lista do roteiro (a mesma chave
+    informal que o custo já usa) — o opcional não é uma entidade no banco. O
+    `name` e o `unit_value_usd` vão DENORMALIZADOS: o contrato é uma foto, e o
+    valor da venda não pode mudar porque alguém mexeu no roteiro depois.
+    """
+    # O opcional normal ACRESCENTA; a retirada do aéreo TIRA. As duas coisas são a
+    # mesma pergunta ("quem leva?") com o sinal trocado, e vivem na mesma tabela
+    # para o contrato ter uma lista só do que cada passageiro escolheu à parte.
+    KIND_CHOICES = [('adicional', 'Adicional'), ('sem_aereo', 'Retirada do aéreo')]
+
+    contract       = models.ForeignKey(Contract, on_delete=models.CASCADE, related_name='optionals')
+    kind           = models.CharField('Tipo', max_length=12, choices=KIND_CHOICES, default='adicional')
+    optional_id    = models.CharField('Opcional (id do item)', max_length=64, blank=True, default='')
+    name           = models.CharField('Opcional', max_length=200)
+    unit_value_usd = models.DecimalField('Valor por pessoa', max_digits=12, decimal_places=2, default=0)
+    passengers     = models.ManyToManyField('passengers.Passenger', blank=True,
+                                            related_name='contract_optionals', verbose_name='Quem leva')
+    order          = models.PositiveIntegerField('Ordem', default=0)
+
+    class Meta:
+        ordering            = ['order', 'id']
+        verbose_name        = 'Opcional do contrato'
+        verbose_name_plural = 'Opcionais do contrato'
+
+    def __str__(self):
+        return f'{self.name} ({self.contract_id})'
+
+    def total_usd(self):
+        """Quanto este item mexe no contrato: valor por pessoa × quem leva. A
+        retirada do aéreo entra NEGATIVA — é desconto, não venda."""
+        total = (self.unit_value_usd or 0) * self.passengers.count()
+        return -total if self.kind == 'sem_aereo' else total
